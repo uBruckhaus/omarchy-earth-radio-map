@@ -40,6 +40,8 @@
   "Filter favorites…": "Favorieten filteren…",
   "Folk & Country": "Folk & Country",
   "Follow the desktop": "Volg het bureaublad",
+  "Hide favorites": "Favorieten verbergen",
+  "Hide station list": "Zenderlijst verbergen",
   "Hide window (radio keeps playing)": "Venster verbergen (radio speelt door)",
   "Hip-Hop & Soul": "Hip-Hop & Soul",
   "Hybrid": "Hybride",
@@ -62,6 +64,7 @@
   "No stations match the current filter.": "Geen zenders komen overeen met dit filter.",
   "North America": "Noord-Amerika",
   "Oceania": "Oceanië",
+  "Open website": "Website openen",
   "Paused": "Gepauzeerd",
   "Pick any radio beacon to listen": "Kies een radiozender om te luisteren",
   "Play / Pause (Space)": "Afspelen / Pauzeren (Spatie)",
@@ -93,6 +96,7 @@
   "Square": "Recht",
   "Standard OSM": "Standaard OSM",
   "Star any station to pin it here.\nKeys 1–9 play your top slots.": "Geef een zender een ster om deze hier vast te pinnen.\nToetsen 1–9 spelen je bovenste plekken af.",
+  "Station options": "Zenderopties",
   "Stations are fetched from the public Radio Browser directory and cached locally for 24 hours. Map tiles come from OpenStreetMap, CARTO, Esri World Imagery, and OpenTopoMap.": "Zenders worden opgehaald uit de openbare Radio Browser-gids en 24 uur lokaal gecachet. Kaarttegels komen van OpenStreetMap, CARTO, Esri World Imagery en OpenTopoMap.",
   "Stop": "Stoppen",
   "Stream unavailable": "Stream niet beschikbaar",
@@ -116,7 +120,5 @@
   "approx.": "ca.",
   "{0} only": "Alleen {0}",
   "{0} stations": "{0} zenders",
-  "{0} stations · {1}": "{0} zenders · {1}",
-  "Hide favorites": "Favorieten verbergen",
-  "Hide station list": "Zenderlijst verbergen"
+  "{0} stations · {1}": "{0} zenders · {1}"
 }

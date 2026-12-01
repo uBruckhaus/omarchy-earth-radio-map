@@ -10,7 +10,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Pango
 
 from radio.i18n import _
-from radio.station import RadioStation
+from radio.station import RadioStation, is_safe_stream_url
 
 MAX_VISIBLE_ROWS = 120
 
@@ -37,6 +37,7 @@ class StationDrawer(Gtk.Box):
         on_focus: Callable[[RadioStation], None],
         on_toggle_favorite: Callable[[RadioStation], None],
         on_clear_cluster: Callable[[], None],
+        on_open_website: Callable[[RadioStation], None] | None = None,
         on_hide: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -47,6 +48,7 @@ class StationDrawer(Gtk.Box):
         self._on_focus = on_focus
         self._on_toggle_favorite = on_toggle_favorite
         self._on_clear_cluster = on_clear_cluster
+        self._on_open_website = on_open_website
 
         self._stations: list[RadioStation] = []
         self._fav_uuids: set[str] = set()
@@ -207,15 +209,6 @@ class StationDrawer(Gtk.Box):
         info.add_controller(click)
         row.append(info)
 
-        # Focus pin button
-        if st.has_geo:
-            pin_btn = Gtk.Button(label="⌖")
-            pin_btn.add_css_class("erm-icon-btn")
-            pin_btn.set_valign(Gtk.Align.CENTER)
-            pin_btn.set_tooltip_text(_("Show on map"))
-            pin_btn.connect("clicked", lambda _b, s=st: self._on_focus(s))
-            row.append(pin_btn)
-
         # Star button
         is_fav = st.uuid in self._fav_uuids
         star_btn = Gtk.Button(label="★" if is_fav else "☆")
@@ -226,4 +219,36 @@ class StationDrawer(Gtk.Box):
         star_btn.set_tooltip_text(_("Remove favorite") if is_fav else _("Add to favorites"))
         star_btn.connect("clicked", lambda _b, s=st: self._on_toggle_favorite(s))
         row.append(star_btn)
+
+        # Station options menu (Show on map, Open website when available)
+        has_site = self._on_open_website is not None and is_safe_stream_url(st.homepage)
+        if st.has_geo or has_site:
+            menu_btn = Gtk.MenuButton()
+            menu_btn.set_icon_name("view-more-symbolic")
+            menu_btn.add_css_class("erm-icon-btn")
+            menu_btn.set_valign(Gtk.Align.CENTER)
+            menu_btn.set_tooltip_text(_("Station options"))
+            menu_btn.set_popover(self._build_station_popover(st, has_site=has_site))
+            row.append(menu_btn)
         return row
+
+    def _build_station_popover(self, st: RadioStation, *, has_site: bool) -> Gtk.Popover:
+        pop = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+
+        def add_action(label: str, cb: Callable[[], None]) -> None:
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("erm-btn")
+            btn.connect("clicked", lambda _b: (pop.popdown(), cb()))
+            box.append(btn)
+
+        if st.has_geo:
+            add_action(_("Show on map"), lambda: self._on_focus(st))
+        if has_site and self._on_open_website is not None:
+            add_action(_("Open website"), lambda: self._on_open_website(st))
+        pop.set_child(box)
+        return pop

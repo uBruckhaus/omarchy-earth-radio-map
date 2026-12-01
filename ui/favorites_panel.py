@@ -11,7 +11,7 @@ from gi.repository import GLib, Gtk, Pango
 
 from radio.categories import normalize_search_text
 from radio.i18n import _
-from radio.station import RadioStation
+from radio.station import RadioStation, is_safe_stream_url
 
 from .input_guard import guard_text_field
 
@@ -29,6 +29,7 @@ class FavoritesPanel(Gtk.Box):
         on_rename: Callable[[str, str], None],
         on_move: Callable[[int, int], None],
         on_undo: Callable[[], None],
+        on_open_website: Callable[[RadioStation], None] | None = None,
         on_hide: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -41,6 +42,7 @@ class FavoritesPanel(Gtk.Box):
         self._on_rename = on_rename
         self._on_move = on_move
         self._on_undo = on_undo
+        self._on_open_website = on_open_website
 
         self._favorites: list[RadioStation] = []
         self._active_uuid: str | None = None
@@ -235,6 +237,8 @@ class FavoritesPanel(Gtk.Box):
             box.append(btn)
 
         add_action(_("Show on map"), lambda: self._on_focus(st), enabled=st.has_geo)
+        if self._on_open_website is not None and is_safe_stream_url(st.homepage):
+            add_action(_("Open website"), lambda: self._on_open_website(st))
         add_action(_("Move up"), lambda: self._on_move(idx, idx - 1), enabled=idx > 0)
         add_action(
             _("Move down"),

@@ -27,7 +27,7 @@ from radio.map_skins import MAP_SKINS, MapSkin, skin_from_id
 from radio.mpv_player import MpvPlayer, PlaybackSnapshot
 from radio.radio_browser import RadioBrowserClient
 from radio.seed_stations import build_seed_stations
-from radio.station import RadioStation
+from radio.station import RadioStation, is_safe_stream_url
 from radio.stores import FavoritesStore, LastStationStore, SettingsStore
 from radio.tile_cache import TileFetcher
 
@@ -361,6 +361,7 @@ class EarthRadioApp(Gtk.Application):
             on_rename=self._rename_favorite,
             on_move=self._move_favorite,
             on_undo=self._undo_remove_favorite,
+            on_open_website=self._open_station_website,
             on_hide=self._toggle_favorites_panel,
         )
         self._favorites_panel.set_visible(bool(self.settings_store.get("favorites_open", True)))
@@ -404,6 +405,7 @@ class EarthRadioApp(Gtk.Application):
             on_focus=self._focus_station,
             on_toggle_favorite=self._toggle_favorite,
             on_clear_cluster=self._clear_cluster_selection,
+            on_open_website=self._open_station_website,
             on_hide=self._toggle_station_drawer,
         )
         self._station_drawer.set_visible(bool(self.settings_store.get("drawer_open", True)))
@@ -1032,6 +1034,15 @@ class EarthRadioApp(Gtk.Application):
     def _focus_active_station(self) -> None:
         if self._last_snapshot.station is not None:
             self._focus_station(self._last_snapshot.station)
+
+    def _open_station_website(self, station: RadioStation) -> None:
+        url = (station.homepage or "").strip()
+        if not is_safe_stream_url(url):
+            return
+        try:
+            Gio.AppInfo.launch_default_for_uri_async(url, None, None, None, None)
+        except Exception:
+            pass
 
     def _on_volume_changed(self, vol: int) -> None:
         self.player.set_volume(vol)

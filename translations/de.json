@@ -40,6 +40,8 @@
   "Filter favorites…": "Favoriten filtern…",
   "Folk & Country": "Folk & Country",
   "Follow the desktop": "Wie der Desktop",
+  "Hide favorites": "Favoriten ausblenden",
+  "Hide station list": "Senderliste ausblenden",
   "Hide window (radio keeps playing)": "Fenster ausblenden (Radio spielt weiter)",
   "Hip-Hop & Soul": "Hip-Hop & Soul",
   "Hybrid": "Hybrid",
@@ -62,6 +64,7 @@
   "No stations match the current filter.": "Keine Sender für den aktuellen Filter.",
   "North America": "Nordamerika",
   "Oceania": "Ozeanien",
+  "Open website": "Website öffnen",
   "Paused": "Pausiert",
   "Pick any radio beacon to listen": "Wähle einen Radiosender zum Hören",
   "Play / Pause (Space)": "Wiedergabe / Pause (Leertaste)",
@@ -93,6 +96,7 @@
   "Square": "Eckig",
   "Standard OSM": "Standard-OSM",
   "Star any station to pin it here.\nKeys 1–9 play your top slots.": "Markiere Sender mit Stern, um sie anzupinnen.\nTasten 1–9 spielen deine ersten Plätze.",
+  "Station options": "Sender-Optionen",
   "Stations are fetched from the public Radio Browser directory and cached locally for 24 hours. Map tiles come from OpenStreetMap, CARTO, Esri World Imagery, and OpenTopoMap.": "Sender werden aus dem öffentlichen Radio Browser-Verzeichnis geladen und 24 Stunden lokal zwischengespeichert. Kartenkacheln stammen von OpenStreetMap, CARTO, Esri World Imagery und OpenTopoMap.",
   "Stop": "Stopp",
   "Stream unavailable": "Stream nicht verfügbar",
@@ -116,7 +120,5 @@
   "approx.": "ca.",
   "{0} only": "Nur {0}",
   "{0} stations": "{0} Sender",
-  "{0} stations · {1}": "{0} Sender · {1}",
-  "Hide favorites": "Favoriten ausblenden",
-  "Hide station list": "Senderliste ausblenden"
+  "{0} stations · {1}": "{0} Sender · {1}"
 }
