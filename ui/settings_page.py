@@ -141,7 +141,8 @@ class SettingsPage(Gtk.ScrolledWindow):
         note = Gtk.Label(
             label=_(
                 "Stations are fetched from the public Radio Browser directory and cached locally for 24 hours. "
-                "Map tiles come from OpenStreetMap, CARTO, Esri World Imagery, and OpenTopoMap."
+                "Map tiles come from OpenStreetMap, Esri (Canvas and World Imagery), and OpenTopoMap, "
+                "all without an API key."
             )
         )
         note.add_css_class("erm-station-meta")

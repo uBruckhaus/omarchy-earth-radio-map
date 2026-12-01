@@ -13,7 +13,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "language": "auto",
     "appearance": "system",     # system | dark | light
     "corners": "windows",       # windows | slight | rounded | square
-    "skin": "auto",             # auto | dark | voyager | osm | light | satellite | hybrid | terrain
+    "skin": "auto",             # auto | dark | osm | light | satellite | hybrid | terrain
     "show_borders": True,
     "auto_rotate": True,
     "volume": 75,

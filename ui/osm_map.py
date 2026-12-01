@@ -7,7 +7,7 @@ Features:
   cubic ease-out `fly_to(lat, lon, zoom)` for continent tabs and station focus.
 - Parent-tile fallback scaling while newly requested tiles download asynchronously
   through the rate-limited `TileFetcher`.
-- Supports multi-layer skins (e.g., Hybrid Satellite + CARTO labels overlay).
+- Supports multi-layer skins (base tiles + a label overlay, e.g. Hybrid or the Esri Canvas skins).
 - Optional crisp Natural Earth vector country borders overlay (ON by default),
   pre-projected to normalized Mercator and viewport-culled, wrapping seamlessly
   across +/-180 degrees so Oceania is never split.
@@ -28,9 +28,10 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Graphene", "1.0")
+gi.require_version("Gsk", "4.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gdk, GLib, Graphene, Gtk, Pango, PangoCairo
+from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango, PangoCairo
 
 from radio.globe_math import (
     MERCATOR_MAX_LAT,
@@ -52,6 +53,8 @@ from radio.world_data import hex_to_rgb, load_world_geometry
 TILE_SIZE = 256.0
 MIN_ZOOM = 2.0
 MAX_TEXTURE_LRU = 1024
+# Smooth down-scaling (mipmaps) for tiles drawn smaller than their pixels; GTK >= 4.10
+_TRILINEAR = getattr(Gsk.ScalingFilter, "TRILINEAR", None)
 
 
 class OsmMapWidget(Gtk.Widget):
@@ -491,7 +494,7 @@ class OsmMapWidget(Gtk.Widget):
                 tex = self._get_or_fetch_texture(self._skin.id, layer, tile_z, wx, ty)
                 if tex is not None:
                     rect.init(sx, sy, tile_px + 0.6, tile_px + 0.6)
-                    snapshot.append_texture(tex, rect)
+                    self._append_tile(snapshot, tex, rect)
                 elif layer == "base" and tile_z > 2:
                     # Parent-tile fallback while child downloads
                     self._draw_parent_fallback(snapshot, tile_z, wx, ty, sx, sy, tile_px)
@@ -527,9 +530,22 @@ class OsmMapWidget(Gtk.Widget):
                     tile_px * factor,
                     tile_px * factor,
                 )
-                snapshot.append_texture(tex, full_r)
+                self._append_tile(snapshot, tex, full_r)
                 snapshot.pop()
                 return
+
+    @staticmethod
+    def _append_tile(snapshot: Gtk.Snapshot, tex: Gdk.Texture, rect: Graphene.Rect) -> None:
+        if _TRILINEAR is not None:
+            snapshot.append_scaled_texture(tex, _TRILINEAR, rect)
+        else:
+            snapshot.append_texture(tex, rect)
+
+    def _tile_zoom(self, extra_levels: int) -> int:
+        """Tile level for the current zoom: rounded (so tiles are scaled by at most ~1.41x),
+        plus extra levels for sharp imagery on HiDPI screens."""
+        z = int(math.floor(self.zoom + extra_levels + 0.5))
+        return max(2, min(self._skin.max_zoom, z))
 
     def do_snapshot(self, snapshot: Gtk.Snapshot) -> None:
         w = float(self.get_width())
@@ -546,23 +562,26 @@ class OsmMapWidget(Gtk.Widget):
         bg_rgba.red, bg_rgba.green, bg_rgba.blue, bg_rgba.alpha = bg_rgb[0], bg_rgb[1], bg_rgb[2], 1.0
         snapshot.append_color(bg_rgba, bounds)
 
-        tile_z = max(2, min(self._skin.max_zoom, int(math.floor(self.zoom + 0.15))))
-        scale = 2.0 ** (self.zoom - tile_z)
+        # Text-free imagery loads one level deeper per doubling of the screen scale
+        # (crisp on HiDPI); tiles with labels keep their level so text stays readable.
+        hidpi_extra = int(round(math.log2(max(1, self.get_scale_factor())))) if self._skin.hidpi_base else 0
+        base_z = self._tile_zoom(hidpi_extra)
+        label_z = self._tile_zoom(0)
         ws = self._world_size()
         cx_world = lon_to_norm_x(self.center_lon) * ws
         cy_world = lat_to_norm_y(self.center_lat) * ws
 
         # 1. Base map tiles (GPU textures)
-        self._draw_tile_layer(snapshot, "base", tile_z, scale, cx_world, cy_world, w, h)
+        self._draw_tile_layer(snapshot, "base", base_z, 2.0 ** (self.zoom - base_z), cx_world, cy_world, w, h)
 
         # 2. Vector country borders & overlays (Cairo)
         cr = snapshot.append_cairo(bounds)
         if self._show_borders:
             self._draw_country_borders(cr, w, h, ws, cx_world, cy_world)
 
-        # 3. Hybrid label overlay tiles (drawn above borders so country/city labels stay crisp!)
+        # 3. Label overlay tiles (drawn above borders so country/city labels stay crisp!)
         if self._skin.overlay_url:
-            self._draw_tile_layer(snapshot, "overlay", tile_z, scale, cx_world, cy_world, w, h)
+            self._draw_tile_layer(snapshot, "overlay", label_z, 2.0 ** (self.zoom - label_z), cx_world, cy_world, w, h)
             cr = snapshot.append_cairo(bounds)
 
         # 4. Radio station clusters, active broadcast radar pulse, and hover tooltip

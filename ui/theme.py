@@ -35,7 +35,7 @@ def _to_hex(r: float, g: float, b: float) -> str:
 def luminance(hex_color: str) -> float:
     r, g, b = (c / 255.0 for c in _parse_hex(hex_color))
     lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b)]
-    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.7220 * lin[2]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
 
 
 def contrast_ratio(c1: str, c2: str) -> float:
@@ -73,7 +73,9 @@ def ensure_contrast(color_hex: str, bg_hex: str, target_fg: str, min_ratio: floa
 
 
 def on_color(bg_hex: str) -> str:
-    return "#10131a" if luminance(bg_hex) > 0.36 else "#f8fafc"
+    """Dark or light text, whichever reads better on `bg_hex`."""
+    dark_text, light_text = "#10131a", "#f8fafc"
+    return dark_text if contrast_ratio(dark_text, bg_hex) >= contrast_ratio(light_text, bg_hex) else light_text
 
 
 def rgba_css(hex_color: str, alpha: float) -> str:
@@ -157,8 +159,8 @@ class ThemeManager:
         # Guarantee readable contrast on every Omarchy theme (many themes ship a very
         # dark terminal `muted` like #54546D that has < 2.2:1 contrast on dark surfaces).
         dim_base = blend_hex(raw_muted, fg, 0.45)
-        text_secondary = ensure_contrast(dim_base, surface_alt, fg, 5.2)
-        text_control = ensure_contrast(blend_hex(fg, surface, 0.16), surface_alt, fg, 7.2)
+        text_secondary = ensure_contrast(dim_base, surface_alt, fg, 7.0)
+        text_control = ensure_contrast(blend_hex(fg, surface, 0.16), surface_alt, fg, 8.0)
         accent_readable = ensure_contrast(accent, surface_alt, fg, 4.6)
         green_readable = ensure_contrast(green, surface_alt, fg, 4.5)
         red_readable = ensure_contrast(red, surface_alt, fg, 4.5)
@@ -179,6 +181,14 @@ class ThemeManager:
         window.erm-window {{
             background-color: {bg};
             color: {fg};
+        }}
+        /* GTK themes (e.g. Adwaita) paint button backgrounds as an image, which
+           covers our background-color: active buttons then showed accent-coloured
+           text on a dark button. Drop the theme image so our colours apply. */
+        window.erm-window button,
+        popover.background button {{
+            background-image: none;
+            box-shadow: none;
         }}
         popover.background > contents {{
             background-color: {surface};

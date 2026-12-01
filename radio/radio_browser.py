@@ -15,7 +15,7 @@ from pathlib import Path
 from .paths import MAX_JSON_BYTES, atomic_write_json, cache_dir, read_json_file
 from .station import RadioStation
 
-USER_AGENT = "EarthRadioMap/0.1.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.1.1 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 FALLBACK_MIRRORS = (
     "de1.api.radio-browser.info",
     "fi1.api.radio-browser.info",

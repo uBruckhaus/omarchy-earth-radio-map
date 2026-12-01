@@ -6,7 +6,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
 
 - **Animated 3D Earth Atlas (`Ctrl+1`)**: Interactive orthographic 3D globe with atmospheric rim glow, drag momentum inertia, idle auto-rotation, smooth cubic ease-out fly-to animation, spatial station clusters, and pulsing active broadcast beacons.
 - **Interactive OpenStreetMap World & Continent Tabs (`Ctrl+2`–`Ctrl+8`)**: Dedicated tabs for **World**, **Europe**, **North America**, **South America**, **Asia**, **Africa**, and **Oceania** (wrapping cleanly across the ±180° antimeridian) on a GPU-accelerated GTK 4 slippy-tile engine.
-- **Switchable Map Skins**: Switch instantly between **Dark Matter**, **Voyager**, **Standard OSM**, **Positron Light**, **Satellite**, **Hybrid** (Satellite + labels), and **Terrain**. Skins also adapt the 3D Atlas palette.
+- **Switchable Map Skins**: Switch instantly between **Dark**, **Light** (Esri dark/light gray canvas with labels), **Standard OSM**, **Satellite**, **Hybrid** (Satellite + labels), and **Terrain**. No API key needed. Skins also adapt the 3D Atlas palette. On HiDPI screens satellite imagery loads one zoom level deeper for sharp pictures.
 - **Country Borders Overlay**: Crisp vector country borders from Natural Earth (public domain) rendered over every map skin with a one-click **Borders** toggle.
 - **Maprisma Radio Core**:
   - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
@@ -40,8 +40,7 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 - **Radio Browser API** (`*.api.radio-browser.info`): Fetches public station metadata and reports station clicks (`/json/url/<uuid>`) to support the community directory. Cached for 24 hours in `$XDG_CACHE_HOME/omarchy-earth-radio-map/`. Stream URLs are validated to HTTP/HTTPS and literal loopback/LAN IPs are blocked (DNS rebinding at `mpv` connect time remains possible for untrusted third-party streams).
 - **Map Tiles**: Loaded on demand (max 2 concurrent requests per host, cached up to 14 days in `$XDG_CACHE_HOME/omarchy-earth-radio-map/tiles/`) from allowlisted endpoints:
   - OpenStreetMap (`© OpenStreetMap contributors`)
-  - CARTO (`© OpenStreetMap contributors · © CARTO`)
-  - Esri World Imagery (`© Esri, Maxar, Earthstar Geographics`)
+  - Esri Canvas dark/light gray + labels, World Imagery, Boundaries & Places (`© Esri, Maxar, Earthstar Geographics, HERE, Garmin · © OpenStreetMap contributors`)
   - OpenTopoMap (`© OpenTopoMap (CC-BY-SA) · © OpenStreetMap contributors`)
 - **Vector Borders & Coastlines**: Bundled Natural Earth 50m/110m geometry (`assets/world_map.json`, Public Domain).
 

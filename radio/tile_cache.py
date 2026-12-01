@@ -28,7 +28,7 @@ from typing import Callable
 from .map_skins import SKIN_BY_ID, format_tile_url
 from .paths import atomic_write_bytes, read_regular_nofollow, tiles_cache_dir
 
-USER_AGENT = "EarthRadioMap/0.1.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.1.1 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 MAX_TILE_BYTES = 1024 * 1024  # 1 MiB
 MAX_TILE_DIM = 512
 TILE_TTL_SECONDS = 14 * 24 * 3600
@@ -104,6 +104,35 @@ def is_valid_image_bytes(data: bytes) -> bool:
     return 1 <= w <= MAX_TILE_DIM and 1 <= h <= MAX_TILE_DIM
 
 
+# Folders of tile sources that were dropped; CARTO now only answers with an
+# "API key required" placeholder image, so those cached tiles are useless.
+LEGACY_CACHE_DIRS = ("dark", "voyager", "light", "hybrid_labels")
+
+
+def remove_legacy_cache_dirs(cache_root: Path) -> None:
+    """Delete cached *.tile files (and then empty folders) of dropped tile sources."""
+    for name in LEGACY_CACHE_DIRS:
+        top = cache_root / name
+        try:
+            if not os.path.isdir(top) or os.path.islink(top):
+                continue
+            for root, dirs, files in os.walk(top, topdown=False, followlinks=False):
+                for fname in files:
+                    if fname.endswith(".tile"):
+                        try:
+                            os.unlink(os.path.join(root, fname))
+                        except OSError:
+                            pass
+                for dname in dirs:
+                    try:
+                        os.rmdir(os.path.join(root, dname))
+                    except OSError:
+                        pass
+            os.rmdir(top)
+        except OSError:
+            pass
+
+
 class TileFetcher:
     def __init__(
         self,
@@ -122,6 +151,8 @@ class TileFetcher:
         self._host_sems: dict[str, threading.Semaphore] = {}
         self._write_count = 0
         self._workers: list[threading.Thread] = []
+        threading.Thread(target=remove_legacy_cache_dirs, args=(self._cache_root,),
+                         name="tile-cache-cleanup", daemon=True).start()
         for idx in range(WORKER_COUNT):
             t = threading.Thread(target=self._worker_loop, name=f"tile-worker-{idx}", daemon=True)
             t.start()
@@ -150,11 +181,9 @@ class TileFetcher:
         if y < 0 or y >= n:
             raise ValueError("Tile y out of range")
         wx = x % n
-        # Hybrid uses Esri World Imagery for its base layer; share cache with satellite.
-        if layer == "base":
-            folder = "satellite" if skin_id == "hybrid" else skin_id
-        else:
-            folder = f"{skin_id}_labels"
+        # One folder per tile source (e.g. Satellite and Hybrid share Esri imagery)
+        skin = SKIN_BY_ID[skin_id]
+        folder = (skin.base_cache or skin_id) if layer == "base" else (skin.overlay_cache or f"{skin_id}_labels")
         return self._cache_root / folder / str(z) / str(wx) / f"{y}.tile"
 
     def bump_generation(self) -> int:

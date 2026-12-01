@@ -25,7 +25,7 @@ from typing import Callable
 from .paths import runtime_dir
 from .station import RadioStation, is_safe_stream_url, sanitize_text
 
-USER_AGENT = "EarthRadioMap/0.1.0"
+USER_AGENT = "EarthRadioMap/0.1.1"
 CONNECT_TIMEOUT_SECS = 16.0
 MAX_RECONNECTS = 3
 

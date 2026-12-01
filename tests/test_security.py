@@ -177,7 +177,31 @@ class TestTileCacheSecurity(unittest.TestCase):
         # Valid path stays strictly inside cache_root
         p = self.fetcher.tile_path("dark", "base", 3, -1, 2)
         self.assertTrue(p.resolve().is_relative_to(self.cache_root.resolve()))
-        self.assertEqual(p, self.cache_root / "dark" / "3" / "7" / "2.tile")
+        self.assertEqual(p, self.cache_root / "esri_dark" / "3" / "7" / "2.tile")
+
+    def test_cache_folders_per_tile_source(self) -> None:
+        # Satellite and Hybrid share the imagery cache; labels get their own folder
+        self.assertEqual(self.fetcher.tile_path("hybrid", "base", 3, 1, 2).parts[-4], "satellite")
+        self.assertEqual(self.fetcher.tile_path("satellite", "base", 3, 1, 2).parts[-4], "satellite")
+        self.assertEqual(self.fetcher.tile_path("hybrid", "overlay", 3, 1, 2).parts[-4], "esri_places")
+        self.assertEqual(self.fetcher.tile_path("light", "overlay", 3, 1, 2).parts[-4], "esri_light_labels")
+
+    def test_legacy_carto_cache_is_removed(self) -> None:
+        from radio.tile_cache import remove_legacy_cache_dirs
+        old = self.cache_root / "voyager" / "2" / "1"
+        old.mkdir(parents=True)
+        (old / "0.tile").write_bytes(b"x")
+        keep = self.cache_root / "osm" / "2" / "1"
+        keep.mkdir(parents=True)
+        (keep / "0.tile").write_bytes(b"x")
+        outside = self.cache_root / "elsewhere"
+        outside.mkdir()
+        (outside / "1.tile").write_bytes(b"x")
+        (self.cache_root / "light").symlink_to(outside)  # never followed
+        remove_legacy_cache_dirs(self.cache_root)
+        self.assertFalse((self.cache_root / "voyager").exists())
+        self.assertTrue((keep / "0.tile").exists())
+        self.assertTrue((outside / "1.tile").exists())
 
     def test_image_magic_bytes_validation(self) -> None:
         self.assertTrue(is_valid_image_bytes(PNG_SAMPLE))

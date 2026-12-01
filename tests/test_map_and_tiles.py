@@ -22,7 +22,6 @@ from radio.world_data import (
 
 ALLOWED_TILE_HOSTS = frozenset(
     {
-        "a.basemaps.cartocdn.com",
         "tile.openstreetmap.org",
         "server.arcgisonline.com",
         "a.tile.opentopomap.org",
@@ -33,7 +32,7 @@ ALLOWED_TILE_HOSTS = frozenset(
 class TestMapSkins(unittest.TestCase):
     def test_allowlist_and_templates(self) -> None:
         self.assertEqual(len(MAP_SKINS), len(SKIN_BY_ID))
-        self.assertEqual(VALID_SKIN_IDS, {"dark", "voyager", "osm", "light", "satellite", "hybrid", "terrain"})
+        self.assertEqual(VALID_SKIN_IDS, {"dark", "osm", "light", "satellite", "hybrid", "terrain"})
         for skin in MAP_SKINS:
             parsed = urlparse(skin.tile_url)
             self.assertEqual(parsed.scheme, "https")
@@ -48,8 +47,8 @@ class TestMapSkins(unittest.TestCase):
     def test_skin_from_id_fallback(self) -> None:
         self.assertEqual(skin_from_id("satellite").id, "satellite")
         self.assertEqual(skin_from_id("unknown", prefer_dark=True).id, "dark")
-        self.assertEqual(skin_from_id("unknown", prefer_dark=False).id, "voyager")
-        self.assertEqual(skin_from_id(None, prefer_dark=False).id, "voyager")
+        self.assertEqual(skin_from_id("unknown", prefer_dark=False).id, "light")
+        self.assertEqual(skin_from_id(None, prefer_dark=False).id, "light")
 
     def test_format_tile_url(self) -> None:
         # Standard {z}/{x}/{y} with negative x wrap
@@ -61,8 +60,10 @@ class TestMapSkins(unittest.TestCase):
         self.assertTrue(sat_url.endswith("/tile/4/6/5"))
 
         # Wrap x >= 2^z
+        osm_url = format_tile_url(SKIN_BY_ID["osm"].tile_url, 2, 6, 1)
+        self.assertTrue(osm_url.endswith("/2/2/1.png"))
         dark_url = format_tile_url(SKIN_BY_ID["dark"].tile_url, 2, 6, 1)
-        self.assertTrue(dark_url.endswith("/2/2/1.png"))
+        self.assertTrue(dark_url.endswith("/tile/2/1/2"))
 
         # Invalid inputs raise ValueError
         for args in (
@@ -111,8 +112,8 @@ class TestWorldData(unittest.TestCase):
         pixels = {raw[i : i + 4] for i in range(0, len(raw), 16)}
         self.assertGreater(len(pixels), 20)
 
-        # Light/voyager skin must bake to a visibly different surface than dark skin
-        voy_surf, voy_arr = bake_equirectangular_texture(SKIN_BY_ID["voyager"], "#3b82f6", width=256, height=128)
+        # Light skin must bake to a visibly different surface than dark skin
+        voy_surf, voy_arr = bake_equirectangular_texture(SKIN_BY_ID["light"], "#3b82f6", width=256, height=128)
         self.assertNotEqual(raw, bytes(voy_surf.get_data()))
 
         # If numpy is installed, verify float32 (H, W, 3) normalized array

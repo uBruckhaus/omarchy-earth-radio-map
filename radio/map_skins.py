@@ -28,16 +28,21 @@ class MapSkin:
     globe_border: str
     globe_grid: str
     globe_halo: str
+    # Disk-cache folder per tile source, so skins that share a source share the cache
+    base_cache: str = ""
+    overlay_cache: str = ""
+    # Text-free imagery: load one zoom level deeper on HiDPI screens for sharp pixels
+    hidpi_base: bool = False
 
 
 MAP_SKINS: tuple[MapSkin, ...] = (
     MapSkin(
         id="dark",
-        label_key="Dark Matter",
-        tile_url="https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-        overlay_url=None,
-        attribution="© OpenStreetMap contributors · © CARTO",
-        max_zoom=18,
+        label_key="Dark",
+        tile_url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        overlay_url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+        attribution="© Esri, HERE, Garmin · © OpenStreetMap contributors",
+        max_zoom=16,
         is_dark=True,
         border_rgba=(0.56, 0.76, 0.98, 0.45),
         globe_ocean_pole="#060e1a",
@@ -48,24 +53,8 @@ MAP_SKINS: tuple[MapSkin, ...] = (
         globe_border="#6fa4dc",
         globe_grid="#294362",
         globe_halo="#3882f6",
-    ),
-    MapSkin(
-        id="voyager",
-        label_key="Voyager",
-        tile_url="https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png",
-        overlay_url=None,
-        attribution="© OpenStreetMap contributors · © CARTO",
-        max_zoom=18,
-        is_dark=False,
-        border_rgba=(0.22, 0.34, 0.50, 0.48),
-        globe_ocean_pole="#8ab8dd",
-        globe_ocean_eq="#bfe0f6",
-        globe_land_top="#ebe7db",
-        globe_land_bot="#d8e3cd",
-        globe_coast="#5f86a3",
-        globe_border="#6a7f91",
-        globe_grid="#8fb4cf",
-        globe_halo="#60a5fa",
+        base_cache="esri_dark",
+        overlay_cache="esri_dark_labels",
     ),
     MapSkin(
         id="osm",
@@ -84,14 +73,15 @@ MAP_SKINS: tuple[MapSkin, ...] = (
         globe_border="#7c5b9e",
         globe_grid="#7aa9c4",
         globe_halo="#38bdf8",
+        base_cache="osm",
     ),
     MapSkin(
         id="light",
-        label_key="Positron Light",
-        tile_url="https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
-        overlay_url=None,
-        attribution="© OpenStreetMap contributors · © CARTO",
-        max_zoom=18,
+        label_key="Light",
+        tile_url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+        overlay_url="https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+        attribution="© Esri, HERE, Garmin · © OpenStreetMap contributors",
+        max_zoom=16,
         is_dark=False,
         border_rgba=(0.25, 0.30, 0.38, 0.42),
         globe_ocean_pole="#cfdce6",
@@ -102,6 +92,8 @@ MAP_SKINS: tuple[MapSkin, ...] = (
         globe_border="#6e7f90",
         globe_grid="#bac8d4",
         globe_halo="#93c5fd",
+        base_cache="esri_light",
+        overlay_cache="esri_light_labels",
     ),
     MapSkin(
         id="satellite",
@@ -120,13 +112,15 @@ MAP_SKINS: tuple[MapSkin, ...] = (
         globe_border="#facc15",
         globe_grid="#1c4a73",
         globe_halo="#22d3ee",
+        base_cache="satellite",
+        hidpi_base=True,
     ),
     MapSkin(
         id="hybrid",
         label_key="Hybrid",
         tile_url="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        overlay_url="https://a.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png",
-        attribution="© Esri · © OpenStreetMap contributors · © CARTO",
+        overlay_url="https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+        attribution="© Esri, Maxar, Earthstar Geographics, HERE, Garmin",
         max_zoom=17,
         is_dark=True,
         border_rgba=(1.0, 0.90, 0.38, 0.72),
@@ -138,6 +132,9 @@ MAP_SKINS: tuple[MapSkin, ...] = (
         globe_border="#fde047",
         globe_grid="#1e4970",
         globe_halo="#38bdf8",
+        base_cache="satellite",
+        overlay_cache="esri_places",
+        hidpi_base=True,
     ),
     MapSkin(
         id="terrain",
@@ -156,6 +153,7 @@ MAP_SKINS: tuple[MapSkin, ...] = (
         globe_border="#8b3a2b",
         globe_grid="#7aa0b8",
         globe_halo="#34d399",
+        base_cache="terrain",
     ),
 )
 
@@ -166,7 +164,7 @@ VALID_SKIN_IDS = frozenset(SKIN_BY_ID)
 def skin_from_id(skin_id: str | None, *, prefer_dark: bool = True) -> MapSkin:
     if skin_id and skin_id in SKIN_BY_ID:
         return SKIN_BY_ID[skin_id]
-    return SKIN_BY_ID["dark" if prefer_dark else "voyager"]
+    return SKIN_BY_ID["dark" if prefer_dark else "light"]
 
 
 def format_tile_url(template: str, z: int, x: int, y: int) -> str:

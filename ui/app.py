@@ -14,7 +14,8 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk
+gi.require_version("Pango", "1.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 import pidfile
 import screenshots
@@ -109,6 +110,7 @@ class EarthRadioApp(Gtk.Application):
         self._map_overlay: Gtk.Overlay | None = None
         self._skin_bar: Gtk.Box | None = None
         self._skin_menu_btn: Gtk.MenuButton | None = None
+        self._hud_right: Gtk.Box | None = None
         self._hud_count_lbl: Gtk.Label | None = None
         self._scope_btn: Gtk.Button | None = None
         self._borders_btn: Gtk.Button | None = None
@@ -529,17 +531,26 @@ class EarthRadioApp(Gtk.Application):
         borders_btn.connect("clicked", lambda _b: self._toggle_borders())
         self._borders_btn = borders_btn
         tr.append(borders_btn)
+        self._hud_right = tr
         overlay.add_overlay(tr)
 
         # Bottom-left HUD: Map attribution
+        # (in a full-width strip that stops left of the zoom buttons, so a long
+        # attribution shortens with "…" instead of running under them)
+        attr_strip = Gtk.Box()
+        attr_strip.set_halign(Gtk.Align.FILL)
+        attr_strip.set_valign(Gtk.Align.END)
+        attr_strip.set_margin_bottom(8)
+        attr_strip.set_margin_start(10)
+        attr_strip.set_margin_end(78)
+        attr_strip.set_can_target(False)  # clicks and drags reach the map
         attr = Gtk.Label(label="")
         attr.add_css_class("erm-attribution")
         attr.set_halign(Gtk.Align.START)
-        attr.set_valign(Gtk.Align.END)
-        attr.set_margin_bottom(8)
-        attr.set_margin_start(10)
+        attr.set_ellipsize(Pango.EllipsizeMode.END)
+        attr_strip.append(attr)
         self._attr_lbl = attr
-        overlay.add_overlay(attr)
+        overlay.add_overlay(attr_strip)
 
         # Bottom-right HUD: Zoom +, Zoom -, Reset View, Auto-Rotate
         br = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -656,6 +667,7 @@ class EarthRadioApp(Gtk.Application):
             self._borders_btn.set_visible(not view.is_globe)
         if self._scope_btn is not None:
             self._scope_btn.set_visible(view.id in CONTINENT_IDS)
+            self._update_skin_hud_mode()
             self._update_scope_btn()
 
         self.settings_store.set("last_view", view.id)
@@ -688,7 +700,7 @@ class EarthRadioApp(Gtk.Application):
                 mbtn.remove_css_class("accent")
 
         if self._skin_menu_btn is not None:
-            self._skin_menu_btn.set_label(f"🗺 {_(skin.label_key)} ▾")
+            self._skin_menu_btn.set_label(f"🗺 {_(skin.label_key)}")
 
         if self._globe is not None:
             self._globe.set_skin_and_theme(skin, accent, is_dark)
@@ -706,6 +718,25 @@ class EarthRadioApp(Gtk.Application):
         wide = w >= 860
         self._skin_bar.set_visible(wide)
         self._skin_menu_btn.set_visible(not wide)
+        self._fit_hud_count(w)
+
+    def _fit_hud_count(self, map_width: int) -> None:
+        """Hide the station-count pill when it would run under the right-hand HUD
+        (the count is also in the station list header)."""
+        lbl, tr = self._hud_count_lbl, self._hud_right
+        if lbl is None or tr is None or map_width <= 0:
+            return
+        count_w = lbl.create_pango_layout(lbl.get_text()).get_pixel_size()[0] + 28
+        scope_w = 0
+        if self._scope_btn is not None and self._scope_btn.get_visible():
+            scope_w = self._scope_btn.measure(Gtk.Orientation.HORIZONTAL, -1)[1] + 6
+        right_w = tr.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+        margins = 10 + 10 + 12  # outer margins + a gap between the two groups
+        lbl.set_visible(count_w + scope_w + right_w + margins <= map_width)
+        # Still too narrow for both groups side by side: put the right group on a second row
+        second_row = scope_w > 0 and scope_w + right_w + margins > map_width
+        row_h = self._scope_btn.measure(Gtk.Orientation.VERTICAL, -1)[1] if second_row else 0
+        tr.set_margin_top(10 + (row_h + 6 if second_row else 0))
 
     def _update_attribution(self) -> None:
         if self._attr_lbl is None:
@@ -932,6 +963,7 @@ class EarthRadioApp(Gtk.Application):
         if self._hud_count_lbl is not None:
             suffix = " …" if self._catalog_loading else ""
             self._hud_count_lbl.set_text(_("{0} stations").format(len(geo_stations)) + suffix)
+            self._update_skin_hud_mode()
         self._refresh_drawer()
 
     def _on_cluster_selected(self, cluster: StationCluster) -> None:
