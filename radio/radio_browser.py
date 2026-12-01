@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import random
 import socket
+import re
+import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
+from . import net
 from .paths import MAX_JSON_BYTES, atomic_write_json, cache_dir, read_json_file
 from .station import RadioStation
 
-USER_AGENT = "EarthRadioMap/0.5.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = net.USER_AGENT
 FALLBACK_MIRRORS = (
     "de1.api.radio-browser.info",
     "fi1.api.radio-browser.info",
@@ -23,20 +23,13 @@ FALLBACK_MIRRORS = (
 )
 CACHE_TTL_SECONDS = 24 * 3600
 MAX_API_RESPONSE_BYTES = 12 * 1024 * 1024
+DISCOVERY_TIMEOUT_SECONDS = 6.0
+_MIRROR_RE = re.compile(r"[a-z0-9-]{1,63}\.api\.radio-browser\.info")
 
 
-class _RadioBrowserRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Allow redirects only over HTTPS to *.api.radio-browser.info."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        dest = urllib.parse.urlparse(newurl)
-        host = (dest.hostname or "").rstrip(".").lower()
-        if dest.scheme.lower() != "https" or not host.endswith(".api.radio-browser.info"):
-            return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-_API_OPENER = urllib.request.build_opener(_RadioBrowserRedirectHandler())
+def _is_radio_browser_host(host: str) -> bool:
+    """Only Radio Browser API servers (the first request and every redirect hop)."""
+    return _MIRROR_RE.fullmatch(host) is not None
 
 
 class RadioBrowserClient:
@@ -52,20 +45,33 @@ class RadioBrowserClient:
     def discover_mirrors(self) -> list[str]:
         if self._mirrors:
             return self._mirrors
-        discovered: list[str] = []
-        try:
-            infos = socket.getaddrinfo("all.api.radio-browser.info", 443, type=socket.SOCK_STREAM)
-            ips = list(dict.fromkeys(info[4][0] for info in infos))[:4]
-            for ip in ips:
-                try:
-                    host, _, _ = socket.gethostbyaddr(ip)
+        found: list[str] = []
+
+        def lookup() -> None:
+            # Reverse DNS of the round-robin answers; only *.api.radio-browser.info names count.
+            try:
+                infos = socket.getaddrinfo("all.api.radio-browser.info", 443, type=socket.SOCK_STREAM)
+                ips = list(dict.fromkeys(info[4][0] for info in infos))[:4]
+                for ip in ips:
+                    try:
+                        host, _, _ = socket.gethostbyaddr(ip)
+                    except OSError:
+                        continue
                     host = host.rstrip(".").lower()
-                    if host.endswith(".api.radio-browser.info") and host not in discovered:
-                        discovered.append(host)
-                except OSError:
-                    continue
-        except OSError:
-            pass
+                    if (
+                        len(host) <= 253
+                        and _MIRROR_RE.fullmatch(host)
+                        and host not in found
+                    ):
+                        found.append(host)
+            except (OSError, UnicodeError):
+                pass
+
+        # getaddrinfo/gethostbyaddr have no timeout of their own: bound the whole discovery.
+        worker = threading.Thread(target=lookup, name="erm-mirrors", daemon=True)
+        worker.start()
+        worker.join(DISCOVERY_TIMEOUT_SECONDS)
+        discovered = [] if worker.is_alive() else list(found)
         pool = list(dict.fromkeys([*discovered, *FALLBACK_MIRRORS]))
         random.shuffle(pool)
         self._mirrors = pool
@@ -79,50 +85,22 @@ class RadioBrowserClient:
             else list(mirrors)
         )
         for host in ordered:
-            if not host or not host.endswith(".api.radio-browser.info"):
+            if not host or not _MIRROR_RE.fullmatch(host):
                 continue
             url = f"https://{host}{path_and_query}"
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": USER_AGENT,
-                    "Accept": "application/json",
-                },
-            )
-            deadline = time.monotonic() + timeout
             try:
-                with _API_OPENER.open(req, timeout=timeout) as resp:
-                    if resp.status != 200:
-                        continue
-                    chunks: list[bytes] = []
-                    total = 0
-                    exceeded = False
-                    while True:
-                        if time.monotonic() > deadline:
-                            exceeded = True
-                            break
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > MAX_API_RESPONSE_BYTES:
-                            exceeded = True
-                            break
-                        chunks.append(chunk)
-                    if exceeded:
-                        continue
-                    parsed = json.loads(b"".join(chunks).decode("utf-8"))
-                    self._active_mirror = host
-                    return parsed
-            except (
-                urllib.error.URLError,
-                http.client.HTTPException,
-                TimeoutError,
-                OSError,
-                ValueError,
-                RecursionError,
-            ):
+                raw = net.fetch(
+                    url,
+                    headers={"Accept": "application/json"},
+                    max_bytes=MAX_API_RESPONSE_BYTES,
+                    timeout=timeout,
+                    allow_host=_is_radio_browser_host,
+                )
+                parsed = json.loads(raw.decode("utf-8"))
+            except (net.FetchError, ValueError, RecursionError):
                 continue
+            self._active_mirror = host
+            return parsed
         return None
 
     def load_cached_catalog(self, *, allow_stale: bool = False) -> tuple[list[RadioStation], bool]:

@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+import os
+import select
 import shutil
 import subprocess
+import threading
+import time
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GObject, Gtk
+from gi.repository import GLib, GObject, Gtk
 
 MAX_PASTE_BYTES = 4096
 PASTE_TIMEOUT_SECS = 2.0
 
 
-def read_bounded_clipboard(max_bytes: int = MAX_PASTE_BYTES) -> str:
-    """Read plain text from Wayland clipboard via wl-paste with strict byte & time caps."""
+def read_bounded_clipboard(max_bytes: int = MAX_PASTE_BYTES, timeout: float = PASTE_TIMEOUT_SECS) -> str:
+    """Plain text from the Wayland clipboard via wl-paste: at most ``max_bytes`` and ONE overall
+    deadline (a clipboard owner that drips bytes or never closes the pipe is cut off). Runs on a
+    worker thread (see guard_text_field), never on the GTK main loop."""
     wl_paste = shutil.which("wl-paste")
     if not wl_paste:
         return ""
@@ -26,25 +32,44 @@ def read_bounded_clipboard(max_bytes: int = MAX_PASTE_BYTES) -> str:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            close_fds=True,
         )
         assert proc.stdout is not None
-        data = proc.stdout.read(max_bytes + 1)
-        try:
-            proc.wait(timeout=PASTE_TIMEOUT_SECS)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=0.5)
-            return ""
-        text = data[:max_bytes].decode("utf-8", "replace")
+        fd = proc.stdout.fileno()
+        deadline = time.monotonic() + timeout
+        data = bytearray()
+        while len(data) <= max_bytes:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return ""
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                return ""
+            chunk = os.read(fd, min(4096, max_bytes + 1 - len(data)))
+            if not chunk:
+                break
+            data += chunk
+        text = bytes(data[:max_bytes]).decode("utf-8", "replace")
         # Single-line clean text without control chars
         return "".join(ch if ord(ch) >= 0x20 and ord(ch) != 0x7F else " " for ch in text).strip()
-    except OSError:
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.kill()
-            except OSError:
-                pass
+    except (OSError, ValueError):
         return ""
+    finally:
+        if proc is not None:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
 
 
 def _strip_drop_targets(widget: Gtk.Widget) -> None:
@@ -73,11 +98,9 @@ def guard_text_field(widget: Gtk.Widget, *, max_length: int = 160) -> None:
     if delegate is not widget:
         _strip_drop_targets(delegate)
 
-    def _on_paste(editable: Gtk.Editable) -> None:
-        GObject.signal_stop_emission_by_name(editable, "paste-clipboard")
-        text = read_bounded_clipboard(MAX_PASTE_BYTES)
-        if not text:
-            return
+    def _insert(editable: Gtk.Editable, text: str) -> bool:
+        if not text or editable.get_root() is None:
+            return False
         cur = editable.get_text() if hasattr(editable, "get_text") else ""
         sel_len = 0
         if hasattr(editable, "get_selection_bounds"):
@@ -86,7 +109,7 @@ def guard_text_field(widget: Gtk.Widget, *, max_length: int = 160) -> None:
                 sel_len = max(0, int(bounds[2]) - int(bounds[1]))
         room = max(0, max_length - max(0, len(cur) - sel_len))
         if room <= 0:
-            return
+            return False
         snippet = text[:room]
         if hasattr(editable, "delete_selection"):
             editable.delete_selection()
@@ -94,6 +117,17 @@ def guard_text_field(widget: Gtk.Widget, *, max_length: int = 160) -> None:
         editable.insert_text(snippet, pos)
         if hasattr(editable, "set_position"):
             editable.set_position(pos + len(snippet))
+        return False
+
+    def _on_paste(editable: Gtk.Editable) -> None:
+        GObject.signal_stop_emission_by_name(editable, "paste-clipboard")
+
+        def work() -> None:
+            text = read_bounded_clipboard(MAX_PASTE_BYTES)
+            if text:
+                GLib.idle_add(_insert, editable, text)
+
+        threading.Thread(target=work, name="erm-paste", daemon=True).start()
 
     if GObject.signal_lookup("paste-clipboard", delegate.__gtype__) != 0:
         delegate.connect("paste-clipboard", _on_paste)

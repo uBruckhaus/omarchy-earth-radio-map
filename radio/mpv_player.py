@@ -23,11 +23,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import net
 from .paths import runtime_dir
 from .station import RadioStation, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
-USER_AGENT = "EarthRadioMap/0.5.0"
+USER_AGENT = "EarthRadioMap/0.5.1"
+
+
+def stream_host_check(url: str) -> bool:
+    """True when the stream host is public (literal IP or every DNS answer); patched in tests."""
+    return net.host_is_public(url, timeout=4.0)
+
+
 CONNECT_TIMEOUT_SECS = 16.0
 MAX_RECONNECTS = 3
 
@@ -345,6 +353,19 @@ class MpvPlayer:
         ).start()
 
     def _start_stream_bg(self, station: RadioStation, gen: int) -> None:
+        # Station URLs come from a public directory anyone can edit: refuse hosts that resolve to
+        # loopback/LAN/other non-public addresses before mpv ever connects (see README for the
+        # remaining DNS-rebinding window between this check and mpv's own lookup).
+        if not stream_host_check(station.stream_url):
+            with self._lock:
+                if self._disposed or gen != self._generation or not self._want_playing:
+                    return
+                self._cancel_timers_locked()
+                self._want_playing = False
+                self._status = "error"
+                self._error_message = "Blocked stream on a private or unresolvable host"
+            self._emit()
+            return
         need_spawn = False
         old_proc: subprocess.Popen | None = None
         old_sock: socket.socket | None = None

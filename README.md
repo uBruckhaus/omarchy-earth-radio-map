@@ -1,5 +1,7 @@
 # Earth Radio Map
 
+![Earth Radio Map: 3D Earth Atlas, continent maps, Topic Search and Ask AI](preview.png)
+
 An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live internet radio stations across the planet on both an **animated 3D Earth Atlas** and **interactive OpenStreetMap continent tabs** with smooth scroll-zooming, country borders, and switchable map skins.
 
 ## Features
@@ -13,7 +15,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - Filter by **Language** (`All`, `DE`, `EN`, `FR`), **Broadcaster**, and **Sort** (`Relevance` / `Newest`), with 10-minute query cache, 15-minute RSS feed cache, partial-error / geo-block banners, and quick-topic suggestion chips.
   - **On-Demand Seek Bar** (`−15s` / `+15s`, scrubbable timeline, `mm:ss / mm:ss`, `● ON DEMAND` badge) that automatically appears for on-demand episodes and hides for live radio, plus a persistent **Queue** tab (`Favorites | Recent | Songs | Queue`) with automatic playback advance at episode end.
 - **Ask AI (`Ctrl+0`)**:
-  - Built on Uwe's shared `plugin_ai.py` runner supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and free local LLMs (**Ollama**, **llama-server**, **LM Studio**).
+  - Built on the shared `plugin_ai.py` runner (vendored) supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and free local LLMs (**Ollama**, **llama-server**, **LM Studio**).
   - Four radio modes: **Topics scout**, **Station finder**, **Now playing** (automatically attaches sanitized active station, ICY song, or on-demand episode context), and **Listening briefing**.
   - Strictly plain-text answers with clickable **Topic Search** and **Station Filter** action chips validated against allowlists — zero URLs are ever accepted from AI output.
   - Switch directly between **Automatic**, installed CLI agents, and free local LLMs right in the Ask AI header (synced with **Settings › AI**), with quick entry points from the bottom transport bar (`✨` when playing) and Topic Search (`✨ Ask AI`), plus a closable token usage hint (hidden automatically for local LLMs).
@@ -59,21 +61,107 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 
 ## Network & attribution
 
-- **Radio Browser API** (`*.api.radio-browser.info`): Fetches public station metadata and reports station clicks (`/json/url/<uuid>`) to support the community directory (never called for topic/on-demand items). Cached for 24 hours in `$XDG_CACHE_HOME/omarchy-earth-radio-map/`. Stream URLs are validated to HTTP/HTTPS and literal loopback/LAN IPs are blocked (DNS rebinding at `mpv` connect time remains possible for untrusted third-party streams).
-- **Topic Search Providers** (HTTPS-only, 2 MiB response cap, entity-safe XML parsing, 10–15 min local cache in `topic_cache.json`):
+Every web request (directory, Topic Search, map tiles) goes through one client, `radio/net.py` → `fetch()`:
+HTTPS only, the host is resolved once and the request is refused when **any** answer is not a public address
+(private, loopback, link-local, CGNAT, NAT64/6to4/Teredo, multicast, reserved), the connection goes to that
+checked IP (TLS still verifies the real host name), every redirect is validated and pinned the same way, and
+one overall deadline covers DNS, connect, TLS, headers and body (a watchdog closes a dripping connection).
+Headers are capped at 64 KiB, bodies per caller (below). No other host is contacted.
+
+- **Radio Browser API** (`<mirror>.api.radio-browser.info`, mirrors found by DNS + reverse DNS of
+  `all.api.radio-browser.info`, bounded to 6 s, with three fixed fallbacks; redirects only to other
+  `*.api.radio-browser.info` servers; answers at most 12 MiB): public station metadata, cached for 24 hours in
+  `$XDG_CACHE_HOME/omarchy-earth-radio-map/`, and a station click report (`/json/url/<uuid>`) when you play a
+  directory station (never for your own custom streams, starter stations or Topic Search items).
+- **Topic Search providers** (2 MiB per answer, at most 5 redirects, entity-free XML parsing, 10–15 min local
+  cache in `topic_cache.json`), only when you search:
   - **ARD Audiothek** (`api.ardaudiothek.de/graphql`)
-  - **Public Radio RSS Feeds** (official feeds from Deutschlandfunk / Dlf Kultur / Dlf Nova, ORF Ö1, SRF, BBC, NPR, Radio France, and CBC)
+  - **Public radio RSS feeds** (fixed official feeds from Deutschlandfunk / Dlf Kultur / Dlf Nova, ORF Ö1, SRF,
+    BBC, NPR, Radio France and CBC)
   - **iTunes Podcast Search API** (`itunes.apple.com/search`)
-- **Map Tiles**: Loaded on demand (max 2 concurrent requests per host, cached up to 14 days in `$XDG_CACHE_HOME/omarchy-earth-radio-map/tiles/`) from allowlisted endpoints:
+- **Map tiles** (only from the fixed skin URLs in `radio/map_skins.py`, redirects only on the same host, at most
+  1 MiB and 512×512 px checked from the header before decoding, max 2 concurrent requests per host, cached up to
+  14 days / 2,500 files in `$XDG_CACHE_HOME/omarchy-earth-radio-map/tiles/`):
   - OpenStreetMap (`© OpenStreetMap contributors`)
-  - Esri Canvas dark/light gray + labels, World Imagery, Boundaries & Places (`© Esri, Maxar, Earthstar Geographics, HERE, Garmin · © OpenStreetMap contributors`)
+  - Esri Canvas dark/light gray + labels, World Imagery, Boundaries & Places (`© Esri, Maxar, Earthstar
+    Geographics, HERE, Garmin · © OpenStreetMap contributors`)
   - OpenTopoMap (`© OpenTopoMap (CC-BY-SA) · © OpenStreetMap contributors`)
-- **Ask AI (`plugin_ai.py`)**: Runs your chosen installed AI agent without tools (no shell, no files, minimal environment) or talks to your local LLM server (`Ollama`, `llama-server`, `LM Studio`) over loopback HTTP only after verifying socket ownership. No URLs returned by AI are ever parsed or executed; action chips only run real Topic Searches or station filters.
-- **Vector Borders & Coastlines**: Bundled Natural Earth 50m/110m geometry (`assets/world_map.json`, Public Domain).
+- **Audio streams** are played by `mpv` (below) only when you start a station or episode. The stream URL must be
+  `http`/`https` without control characters and must not name `localhost`, `*.local` or a non-public IP literal;
+  right before mpv opens it, its host is resolved and refused when any answer is not public
+  (`radio/mpv_player.py` → `stream_host_check()`). mpv does its own lookup and follows the stream server's HTTP
+  redirects, so a stream server that changes its DNS answer between the two lookups or redirects to a LAN
+  address could still make mpv send one plain GET request there; mpv only plays what comes back as audio.
+- **Ask AI (`plugin_ai.py`)**: runs your chosen installed AI agent without tools (no shell, no files, minimal
+  environment) or talks to your local LLM server (`Ollama`, `llama-server`, `LM Studio`) over loopback HTTP only
+  after verifying socket ownership. No URLs returned by AI are ever parsed or opened; action chips only run real
+  Topic Searches or station filters.
+- **Vector Borders & Coastlines**: Bundled Natural Earth 50m/110m geometry (`assets/world_map.json`, Public
+  Domain).
 
 ## Requirements
 
 - `python3` with PyGObject (`GTK 4.0`, `python-cairo`) and `mpv` (optional `python-numpy` for GPU-like shaded 3D Atlas raycasting; falls back cleanly to a pure-Cairo vector globe if absent).
+
+## Maintainer notes
+
+What Earth Radio Map does beyond its own folder, file → function, what starts it and how it is limited. It
+never asks for root or administrator rights, installs no packages, systemd units or autostart entries, and ships
+no executable binaries.
+
+- **Files it writes** (all private files are written atomically: a 0600 temp file made with
+  `O_EXCL|O_NOFOLLOW` in the same folder, then renamed; reads use `O_NOFOLLOW`, regular files only, size-capped):
+  - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`): settings, favorites, history, songs, last
+    station, queue.
+  - `~/.cache/omarchy-earth-radio-map/` (`radio/radio_browser.py`, `radio/topic_search.py`,
+    `radio/tile_cache.py`): directory cache, Topic Search cache, map tiles (pruned, see above). On start,
+    `remove_legacy_cache_dirs()` deletes only `*.tile` files (and then empty folders) of four dropped tile
+    sources inside that cache folder, never following links.
+  - `$XDG_RUNTIME_DIR` (must be this user's own 0700 folder; else a private `/tmp/earth-radio-map-<uid>`, made
+    0700 and refused when it is a link, not yours or group/other-accessible): the singleton PID record
+    (`pid:starttime` only), the toggle's request file, the bar icon's status file and mpv's IPC socket
+    (`earth-radio-map/mpv-<pid>.sock`, `radio/mpv_player.py`).
+  - Only on a click: **Export** favorites (M3U / JSON) and songs (CSV, spreadsheet formulas neutralised) to
+    `~/Music/Earth Radio Map …`, **F12** window screenshots to `~/Pictures/Earth Radio Map/` (switchable off).
+- **Files it reads from elsewhere:** a playlist you pick in the file chooser (M3U / PLS / JSON, at most 512 KiB
+  and 500 entries, every URL validated), Maprisma Radio's `~/.config/maprisma-radio/favorites.json` only on
+  **Sync from Maprisma Radio**, Hyprland's rounding (`hyprctl getoption decoration:rounding -j`, else the Lua
+  config read-only, 256 KiB cap) and Omarchy's theme colours.
+- **Signals and the singleton** (`earth-radio-map-toggle`): `SIGUSR1` only to a process that is this user's,
+  whose `/proc/<pid>/exe` is the toggle's own Python, whose script argument resolves to this plugin's own
+  `earth_radio_app.py` and whose start time matches the record. Requests are passed as a NUL-separated private
+  file (at most 64 KiB / 16 words).
+- **Subprocesses** (argv lists, never a shell):
+  - `mpv` (`radio/mpv_player.py` → `_spawn_and_connect_mpv()`) with `--no-config --ytdl=no --load-scripts=no
+    --load-unsafe-playlists=no --no-video`, its own session; stream URLs go only through its private JSON IPC
+    socket (`loadfile`), never on the command line. Started on the first play, quit on Stop/Quit.
+  - AI agents (`plugin_ai.py` → `ask()`), only after you ask on the Ask AI page: Claude Code, Codex,
+    Antigravity (`agy`), Cursor, GitHub Copilot, Grok, Hermes, Oh My Pi, OpenClaw or pi, whichever is installed
+    and chosen, each in its no-tools or read-only mode, in a new empty temporary folder, its own process group, a
+    minimal environment, `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Claude Code, Codex,
+    Hermes and pi get the question on stdin; the others take it as a command-line argument, which other
+    accounts on this PC can see in the process list while it runs. A question holds your typed text and, in
+    Now playing mode, the playing station's name, country and current song or episode title, never files or
+    paths. The answer is plain-text data; its action chips are checked against fixed lists and never run.
+    Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
+  - `wl-paste` for pastes into text fields (`ui/input_guard.py`, see below), `hyprctl` and `grim` for F12.
+- **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when Settings opens
+  and on the Ask AI page's ↻ button, the plugin asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and 1234
+  (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only when
+  every socket listening on it belongs to you or to a system service; plain loopback HTTP without a proxy, one
+  deadline per request and a 1 MiB reply cap.
+- **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a local model whose server is not
+  running, `systemctl --user start --no-block llama-server.service` (port 8080) or `ollama.service` (port
+  11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.
+- **D-Bus:** the window owns `org.mpris.MediaPlayer2.EarthRadioMap` on the session bus (MPRIS2 media keys);
+  method calls only map to
+  Raise/Quit and play/pause/stop/next/previous/seek/volume of the player.
+- **Input from other programs is bounded:** clipboard pastes (Ctrl+V, Shift+Insert, the context menu) into
+  every text field are read by `ui/input_guard.py` → `read_bounded_clipboard()` on a worker thread: at most
+  4 KiB and one 2 s deadline, control characters removed; GTK's own paste and text-drop handlers are removed and
+  middle-click primary paste is off. Remote text (station names, tags, feed titles and summaries, ICY titles,
+  AI answers) is shown in plain-text labels (`use_markup` off) and stripped of control characters; the bar
+  icon drops `<`, `>`, `&` and control characters from its tooltip.
 
 ## Install & remove
 

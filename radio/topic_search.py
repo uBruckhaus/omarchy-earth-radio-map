@@ -4,7 +4,8 @@ Security invariants:
 - Pure Python stdlib (zero extra dependencies).
 - All provider API requests and redirects are strictly HTTPS-only to public hosts.
 - Every extracted audio_url, cover_url, and web_url is validated via is_safe_https_url().
-- Strict response byte caps (2 MiB) and monotonic per-request deadlines.
+- All fetches go through radio.net.fetch: pinned public IPs (no DNS rebinding), validated
+  redirects, 2 MiB body cap, header cap and one overall deadline per request.
 - XML RSS parsing refuses <!DOCTYPE and <!ENTITY declarations before parsing (anti-XXE/DoS).
 - Disk cache uses O_NOFOLLOW reads and atomic 0o600 writes.
 """
@@ -16,16 +17,12 @@ import datetime
 import email.utils
 import hashlib
 import html
-import http.client
 import json
 import math
 import re
-import socket
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from abc import ABC, abstractmethod
@@ -35,10 +32,12 @@ from typing import Any
 
 from .categories import normalize_search_text
 from .i18n import _
+from . import net
 from .paths import atomic_write_json, cache_dir, read_json_file
 from .station import RadioStation, is_safe_stream_url, sanitize_text
 
-USER_AGENT = "EarthRadioMap/0.5.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+# Short agent without a URL: some broadcaster CDNs (CBC/Akamai) stall requests whose agent holds a URL.
+USER_AGENT = net.USER_AGENT.split(" (", 1)[0] + " (Omarchy plugin)"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap per HTTP response
 QUERY_CACHE_TTL_SECONDS = 10 * 60     # 10 min query cache TTL
 RSS_FEED_CACHE_TTL_SECONDS = 15 * 60  # 15 min per-feed cache TTL
@@ -80,21 +79,6 @@ def is_safe_https_url(url: str) -> bool:
         return False
 
 
-class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Allow redirects only over HTTPS to public non-blocked hosts."""
-
-    max_redirections = 5
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        resolved = urllib.parse.urljoin(req.full_url, newurl)
-        if not is_safe_https_url(resolved):
-            return None
-        return super().redirect_request(req, fp, code, msg, headers, resolved)
-
-
-_TOPIC_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
-
-
 class ProviderFetchError(RuntimeError):
     """Typed non-fatal provider error (geo-block, timeout, HTTP error, size cap, parse error)."""
 
@@ -125,67 +109,36 @@ def _https_fetch(
     allow_truncate: bool = False,
     provider_label: str = "Provider",
 ) -> bytes:
-    """Fetch bytes over HTTPS with strict host validation, redirect check, byte cap, and deadline."""
+    """Fetch bytes through :func:`net.fetch` (pinned public IP, validated redirects, one overall
+    deadline, header + body caps) and map failures to ProviderFetchError."""
     if not is_safe_https_url(url):
         raise ProviderFetchError(provider_label, "network", "Blocked unsafe URL")
-
     req_headers = {"User-Agent": USER_AGENT}
     if headers:
         req_headers.update(headers)
-    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
-    deadline = time.monotonic() + max(0.5, float(timeout))
     try:
-        with _TOPIC_OPENER.open(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", 200)
-            if status in (403, 451):
-                raise ProviderFetchError(provider_label, "geo_blocked", f"HTTP {status}")
-            if status != 200:
-                raise ProviderFetchError(provider_label, "http_error", f"HTTP {status}")
-            chunks: list[bytes] = []
-            total = 0
-            read_fn = getattr(resp, "read1", None) or resp.read
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    raise ProviderFetchError(provider_label, "timeout", "Response read timed out")
-                raw_sock = getattr(getattr(resp, "fp", None), "raw", None)
-                inner_sock = getattr(raw_sock, "_sock", None)
-                if inner_sock is not None and hasattr(inner_sock, "settimeout"):
-                    try:
-                        inner_sock.settimeout(max(0.2, remaining))
-                    except OSError:
-                        pass
-                to_read = min(65536, max_bytes - total + (0 if allow_truncate else 1))
-                if to_read <= 0:
-                    if allow_truncate:
-                        break
-                    raise ProviderFetchError(provider_label, "size_limit", f"Exceeded {max_bytes} bytes")
-                chunk = read_fn(to_read)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    if allow_truncate:
-                        overflow = total - max_bytes
-                        chunks.append(chunk[:-overflow] if overflow < len(chunk) else b"")
-                        break
-                    raise ProviderFetchError(provider_label, "size_limit", f"Exceeded {max_bytes} bytes")
-                chunks.append(chunk)
-            return b"".join(chunks)
-    except ProviderFetchError:
-        raise
-    except urllib.error.HTTPError as exc:
-        if exc.code in (403, 451):
-            raise ProviderFetchError(provider_label, "geo_blocked", f"HTTP {exc.code}") from exc
-        raise ProviderFetchError(provider_label, "http_error", f"HTTP {exc.code}") from exc
-    except (TimeoutError, socket.timeout) as exc:
-        raise ProviderFetchError(provider_label, "timeout", "Timed out") from exc
-    except urllib.error.URLError as exc:
-        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
-            raise ProviderFetchError(provider_label, "timeout", "Timed out") from exc
-        raise ProviderFetchError(provider_label, "network", str(exc.reason)) from exc
-    except (http.client.HTTPException, OSError) as exc:
-        raise ProviderFetchError(provider_label, "network", str(exc)) from exc
+        return net.fetch(
+            url,
+            method=method,
+            body=data,
+            headers=req_headers,
+            max_bytes=max_bytes,
+            timeout=timeout,
+            max_redirects=5,
+            allow_truncate=allow_truncate,
+        )
+    except net.FetchError as exc:
+        if exc.kind == "http_status":
+            if exc.status in (403, 451):
+                raise ProviderFetchError(provider_label, "geo_blocked", f"HTTP {exc.status}") from None
+            raise ProviderFetchError(provider_label, "http_error", f"HTTP {exc.status}") from None
+        if exc.kind == "timeout":
+            raise ProviderFetchError(provider_label, "timeout", "Timed out") from None
+        if exc.kind == "too_large":
+            raise ProviderFetchError(provider_label, "size_limit", f"Exceeded {max_bytes} bytes") from None
+        raise ProviderFetchError(provider_label, "network", exc.kind) from None
+    except ValueError as exc:
+        raise ProviderFetchError(provider_label, "network", "Invalid request") from exc
 
 
 def strip_html(raw: Any, max_len: int = 360) -> str:

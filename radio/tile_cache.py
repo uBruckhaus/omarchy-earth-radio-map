@@ -2,7 +2,8 @@
 
 Security & policy invariants:
 - Strictly allowlisted tile URLs from radio.map_skins (no user-provided URLs).
-- Rejects cross-host or non-HTTPS redirects.
+- Fetches through radio.net.fetch: HTTPS only, pinned public IPs, same-host redirects only,
+  one overall deadline, header + 1 MiB body caps.
 - Cache paths are constructed exclusively from validated skin id + integer z/x/y.
 - Validates PNG/JPEG magic bytes AND pixel dimensions (<= 512x512) before saving
   or returning bytes (blocks decompression bombs).
@@ -14,39 +15,25 @@ Security & policy invariants:
 from __future__ import annotations
 
 import collections
-import http.client
 import os
 import struct
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from . import net
 from .map_skins import SKIN_BY_ID, format_tile_url
 from .paths import atomic_write_bytes, read_regular_nofollow, tiles_cache_dir
 
-USER_AGENT = "EarthRadioMap/0.5.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = net.USER_AGENT
 MAX_TILE_BYTES = 1024 * 1024  # 1 MiB
 MAX_TILE_DIM = 512
 TILE_TTL_SECONDS = 14 * 24 * 3600
 MAX_CACHED_FILES = 2500
 MAX_CONCURRENT_PER_HOST = 2
 WORKER_COUNT = 4
-
-
-class _NoExternalRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        orig = urllib.parse.urlparse(req.full_url)
-        dest = urllib.parse.urlparse(newurl)
-        if dest.scheme.lower() != "https" or (dest.hostname or "").lower() != (orig.hostname or "").lower():
-            return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-_TILE_OPENER = urllib.request.build_opener(_NoExternalRedirect())
 
 
 def _parse_jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
@@ -289,37 +276,26 @@ class TileFetcher:
 
     def _download_tile(self, url: str) -> bytes | None:
         sem = self._host_semaphore(url)
-        deadline = time.monotonic() + 12.0
+        try:
+            origin = (urllib.parse.urlsplit(url).hostname or "").rstrip(".").lower()
+        except ValueError:
+            return None
         with sem:
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": USER_AGENT,
-                    "Accept": "image/png,image/jpeg,image/*;q=0.8",
-                },
-            )
             try:
-                with _TILE_OPENER.open(req, timeout=10.0) as resp:
-                    if resp.status != 200:
-                        return None
-                    chunks: list[bytes] = []
-                    total = 0
-                    while True:
-                        if time.monotonic() > deadline:
-                            return None
-                        chunk = resp.read(32768)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > MAX_TILE_BYTES:
-                            return None
-                        chunks.append(chunk)
-                    data = b"".join(chunks)
-                    if not is_valid_image_bytes(data):
-                        return None
-                    return data
-            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
+                data = net.fetch(
+                    url,
+                    headers={"Accept": "image/png,image/jpeg,image/*;q=0.8"},
+                    max_bytes=MAX_TILE_BYTES,
+                    timeout=12.0,
+                    max_redirects=2,
+                    # redirects may only stay on the tile server's own host
+                    allow_host=lambda host: host == origin,
+                )
+            except (net.FetchError, ValueError):
                 return None
+        if not is_valid_image_bytes(data):
+            return None
+        return data
 
     def _maybe_prune(self) -> None:
         with self._lock:
