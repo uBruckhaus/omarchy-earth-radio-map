@@ -28,7 +28,18 @@ from .paths import runtime_dir
 from .station import RadioStation, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
-USER_AGENT = "EarthRadioMap/0.5.1"
+USER_AGENT = "EarthRadioMap/0.5.2"
+
+
+def _finite_secs(value) -> float | None:
+    """A media time from mpv as seconds in [0, MAX_MEDIA_SECS]; None when not a finite number."""
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(f):
+        return None
+    return min(max(0.0, f), MAX_MEDIA_SECS)
 
 
 def stream_host_check(url: str) -> bool:
@@ -37,6 +48,7 @@ def stream_host_check(url: str) -> bool:
 
 
 CONNECT_TIMEOUT_SECS = 16.0
+MAX_MEDIA_SECS = 7 * 86400.0  # positions/durations beyond a week are not real episodes
 MAX_IPC_LINE = 256 * 1024
 MAX_RECONNECTS = 3
 
@@ -296,7 +308,7 @@ class MpvPlayer:
             contribution=contribution,
             initial_duration=float(max(0, contribution.duration_sec)),
             initial_title=contribution.title,
-            start_sec=max(0.0, float(start_sec)) if math.isfinite(start_sec) else 0.0,
+            start_sec=_finite_secs(start_sec) or 0.0,
         )
 
     def _play_internal(
@@ -543,7 +555,7 @@ class MpvPlayer:
                 or self._status not in ("playing", "paused", "buffering")
             ):
                 return False
-            target = max(0.0, float(seconds))
+            target = min(max(0.0, float(seconds)), MAX_MEDIA_SECS)
             if self._duration_sec > 0.0:
                 target = min(target, self._duration_sec)
             ok = self._send_cmd_locked(["seek", target, "absolute"])
@@ -567,7 +579,7 @@ class MpvPlayer:
                 return False
             ok = self._send_cmd_locked(["seek", float(delta), "relative"])
             if ok:
-                target = max(0.0, self._position_sec + float(delta))
+                target = min(max(0.0, self._position_sec + float(delta)), MAX_MEDIA_SECS)
                 if self._duration_sec > 0.0:
                     target = min(target, self._duration_sec)
                 self._position_sec = target
@@ -756,8 +768,8 @@ class MpvPlayer:
                         self._live_bitrate = kbps
                         changed = True
                 elif name == "time-pos" and isinstance(data, (int, float)) and not isinstance(data, bool):
-                    if self._is_on_demand and math.isfinite(float(data)):
-                        pos = max(0.0, float(data))
+                    if self._is_on_demand and _finite_secs(data) is not None:
+                        pos = _finite_secs(data)
                         prev_sec = int(self._position_sec)
                         self._position_sec = pos
                         now_mono = time.monotonic()
@@ -765,8 +777,8 @@ class MpvPlayer:
                             self._last_pos_emit_ts = now_mono
                             changed = True
                 elif name == "duration" and isinstance(data, (int, float)) and not isinstance(data, bool):
-                    if self._is_on_demand and math.isfinite(float(data)) and float(data) > 0.0:
-                        dur = float(data)
+                    if self._is_on_demand and (_finite_secs(data) or 0.0) > 0.0:
+                        dur = _finite_secs(data)
                         if abs(dur - self._duration_sec) >= 0.5:
                             self._duration_sec = dur
                             changed = True

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from typing import Callable
 
 from .mpv_player import PlaybackSnapshot
@@ -60,6 +62,20 @@ def playback_status_to_mpris(status: str) -> str:
     if status == "paused":
         return "Paused"
     return "Stopped"
+
+
+MAX_USEC = 7 * 86400 * 1_000_000  # one week, far inside int64
+
+
+def _usec(seconds) -> int:
+    """Seconds as MPRIS microseconds, clamped to [0, one week]; 0 for anything not finite."""
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    if not math.isfinite(value):
+        return 0
+    return int(round(max(0.0, min(value, MAX_USEC / 1_000_000)) * 1_000_000))
 
 
 class MprisService:
@@ -146,7 +162,7 @@ class MprisService:
                 meta["xesam:album"] = GLib.Variant("s", contrib.show_title)
             dur = snap.duration_sec if snap.duration_sec > 0 else float(contrib.duration_sec)
             if dur > 0:
-                meta["mpris:length"] = GLib.Variant("x", int(round(dur * 1_000_000)))
+                meta["mpris:length"] = GLib.Variant("x", _usec(dur))
             if contrib.cover_url:
                 meta["mpris:artUrl"] = GLib.Variant("s", contrib.cover_url)
         elif st is not None:
@@ -189,7 +205,10 @@ class MprisService:
             or prev.stream_title != snap.stream_title
             or (cur_c is not None and abs(prev.duration_sec - snap.duration_sec) >= 1.0)
         ):
-            changed["Metadata"] = self._build_metadata()
+            try:
+                changed["Metadata"] = self._build_metadata()
+            except Exception:  # noqa: BLE001 - never break the UI update
+                pass
         prev_vol = 0.0 if prev.muted else prev.volume / 100.0
         cur_vol = 0.0 if snap.muted else snap.volume / 100.0
         if abs(prev_vol - cur_vol) >= 0.005:
@@ -240,6 +259,12 @@ class MprisService:
         invocation.return_value(None)
 
     def _on_get_property(self, _conn, _sender, _obj_path, iface_name, prop_name):
+        try:
+            return self._get_property(iface_name, prop_name)
+        except Exception:  # noqa: BLE001 - a bus peer's Get must never raise into GLib
+            return None
+
+    def _get_property(self, iface_name, prop_name):
         GLib = self._glib
         if iface_name == IFACE_ROOT:
             if prop_name in ("CanQuit", "CanRaise"):
@@ -263,7 +288,7 @@ class MprisService:
                 vol = 0.0 if self._snapshot.muted else self._snapshot.volume / 100.0
                 return GLib.Variant("d", vol)
             if prop_name == "Position":
-                pos_us = max(0, int(round(self._snapshot.position_sec * 1_000_000))) if self._snapshot.is_on_demand else 0
+                pos_us = _usec(self._snapshot.position_sec) if self._snapshot.is_on_demand else 0
                 return GLib.Variant("x", pos_us)
             if prop_name in ("CanGoNext", "CanGoPrevious", "CanPlay", "CanPause", "CanControl"):
                 return GLib.Variant("b", True)

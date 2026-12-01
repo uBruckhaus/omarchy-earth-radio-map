@@ -121,7 +121,7 @@ no executable binaries.
     sources inside that cache folder, never following links.
   - `$XDG_RUNTIME_DIR` (must be this user's own 0700 folder; else a private `/tmp/earth-radio-map-<uid>`, made
     0700 and refused when it is a link, not yours or group/other-accessible): the singleton PID record
-    (`pid:starttime` only), the toggle's request file and the bar icon's status file; mpv's IPC socket
+    (`pid:starttime` only), the toggle's request and 0600 lock files and the bar icon's status file; mpv's IPC socket
     (`radio/mpv_player.py`) in `$XDG_RUNTIME_DIR/omarchy-earth-radio-map/mpv-<pid>-<n>.sock` (fallback
     `/tmp/omarchy-earth-radio-map-<uid>/`, same checks).
   - Ask AI's shared run log `~/.local/state/omarchy-plugin-ai/runs.json` (+ `runs.lock`), one entry per question
@@ -131,7 +131,7 @@ no executable binaries.
     `~/Music/Earth Radio Map …`, **F12** window screenshots to `~/Pictures/Earth Radio Map/` (switchable off).
 - **Files it reads from elsewhere:** a playlist you pick in the file chooser (M3U / PLS / JSON, at most 512 KiB
   and 500 entries, every URL validated), Maprisma Radio's `~/.config/maprisma-radio/favorites.json` only on
-  Settings › **Import favorites from Maprisma Radio**, Hyprland's rounding (`hyprctl getoption decoration:rounding -j`, else the Lua
+  **Import favorites from Maprisma Radio** (Settings or the Favorites ⋮ menu), Hyprland's rounding (`hyprctl getoption decoration:rounding -j`, else the Lua
   config read-only, own regular file, 256 KiB cap) and Omarchy's theme colours. For Ask AI's helper list
   (`plugin_ai.py` → `helpers()`): `~/.pi/agent/models.json` and `settings.json`, `~/.hermes/config.yaml` (model
   names only, own regular files), `/proc/net/tcp` and `tcp6` (who listens on the local LLM ports), and whether
@@ -151,8 +151,8 @@ no executable binaries.
     Hermes and pi get the question on stdin; the others take it as a command-line argument, which other
     accounts on this PC can see in the process list while it runs. A question holds your typed text, the
     playing station (name, place, tags, language, current song) or on-demand episode (title, broadcaster, show,
-    summary), the current Topic Search query and, in Now playing and Station finder, up to five recently heard
-    song titles; never files or paths. The answer is plain-text data; its action chips are checked against fixed lists and never run.
+    summary), the current Topic Search query, in Now playing and Station finder up to five recently heard
+    song titles and, in Station finder, up to 15 names of top public directory stations; never files or paths. The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
   - `wl-paste` for pastes into text fields (`ui/input_guard.py`, see below); `hyprctl` (read-only, output
     capped at 64 KiB) and `grim` for F12, only when the focused window is this app's own; `mise which <agent>`
@@ -161,8 +161,8 @@ no executable binaries.
   and on the Ask AI page's ↻ button, the plugin asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and 1234
   (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only when
   every socket listening on it belongs to you or to a system service; plain loopback HTTP without a proxy, one
-  deadline per request and a 1 MiB reply cap. When the window closes, a model that one of its own questions
-  loaded is unloaded again (llama-server `POST /models/unload`, Ollama `keep_alive: 0`), never another one.
+  deadline per request and a 1 MiB reply cap. When the app quits (Ctrl+Q, `--quit`, MPRIS Quit, a
+  stop signal; hiding the window keeps it), a model that one of its own questions loaded is unloaded again (llama-server `POST /models/unload`, Ollama `keep_alive: 0`), never another one.
 - **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a local model whose server is not
   running, `systemctl --user start --no-block llama-server.service` (port 8080) or `ollama.service` (port
   11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.

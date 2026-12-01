@@ -983,15 +983,14 @@ class ItunesPodcastProvider(TopicSearchProvider):
             summary = strip_html(desc, 360)
             pub_iso = parse_date_to_iso(row.get("releaseDate") or "")
             raw_ms = row.get("trackTimeMillis")
-            if (
-                isinstance(raw_ms, (int, float))
-                and not isinstance(raw_ms, bool)
-                and math.isfinite(float(raw_ms))
-                and raw_ms > 0
-            ):
-                dur_sec = max(0, min(_MAX_DURATION_SEC, int(round(float(raw_ms) / 1000.0))))
-            else:
-                dur_sec = 0
+            dur_sec = 0
+            if isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool) and raw_ms > 0:
+                try:
+                    ms = float(raw_ms)          # a 309+ digit integer raises OverflowError
+                except OverflowError:
+                    ms = float("inf")
+                dur_sec = _MAX_DURATION_SEC if not math.isfinite(ms) else max(
+                    0, min(_MAX_DURATION_SEC, int(round(ms / 1000.0))))
             raw_cover = str(row.get("artworkUrl160") or row.get("artworkUrl600") or "").strip()
             cover_url = raw_cover if is_safe_https_url(raw_cover) else ""
             raw_web = str(row.get("trackViewUrl") or row.get("collectionViewUrl") or "").strip()

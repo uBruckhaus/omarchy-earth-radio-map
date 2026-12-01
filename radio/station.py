@@ -91,7 +91,10 @@ def is_safe_stream_url(url: str) -> bool:
     try:
         parsed = urlparse(u)
         has_userinfo = parsed.username is not None or parsed.password is not None
+        port = parsed.port               # ValueError for ports outside 0-65535
     except ValueError:
+        return False
+    if port == 0 or "\\" in u:
         return False
     if parsed.scheme.lower() not in ("http", "https") or has_userinfo:
         return False
@@ -318,10 +321,11 @@ class RadioStation:
         if not uuid:
             return None
         raw_tags = raw.get("tags", "")
+        # at most 32 raw tags are looked at (12 are kept): a huge tag list costs nothing
         if isinstance(raw_tags, str):
-            tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+            tags = [t.strip() for t in raw_tags[:4096].split(",", 32)[:32] if t.strip()]
         elif isinstance(raw_tags, list):
-            tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+            tags = [str(t)[:200].strip() for t in raw_tags[:32] if str(t)[:200].strip()]
         else:
             tags = []
         return cls.create(

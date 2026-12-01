@@ -32,7 +32,7 @@ from urllib.parse import urljoin, urlsplit
 
 MAX_URL_CHARS = 2048
 MAX_HEADER_BYTES = 64 * 1024
-USER_AGENT = "EarthRadioMap/0.5.1 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.5.2 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 
 _URL_SAFE_RE = re.compile(r"[\x21-\x7e]+")
 
@@ -106,7 +106,8 @@ def _resolve(host: str, port: int, timeout: float) -> list:
 
 def _bare_host(host: str) -> str:
     bare = (host or "").strip().rstrip(".").lower()
-    if not bare or "%" in bare:
+    # letters, digits, dots, hyphens, underscores (and colons of an IPv6 literal) only: no "\\" or "%" tricks
+    if not bare or len(bare) > 253 or not re.fullmatch(r"[a-z0-9._:-]+", bare):
         raise FetchError("invalid_url", "URL must include a valid hostname")
     if bare == "localhost" or bare.endswith((".localhost", ".local", ".internal", ".home.arpa", ".lan")):
         raise FetchError("blocked_host", f"Local host {bare!r} is not allowed")
@@ -151,6 +152,8 @@ def host_is_public(url: str, timeout: float = 4.0) -> bool:
     try:
         parts = urlsplit(url.strip())
         if parts.scheme.lower() not in ("http", "https"):
+            return False
+        if parts.port == 0:
             return False
         port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
         resolve_public(parts.hostname or "", port, timeout)
