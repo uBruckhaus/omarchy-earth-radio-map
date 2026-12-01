@@ -34,7 +34,7 @@ from .categories import normalize_search_text
 from .i18n import _
 from . import net
 from .paths import atomic_write_json, cache_dir, read_json_file
-from .station import RadioStation, is_safe_stream_url, sanitize_text
+from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 
 # Short agent without a URL: some broadcaster CDNs (CBC/Akamai) stall requests whose agent holds a URL.
 USER_AGENT = net.USER_AGENT.split(" (", 1)[0] + " (Omarchy plugin)"
@@ -195,6 +195,11 @@ def iso_sort_timestamp(iso_str: str) -> float:
         return dt.timestamp()
     except (ValueError, OverflowError, OSError):
         return 0.0
+
+
+def _cache_stamp(raw: Any) -> float | None:
+    """A cached saved_at as a finite float (never OverflowError for a 309-digit int), else None."""
+    return None if isinstance(raw, str) else finite_float(raw)
 
 
 def parse_duration_seconds(raw: Any) -> int:
@@ -849,8 +854,8 @@ class PublicRadioRssProvider(TopicSearchProvider):
             for url, entry in raw_feeds.items():
                 if not isinstance(entry, dict):
                     continue
-                saved_at = entry.get("saved_at", 0)
-                if not isinstance(saved_at, (int, float)) or (now - float(saved_at)) >= self._feed_ttl:
+                saved_at = _cache_stamp(entry.get("saved_at", 0))
+                if saved_at is None or (now - saved_at) >= self._feed_ttl:
                     continue
                 raw_items = entry.get("items")
                 if not isinstance(raw_items, list):
@@ -1087,8 +1092,8 @@ class TopicSearchAggregator:
                 for key, entry in raw_queries.items():
                     if not isinstance(entry, dict):
                         continue
-                    saved_at = entry.get("saved_at", 0)
-                    if not isinstance(saved_at, (int, float)) or (now - float(saved_at)) >= self._query_ttl:
+                    saved_at = _cache_stamp(entry.get("saved_at", 0))
+                    if saved_at is None or (now - saved_at) >= self._query_ttl:
                         continue
                     raw_items = entry.get("items")
                     if not isinstance(raw_items, list):

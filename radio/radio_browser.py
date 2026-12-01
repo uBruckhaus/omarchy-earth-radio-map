@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import net
 from .paths import MAX_JSON_BYTES, atomic_write_json, cache_dir, read_json_file
-from .station import RadioStation
+from .station import RadioStation, finite_float
 
 USER_AGENT = net.USER_AGENT
 FALLBACK_MIRRORS = (
@@ -113,7 +113,8 @@ class RadioBrowserClient:
         items = raw.get("stations")
         if not isinstance(items, list):
             return ([], False)
-        fresh = isinstance(saved_at, (int, float)) and (time.time() - float(saved_at)) < CACHE_TTL_SECONDS
+        saved = finite_float(saved_at) if not isinstance(saved_at, str) else None
+        fresh = saved is not None and (time.time() - saved) < CACHE_TTL_SECONDS
         if not fresh and not allow_stale:
             return ([], False)
         stations: list[RadioStation] = []

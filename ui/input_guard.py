@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-import select
+import selectors
 import shutil
 import subprocess
 import threading
@@ -26,6 +26,7 @@ def read_bounded_clipboard(max_bytes: int = MAX_PASTE_BYTES, timeout: float = PA
     if not wl_paste:
         return ""
     proc: subprocess.Popen | None = None
+    sel: selectors.BaseSelector | None = None
     try:
         proc = subprocess.Popen(
             [wl_paste, "--no-newline", "--type", "text/plain;charset=utf-8"],
@@ -36,14 +37,16 @@ def read_bounded_clipboard(max_bytes: int = MAX_PASTE_BYTES, timeout: float = PA
         )
         assert proc.stdout is not None
         fd = proc.stdout.fileno()
+        sel = selectors.DefaultSelector()
+        sel.register(fd, selectors.EVENT_READ)
         deadline = time.monotonic() + timeout
         data = bytearray()
         while len(data) <= max_bytes:
             left = deadline - time.monotonic()
             if left <= 0:
                 return ""
-            ready, _, _ = select.select([fd], [], [], left)
-            if not ready:
+            # selectors (epoll), not select.select: no FD_SETSIZE limit on the pipe's fd number
+            if not sel.select(left):
                 return ""
             chunk = os.read(fd, min(4096, max_bytes + 1 - len(data)))
             if not chunk:
@@ -55,6 +58,8 @@ def read_bounded_clipboard(max_bytes: int = MAX_PASTE_BYTES, timeout: float = PA
     except (OSError, ValueError):
         return ""
     finally:
+        if sel is not None:
+            sel.close()
         if proc is not None:
             if proc.poll() is None:
                 try:

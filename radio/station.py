@@ -63,6 +63,23 @@ def _is_blocked_host(hostname: str) -> bool:
     return net.is_blocked_ip(ip)
 
 
+def finite_float(value: Any) -> float | None:
+    """A JSON/IPC number (int or float, not bool) as a finite float, else None.
+
+    float() of a 309+ digit integer raises OverflowError and math.isfinite() of one does too,
+    so every untrusted number goes through here instead of float()/isfinite() directly.
+    Strings are accepted too (Radio Browser sends coordinates as text)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    if isinstance(value, str) and len(value) > 64:
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def _safe_int(value: Any, default: int = 0) -> int:
     if isinstance(value, bool):
         return default
@@ -111,12 +128,10 @@ def clean_country(raw: str) -> str:
 
 
 def _valid_geo(lat: Any, lon: Any) -> tuple[float | None, float | None]:
-    try:
-        la = float(lat)
-        lo = float(lon)
-    except (TypeError, ValueError):
-        return (None, None)
-    if not (math.isfinite(la) and math.isfinite(lo)):
+    # a 309-digit geo_lat raises OverflowError in float(): finite_float() skips just this row
+    la = finite_float(lat)
+    lo = finite_float(lon)
+    if la is None or lo is None:
         return (None, None)
     if la < -90.0 or la > 90.0 or lo < -180.0 or lo > 180.0:
         return (None, None)

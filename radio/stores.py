@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +9,7 @@ from typing import Any
 
 from .map_skins import VALID_SKIN_IDS
 from .paths import atomic_write_json, config_dir, read_json_file
-from .station import RadioStation, sanitize_text
+from .station import RadioStation, finite_float, sanitize_text
 from .topic_search import AudioContribution
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -58,8 +57,9 @@ class SettingsStore:
                     if isinstance(val, str) and (val == "auto" or val in VALID_SKIN_IDS):
                         merged[key] = val
                 elif key == "volume":
-                    if isinstance(val, (int, float)) and not isinstance(val, bool):
-                        merged[key] = max(0, min(100, int(val)))
+                    vol = None if isinstance(val, str) else finite_float(val)   # Infinity/NaN/1e400 safe
+                    if vol is not None:
+                        merged[key] = max(0, min(100, int(vol)))
                 elif key == "window_size":
                     if isinstance(val, list) and len(val) == 2 and all(isinstance(n, int) for n in val):
                         merged[key] = [max(560, min(3840, val[0])), max(420, min(2160, val[1]))]
@@ -264,8 +264,9 @@ class HistoryStore:
                 seen.add(st.uuid)
                 last_title = sanitize_text(entry.get("last_title") or "", 180)
                 raw_ts = entry.get("played_at")
-                if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(raw_ts):
-                    played_at = max(0, int(raw_ts))
+                ts = None if isinstance(raw_ts, str) else finite_float(raw_ts)  # 309-digit int: no OverflowError
+                if ts is not None:
+                    played_at = max(0, min(int(ts), 253402300799))  # up to year 9999
                 else:
                     played_at = 0
                 out.append(HistoryEntry(station=st, last_title=last_title, played_at=played_at))
@@ -376,8 +377,9 @@ class SongLogStore:
                 st_name = sanitize_text(entry.get("station_name") or "", 140)
                 st_uuid = sanitize_text(entry.get("station_uuid") or "", 128)
                 raw_ts = entry.get("heard_at")
-                if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(raw_ts):
-                    heard_at = max(0, min(int(raw_ts), 253402300799))  # up to year 9999
+                ts = None if isinstance(raw_ts, str) else finite_float(raw_ts)  # 309-digit int: no OverflowError
+                if ts is not None:
+                    heard_at = max(0, min(int(ts), 253402300799))  # up to year 9999
                 else:
                     heard_at = 0
                 out.append(SongLogEntry(title=title, station_name=st_name, station_uuid=st_uuid, heard_at=heard_at))

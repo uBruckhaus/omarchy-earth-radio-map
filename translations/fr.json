@@ -33,6 +33,8 @@
   "Back": "Retour",
   "Back to map (Backspace, Esc)": "Retour à la carte (Retour, Échap)",
   "Bitrate": "Débit",
+  "Blocked stream on a private or unresolvable host": "Flux bloqué : hôte privé ou introuvable",
+  "Blocked unsafe stream URL": "URL de flux non sûre bloquée",
   "Blues": "Blues",
   "Borders": "Frontières",
   "Buffering…": "Mise en tampon…",

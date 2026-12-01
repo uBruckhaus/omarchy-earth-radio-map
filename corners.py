@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-import select
+import selectors
 import stat
 import subprocess
 import time
@@ -54,16 +54,19 @@ def bounded_output(argv: list[str], *, timeout: float, max_bytes: int = 64 * 102
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, close_fds=True)
     data = bytearray()
+    sel: selectors.BaseSelector | None = None
     try:
         assert proc.stdout is not None
         fd = proc.stdout.fileno()
+        sel = selectors.DefaultSelector()
+        sel.register(fd, selectors.EVENT_READ)
         deadline = time.monotonic() + timeout
         while len(data) <= max_bytes:
             left = deadline - time.monotonic()
             if left <= 0:
                 return ""
-            ready, _, _ = select.select([fd], [], [], left)
-            if not ready:
+            # selectors (epoll), not select.select: no FD_SETSIZE limit on the pipe's fd number
+            if not sel.select(left):
                 return ""
             chunk = os.read(fd, 65536)
             if not chunk:
@@ -72,6 +75,8 @@ def bounded_output(argv: list[str], *, timeout: float, max_bytes: int = 64 * 102
         if len(data) > max_bytes:
             return ""
     finally:
+        if sel is not None:
+            sel.close()
         if proc.poll() is None:
             proc.kill()
         try:

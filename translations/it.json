@@ -33,6 +33,8 @@
   "Back": "Indietro",
   "Back to map (Backspace, Esc)": "Torna alla mappa (Backspace, Esc)",
   "Bitrate": "Bitrate",
+  "Blocked stream on a private or unresolvable host": "Stream bloccato: host privato o non risolvibile",
+  "Blocked unsafe stream URL": "URL dello stream non sicuro bloccato",
   "Blues": "Blues",
   "Borders": "Confini",
   "Buffering…": "Buffering…",

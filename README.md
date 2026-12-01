@@ -168,7 +168,11 @@ no executable binaries.
   11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.
 - **D-Bus:** the window owns `org.mpris.MediaPlayer2.EarthRadioMap` on the session bus (MPRIS2 media keys);
   method calls only map to
-  Raise/Quit and play/pause/stop/next/previous/seek/volume of the player.
+  Raise/Quit and play/pause/stop/next/previous/seek/volume of the player. The published metadata (title,
+  station/broadcaster, length) includes, for an on-demand Topic Search episode, its HTTPS cover image URL from
+  the provider as `mpris:artUrl` (only URLs that pass `is_safe_https_url()`; live stations have none). The
+  plugin never downloads that image itself, but a desktop media widget reading MPRIS may fetch it directly,
+  without the `radio/net.py` checks.
 - **Input from other programs is bounded:** clipboard pastes (Ctrl+V, Shift+Insert, the context menu) into
   every text field are read by `ui/input_guard.py` → `read_bounded_clipboard()` on a worker thread: at most
   4 KiB and one 2 s deadline, control characters removed; GTK's own paste and text-drop handlers are removed and

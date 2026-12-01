@@ -24,11 +24,12 @@ from pathlib import Path
 from typing import Callable
 
 from . import net
+from .i18n import N_
 from .paths import runtime_dir
-from .station import RadioStation, is_safe_stream_url, sanitize_text
+from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
-USER_AGENT = "EarthRadioMap/0.5.2"
+USER_AGENT = "EarthRadioMap/0.5.3"
 
 
 def _finite_secs(value) -> float | None:
@@ -339,7 +340,7 @@ class MpvPlayer:
                 self._live_bitrate = 0
                 self._has_icy_metadata = False
                 self._status = "error"
-                self._error_message = "Blocked unsafe stream URL"
+                self._error_message = N_("Blocked unsafe stream URL")
             self._emit()
             return
 
@@ -379,8 +380,13 @@ class MpvPlayer:
                     return
                 self._cancel_timers_locked()
                 self._want_playing = False
+                # the previous station must not keep playing under station B's error
+                self._file_loaded = False
+                self._resume_start_sec = 0.0
+                self._position_sec = 0.0
+                self._send_cmd_locked(["stop"])
                 self._status = "error"
-                self._error_message = "Blocked stream on a private or unresolvable host"
+                self._error_message = N_("Blocked stream on a private or unresolvable host")
             self._emit()
             return
         with self._spawn_lock:
@@ -759,11 +765,10 @@ class MpvPlayer:
                         changed = True
                 elif (
                     name == "audio-bitrate"
-                    and isinstance(data, (int, float))
-                    and not isinstance(data, bool)
-                    and math.isfinite(float(data))
+                    and not isinstance(data, str)
+                    and finite_float(data) is not None    # a 309-digit int: no OverflowError
                 ):
-                    kbps = max(0, min(100_000, int(round(float(data) / 1000.0))))
+                    kbps = max(0, min(100_000, int(round(finite_float(data) / 1000.0))))
                     if kbps != self._live_bitrate:
                         self._live_bitrate = kbps
                         changed = True

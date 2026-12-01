@@ -33,6 +33,8 @@
   "Back": "Terug",
   "Back to map (Backspace, Esc)": "Terug naar kaart (Backspace, Esc)",
   "Bitrate": "Bitrate",
+  "Blocked stream on a private or unresolvable host": "Stream geblokkeerd: host is privé of onvindbaar",
+  "Blocked unsafe stream URL": "Onveilige stream-URL geblokkeerd",
   "Blues": "Blues",
   "Borders": "Grenzen",
   "Buffering…": "Bufferen…",
