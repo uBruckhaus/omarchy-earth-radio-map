@@ -1,0 +1,1228 @@
+"""Main GTK 4 application window for Earth Radio Map."""
+
+from __future__ import annotations
+
+import os
+import random
+import signal
+import sys
+import threading
+import time
+from typing import Any
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk
+
+import pidfile
+import screenshots
+from radio.categories import CATEGORIES, category_from_id
+from radio.continents import CONTINENT_IDS, VIEW_TABS, view_from_id
+from radio.filter_engine import filter_stations, merge_stations
+from radio.globe_math import StationCluster
+from radio.i18n import _, set_language
+from radio.map_skins import MAP_SKINS, MapSkin, skin_from_id
+from radio.mpv_player import MpvPlayer, PlaybackSnapshot
+from radio.radio_browser import RadioBrowserClient
+from radio.seed_stations import build_seed_stations
+from radio.station import RadioStation
+from radio.stores import FavoritesStore, LastStationStore, SettingsStore
+from radio.tile_cache import TileFetcher
+
+from .earth_globe import EarthGlobeWidget
+from .favorites_panel import FavoritesPanel
+from .input_guard import guard_text_field
+from .now_playing_bar import NowPlayingBar
+from .osm_map import OsmMapWidget
+from .settings_page import SettingsPage
+from .station_drawer import StationDrawer
+from .theme import ThemeManager
+
+APP_ID = "org.omarchy.earthradiomap"
+
+
+class EarthRadioApp(Gtk.Application):
+    def __init__(self, initial_args: list[str] | None = None) -> None:
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self._initial_args = list(initial_args or [])
+        self._window: Gtk.ApplicationWindow | None = None
+
+        self.settings_store = SettingsStore()
+        set_language(self.settings_store.get("language", "auto"))
+
+        self.favorites_store = FavoritesStore()
+        self.last_station_store = LastStationStore()
+        self.catalog_client = RadioBrowserClient()
+        self.theme = ThemeManager(
+            appearance=self.settings_store.get("appearance", "system"),
+            corners_mode=self.settings_store.get("corners", "windows"),
+        )
+        self.tile_fetcher = TileFetcher(on_tile_ready=self._on_tile_ready_bg)
+        self.player = MpvPlayer(
+            volume=int(self.settings_store.get("volume", 75)),
+            on_change=self._on_playback_change_bg,
+        )
+        if bool(self.settings_store.get("muted", False)):
+            self.player.set_muted(True)
+
+        # Catalog & filter state
+        self._all_stations: list[RadioStation] = build_seed_stations()
+        self._remote_hits: list[RadioStation] = []
+        self._filtered_stations: list[RadioStation] = list(self._all_stations)
+        self._catalog_source = _("Built-in starter list")
+        self._catalog_loading = False
+
+        self._active_view_id: str = self.settings_store.get("last_view", "atlas")
+        if self._active_view_id not in {v.id for v in VIEW_TABS}:
+            self._active_view_id = "atlas"
+        self._continent_filter_only: bool = True
+        self._active_category: str = "all"
+        self._search_query: str = ""
+        self._selected_cluster: StationCluster | None = None
+        self._settings_open: bool = False
+        self._last_removed_fav: tuple[int, RadioStation] | None = None
+        self._search_timer_id: int = 0
+        self._vol_save_timer_id: int = 0
+        self._window_visible: bool = False
+        self._last_snapshot: PlaybackSnapshot = self.player.snapshot()
+        self._starttime = pidfile.process_starttime(os.getpid())
+
+        # Widgets assigned in do_activate
+        self._main_stack: Gtk.Stack | None = None
+        self._map_stack: Gtk.Stack | None = None
+        self._globe: EarthGlobeWidget | None = None
+        self._osm_map: OsmMapWidget | None = None
+        self._favorites_panel: FavoritesPanel | None = None
+        self._station_drawer: StationDrawer | None = None
+        self._now_bar: NowPlayingBar | None = None
+        self._settings_page: SettingsPage | None = None
+        self._search_entry: Gtk.SearchEntry | None = None
+        self._tab_buttons: dict[str, Gtk.Button] = {}
+        self._cat_buttons: dict[str, Gtk.Button] = {}
+        self._skin_buttons: dict[str, Gtk.Button] = {}
+        self._hud_count_lbl: Gtk.Label | None = None
+        self._scope_btn: Gtk.Button | None = None
+        self._borders_btn: Gtk.Button | None = None
+        self._rotate_btn: Gtk.Button | None = None
+        self._attr_lbl: Gtk.Label | None = None
+        self._fav_toggle_btn: Gtk.Button | None = None
+        self._drawer_toggle_btn: Gtk.Button | None = None
+        self._gear_btn: Gtk.Button | None = None
+
+    # --- Skin resolution ---
+
+    def _current_skin(self) -> MapSkin:
+        pref = self.settings_store.get("skin", "auto")
+        return skin_from_id(None if pref == "auto" else pref, prefer_dark=self.theme.is_dark)
+
+    # --- GTK Application lifecycle ---
+
+    def do_activate(self) -> None:
+        if self._window is not None:
+            self._show_window()
+            return
+
+        # Harden GTK primary selection paste
+        gtk_settings = Gtk.Settings.get_default()
+        if gtk_settings is not None:
+            try:
+                gtk_settings.set_property("gtk-enable-primary-paste", False)
+            except Exception:
+                pass
+
+        self.hold()
+        pidfile.write()
+        self.theme.apply(force=True)
+        self.theme.add_listener(self._on_theme_changed)
+
+        self._build_window()
+        self._install_signals()
+        self._publish_status()
+
+        # Restore last station (paused/ready to resume, not auto-playing)
+        last = self.last_station_store.load()
+        if last is not None:
+            self._last_snapshot = PlaybackSnapshot(
+                status="stopped",
+                station=last,
+                volume=int(self.settings_store.get("volume", 75)),
+                muted=bool(self.settings_store.get("muted", False)),
+            )
+            self._now_bar.update(self._last_snapshot, is_favorite=self.favorites_store.is_favorite(last.uuid))
+
+        # Apply initial CLI args (e.g., --toggle-play or --page settings)
+        silent_action = self._handle_args(self._initial_args, from_startup=True)
+        if not silent_action:
+            self._show_window()
+
+        # Load cached/live catalog in background
+        self._load_catalog_async(force_refresh=False)
+
+        # Periodic theme reload (5s)
+        GLib.timeout_add_seconds(5, self._on_theme_poll)
+
+    def _install_signals(self) -> None:
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._on_sigusr1)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_sigterm)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_sigterm)
+
+    def _on_sigusr1(self) -> bool:
+        words = pidfile.take_request()
+        if words:
+            self._handle_args(words, from_startup=False)
+        else:
+            if self._window_visible:
+                self._hide_window()
+            else:
+                self._show_window()
+        return True
+
+    def _on_sigterm(self) -> bool:
+        self._quit_completely()
+        return False
+
+    def _handle_args(self, args: list[str], *, from_startup: bool) -> bool:
+        """Process request args. Returns True if action should stay silent (don't show window)."""
+        if "--quit" in args:
+            GLib.idle_add(self._quit_completely)
+            return True
+        if "--toggle-play" in args:
+            self._toggle_play_pause()
+            return from_startup
+        if "--stop" in args:
+            self._stop_playback()
+            return from_startup
+        if "--page" in args:
+            idx = args.index("--page")
+            if idx + 1 < len(args) and args[idx + 1] == "settings":
+                self._show_window()
+                self._set_settings_open(True)
+                return False
+        if "--tab" in args:
+            idx = args.index("--tab")
+            if idx + 1 < len(args):
+                self._show_window()
+                self._select_view(args[idx + 1])
+                return False
+        if not from_startup:
+            self._show_window()
+        return False
+
+    def _build_window(self) -> None:
+        win = Gtk.ApplicationWindow(application=self)
+        win.set_title("Earth Radio Map")
+        win.set_decorated(False)
+        win.add_css_class("erm-window")
+        w, h = self.settings_store.get("window_size", [1260, 780])
+        win.set_default_size(int(w), int(h))
+        win.set_size_request(640, 460)
+        win.connect("close-request", self._on_close_request)
+        self._window = win
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+        # 1. Top Header Bar
+        topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        topbar.add_css_class("erm-topbar")
+
+        brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+        brand.set_valign(Gtk.Align.CENTER)
+        logo = Gtk.Label(label="󰖟")
+        logo.add_css_class("erm-title")
+        brand.append(logo)
+        title_lbl = Gtk.Label(label="Earth Radio Map")
+        title_lbl.add_css_class("erm-title")
+        brand.append(title_lbl)
+        topbar.append(brand)
+
+        # Search field
+        search = Gtk.SearchEntry()
+        search.add_css_class("erm-search")
+        search.set_placeholder_text(_("Search stations, cities, countries, genres… (/)"))
+        search.set_hexpand(True)
+        search.connect("search-changed", self._on_search_changed)
+        search.connect("activate", self._on_search_submit)
+        guard_text_field(search, max_length=160)
+        self._search_entry = search
+        topbar.append(search)
+
+        # Header action buttons
+        fav_btn = Gtk.Button(label="★")
+        fav_btn.add_css_class("erm-icon-btn")
+        fav_btn.set_tooltip_text(_("Toggle favorites sidebar"))
+        fav_btn.connect("clicked", lambda _b: self._toggle_favorites_panel())
+        self._fav_toggle_btn = fav_btn
+        topbar.append(fav_btn)
+
+        drawer_btn = Gtk.Button(label="☰")
+        drawer_btn.add_css_class("erm-icon-btn")
+        drawer_btn.set_tooltip_text(_("Toggle station drawer"))
+        drawer_btn.connect("clicked", lambda _b: self._toggle_station_drawer())
+        self._drawer_toggle_btn = drawer_btn
+        topbar.append(drawer_btn)
+
+        gear_btn = Gtk.Button(label="\U000F0493")
+        gear_btn.add_css_class("erm-icon-btn")
+        gear_btn.set_tooltip_text(_("Settings"))
+        gear_btn.connect("clicked", lambda _b: self._set_settings_open(not self._settings_open))
+        self._gear_btn = gear_btn
+        topbar.append(gear_btn)
+
+        hide_btn = Gtk.Button(label="✕")
+        hide_btn.add_css_class("erm-icon-btn")
+        hide_btn.set_tooltip_text(_("Hide window (radio keeps playing)"))
+        hide_btn.connect("clicked", lambda _b: self._hide_window())
+        topbar.append(hide_btn)
+
+        root.append(topbar)
+
+        # 2. View Tabs Bar (Atlas 3D | World | Europe | North America | South America | Asia | Africa | Oceania)
+        tabs_scroll = Gtk.ScrolledWindow()
+        tabs_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        tabs_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        tabs_bar.add_css_class("erm-tabs-bar")
+        for view in VIEW_TABS:
+            icon = "🌐 " if view.is_globe else ("🗺 " if view.id == "world" else "")
+            btn = Gtk.Button(label=f"{icon}{_(view.label_key)}")
+            btn.add_css_class("erm-tab-btn")
+            btn.set_tooltip_text(f"{_(view.label_key)} (Ctrl+{view.shortcut_index})")
+            btn.connect("clicked", lambda _b, vid=view.id: self._select_view(vid))
+            self._tab_buttons[view.id] = btn
+            tabs_bar.append(btn)
+        tabs_scroll.set_child(tabs_bar)
+        root.append(tabs_scroll)
+
+        # 3. Category Filter Strip
+        cat_scroll = Gtk.ScrolledWindow()
+        cat_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        cat_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        cat_bar.add_css_class("erm-cat-bar")
+        for cat in CATEGORIES:
+            cbtn = Gtk.Button(label=_(cat.label_key))
+            cbtn.add_css_class("erm-chip")
+            cbtn.connect("clicked", lambda _b, cid=cat.id: self._select_category(cid))
+            self._cat_buttons[cat.id] = cbtn
+            cat_bar.append(cbtn)
+        cat_scroll.set_child(cat_bar)
+        root.append(cat_scroll)
+
+        # 4. Main Content Stack (Explore vs Settings)
+        main_stack = Gtk.Stack()
+        main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        main_stack.set_transition_duration(140)
+        main_stack.set_vexpand(True)
+        main_stack.set_hexpand(True)
+        self._main_stack = main_stack
+
+        # Explore body: [FavoritesPanel | Map/Atlas Overlay | StationDrawer]
+        explore_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        explore_box.set_vexpand(True)
+        explore_box.set_hexpand(True)
+
+        self._favorites_panel = FavoritesPanel(
+            on_play=self._play_station,
+            on_focus=self._focus_station,
+            on_remove=self._remove_favorite,
+            on_rename=self._rename_favorite,
+            on_move=self._move_favorite,
+            on_undo=self._undo_remove_favorite,
+        )
+        self._favorites_panel.set_visible(bool(self.settings_store.get("favorites_open", True)))
+        explore_box.append(self._favorites_panel)
+
+        # Center map/atlas stack wrapped in Gtk.Overlay for floating HUD
+        overlay = Gtk.Overlay()
+        overlay.set_hexpand(True)
+        overlay.set_vexpand(True)
+
+        map_stack = Gtk.Stack()
+        map_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        map_stack.set_transition_duration(180)
+        map_stack.set_hexpand(True)
+        map_stack.set_vexpand(True)
+        self._map_stack = map_stack
+
+        self._globe = EarthGlobeWidget(
+            on_play_station=self._play_station,
+            on_select_cluster=self._on_cluster_selected,
+        )
+        self._globe.set_auto_rotate(bool(self.settings_store.get("auto_rotate", True)))
+
+        self._osm_map = OsmMapWidget(
+            tile_fetcher=self.tile_fetcher,
+            on_play_station=self._play_station,
+            on_select_cluster=self._on_cluster_selected,
+        )
+        self._osm_map.set_show_borders(bool(self.settings_store.get("show_borders", True)))
+
+        map_stack.add_named(self._globe, "atlas")
+        map_stack.add_named(self._osm_map, "map")
+        overlay.set_child(map_stack)
+
+        self._attach_map_hud(overlay)
+        explore_box.append(overlay)
+
+        self._station_drawer = StationDrawer(
+            on_play=self._play_station,
+            on_focus=self._focus_station,
+            on_toggle_favorite=self._toggle_favorite,
+            on_clear_cluster=self._clear_cluster_selection,
+        )
+        self._station_drawer.set_visible(bool(self.settings_store.get("drawer_open", True)))
+        explore_box.append(self._station_drawer)
+
+        main_stack.add_named(explore_box, "explore")
+
+        # Settings page
+        self._settings_page = SettingsPage(
+            settings=self.settings_store.load(),
+            on_back=lambda: self._set_settings_open(False),
+            on_change=self._on_setting_changed,
+            on_refresh_catalog=lambda: self._load_catalog_async(force_refresh=True),
+        )
+        main_stack.add_named(self._settings_page, "settings")
+        root.append(main_stack)
+
+        # 5. Bottom Now Playing Bar
+        self._now_bar = NowPlayingBar(
+            on_toggle_play=self._toggle_play_pause,
+            on_stop=self._stop_playback,
+            on_toggle_favorite=self._toggle_active_favorite,
+            on_focus_station=self._focus_active_station,
+            on_surprise=self._surprise_me,
+            on_volume_changed=self._on_volume_changed,
+            on_toggle_mute=self._toggle_mute,
+        )
+        root.append(self._now_bar)
+
+        win.set_child(root)
+
+        # Keyboard controller
+        key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.connect("key-pressed", self._on_key_pressed)
+        win.add_controller(key_ctrl)
+
+        # Initial UI sync
+        self._apply_skin_to_views()
+        self._refresh_toggle_buttons()
+        self._select_view(self._active_view_id, animate=False)
+        self._select_category("all")
+        self._refresh_favorites_ui()
+        self._update_catalog_info()
+
+    def _attach_map_hud(self, overlay: Gtk.Overlay) -> None:
+        # Top-left HUD: station counter + continent scope toggle
+        tl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tl.set_halign(Gtk.Align.START)
+        tl.set_valign(Gtk.Align.START)
+        tl.set_margin_top(10)
+        tl.set_margin_start(10)
+
+        self._hud_count_lbl = Gtk.Label(label="")
+        self._hud_count_lbl.add_css_class("erm-hud-pill")
+        tl.append(self._hud_count_lbl)
+
+        scope_btn = Gtk.Button(label=_("Continent only"))
+        scope_btn.add_css_class("erm-hud-btn")
+        scope_btn.set_tooltip_text(_("Toggle between this continent's stations and all global stations"))
+        scope_btn.connect("clicked", lambda _b: self._toggle_continent_scope())
+        scope_btn.set_visible(False)
+        self._scope_btn = scope_btn
+        tl.append(scope_btn)
+        overlay.add_overlay(tl)
+
+        # Top-right HUD: Skin selector pills + Country Borders toggle
+        tr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tr.set_halign(Gtk.Align.END)
+        tr.set_valign(Gtk.Align.START)
+        tr.set_margin_top(10)
+        tr.set_margin_end(10)
+
+        skin_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        skin_bar.add_css_class("erm-skin-bar")
+        for sk in MAP_SKINS:
+            sbtn = Gtk.Button(label=_(sk.label_key))
+            sbtn.add_css_class("erm-skin-btn")
+            sbtn.set_tooltip_text(sk.attribution)
+            sbtn.connect("clicked", lambda _b, sid=sk.id: self._select_skin(sid))
+            self._skin_buttons[sk.id] = sbtn
+            skin_bar.append(sbtn)
+        tr.append(skin_bar)
+
+        borders_btn = Gtk.Button(label=_("Borders"))
+        borders_btn.add_css_class("erm-hud-btn")
+        borders_btn.set_tooltip_text(_("Show or hide country border lines"))
+        borders_btn.connect("clicked", lambda _b: self._toggle_borders())
+        self._borders_btn = borders_btn
+        tr.append(borders_btn)
+        overlay.add_overlay(tr)
+
+        # Bottom-left HUD: Map attribution
+        attr = Gtk.Label(label="")
+        attr.add_css_class("erm-attribution")
+        attr.set_halign(Gtk.Align.START)
+        attr.set_valign(Gtk.Align.END)
+        attr.set_margin_bottom(8)
+        attr.set_margin_start(10)
+        self._attr_lbl = attr
+        overlay.add_overlay(attr)
+
+        # Bottom-right HUD: Zoom +, Zoom -, Reset View, Auto-Rotate
+        br = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        br.set_halign(Gtk.Align.END)
+        br.set_valign(Gtk.Align.END)
+        br.set_margin_bottom(12)
+        br.set_margin_end(12)
+
+        zin = Gtk.Button(label="+")
+        zin.add_css_class("erm-hud-btn")
+        zin.set_tooltip_text(_("Zoom in (+)"))
+        zin.connect("clicked", lambda _b: self._zoom_in())
+        br.append(zin)
+
+        zout = Gtk.Button(label="−")
+        zout.add_css_class("erm-hud-btn")
+        zout.set_tooltip_text(_("Zoom out (-)"))
+        zout.connect("clicked", lambda _b: self._zoom_out())
+        br.append(zout)
+
+        rst = Gtk.Button(label="⌖")
+        rst.add_css_class("erm-hud-btn")
+        rst.set_tooltip_text(_("Reset view"))
+        rst.connect("clicked", lambda _b: self._reset_current_view())
+        br.append(rst)
+
+        rot = Gtk.Button(label="↻")
+        rot.add_css_class("erm-hud-btn")
+        rot.set_tooltip_text(_("Toggle Atlas idle rotation"))
+        rot.connect("clicked", lambda _b: self._toggle_auto_rotate())
+        self._rotate_btn = rot
+        br.append(rot)
+        overlay.add_overlay(br)
+
+    # --- Window show/hide/close ---
+
+    def _show_window(self) -> None:
+        if self._window is None:
+            return
+        self._window_visible = True
+        self._window.set_visible(True)
+        self._window.present()
+        self._sync_view_tickers()
+
+    def _hide_window(self) -> None:
+        if self._window is None:
+            return
+        w, h = self._window.get_width(), self._window.get_height()
+        if w >= 560 and h >= 420:
+            self.settings_store.set("window_size", [w, h])
+        self._window_visible = False
+        self._sync_view_tickers()
+        self._window.set_visible(False)
+
+    def _on_close_request(self, _win) -> bool:
+        self._hide_window()
+        return True
+
+    def _quit_completely(self) -> None:
+        if self._window is not None:
+            w, h = self._window.get_width(), self._window.get_height()
+            if w >= 560 and h >= 420:
+                self.settings_store.set("window_size", [w, h])
+        self._window_visible = False
+        self._sync_view_tickers()
+        self.player.dispose()
+        self.tile_fetcher.shutdown()
+        pidfile.write_status({"running": False, "playing": False, "connecting": False})
+        pidfile.remove_if_own()
+        self.release()
+        self.quit()
+
+    def _sync_view_tickers(self) -> None:
+        if self._globe is None or self._osm_map is None:
+            return
+        view = view_from_id(self._active_view_id)
+        active_explore = self._window_visible and not self._settings_open
+        self._globe.set_active_visible(active_explore and view.is_globe)
+        self._osm_map.set_active_visible(active_explore and not view.is_globe)
+
+    # --- Views, Continent Tabs, Skins, Borders ---
+
+    def _select_view(self, view_id: str, *, animate: bool = True) -> None:
+        view = view_from_id(view_id)
+        self._active_view_id = view.id
+        self._selected_cluster = None
+        if self._settings_open:
+            self._set_settings_open(False)
+
+        for vid, btn in self._tab_buttons.items():
+            if vid == view.id:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+
+        if self._map_stack is not None:
+            self._map_stack.set_visible_child_name("atlas" if view.is_globe else "map")
+
+        if self._osm_map is not None and not view.is_globe:
+            if animate:
+                self._osm_map.fly_to(view.center_lat, view.center_lon, zoom=view.osm_zoom, duration=0.52)
+            else:
+                self._osm_map.center_lat = view.center_lat
+                self._osm_map.center_lon = view.center_lon
+                self._osm_map.zoom = view.osm_zoom
+                self._osm_map.queue_draw()
+
+        if self._rotate_btn is not None:
+            self._rotate_btn.set_visible(view.is_globe)
+        if self._borders_btn is not None:
+            self._borders_btn.set_visible(not view.is_globe)
+        if self._scope_btn is not None:
+            self._scope_btn.set_visible(view.id in CONTINENT_IDS)
+            self._update_scope_btn()
+
+        self.settings_store.set("last_view", view.id)
+        self._update_attribution()
+        self._apply_filters()
+        self._sync_view_tickers()
+
+    def _select_skin(self, skin_id: str) -> None:
+        self.settings_store.set("skin", skin_id)
+        self._apply_skin_to_views()
+
+    def _apply_skin_to_views(self) -> None:
+        skin = self._current_skin()
+        accent = self.theme.accent
+        is_dark = self.theme.is_dark
+
+        for sid, btn in self._skin_buttons.items():
+            if sid == skin.id:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+
+        if self._globe is not None:
+            self._globe.set_skin_and_theme(skin, accent, is_dark)
+        if self._osm_map is not None:
+            self._osm_map.set_skin_and_theme(skin, accent, is_dark)
+        self._update_attribution()
+        self._refresh_toggle_buttons()
+
+    def _update_attribution(self) -> None:
+        if self._attr_lbl is None:
+            return
+        view = view_from_id(self._active_view_id)
+        if view.is_globe:
+            self._attr_lbl.set_text("Natural Earth (Public Domain) · Radio Browser")
+        else:
+            self._attr_lbl.set_text(self._current_skin().attribution)
+
+    def _toggle_borders(self) -> None:
+        new_val = not bool(self.settings_store.get("show_borders", True))
+        self.settings_store.set("show_borders", new_val)
+        if self._osm_map is not None:
+            self._osm_map.set_show_borders(new_val)
+        self._refresh_toggle_buttons()
+
+    def _toggle_auto_rotate(self) -> None:
+        new_val = not bool(self.settings_store.get("auto_rotate", True))
+        self.settings_store.set("auto_rotate", new_val)
+        if self._globe is not None:
+            self._globe.set_auto_rotate(new_val)
+        self._refresh_toggle_buttons()
+
+    def _toggle_continent_scope(self) -> None:
+        self._continent_filter_only = not self._continent_filter_only
+        self._update_scope_btn()
+        self._apply_filters()
+
+    def _update_scope_btn(self) -> None:
+        if self._scope_btn is None:
+            return
+        view = view_from_id(self._active_view_id)
+        if self._continent_filter_only:
+            self._scope_btn.set_label(_("{0} only").format(_(view.label_key)))
+            self._scope_btn.add_css_class("active")
+        else:
+            self._scope_btn.set_label(_("All world"))
+            self._scope_btn.remove_css_class("active")
+
+    def _refresh_toggle_buttons(self) -> None:
+        show_borders = bool(self.settings_store.get("show_borders", True))
+        auto_rotate = bool(self.settings_store.get("auto_rotate", True))
+        if self._borders_btn is not None:
+            if show_borders:
+                self._borders_btn.add_css_class("active")
+            else:
+                self._borders_btn.remove_css_class("active")
+        if self._rotate_btn is not None:
+            if auto_rotate:
+                self._rotate_btn.add_css_class("active")
+            else:
+                self._rotate_btn.remove_css_class("active")
+        if self._fav_toggle_btn is not None and self._favorites_panel is not None:
+            if self._favorites_panel.get_visible():
+                self._fav_toggle_btn.add_css_class("active")
+            else:
+                self._fav_toggle_btn.remove_css_class("active")
+        if self._drawer_toggle_btn is not None and self._station_drawer is not None:
+            if self._station_drawer.get_visible():
+                self._drawer_toggle_btn.add_css_class("active")
+            else:
+                self._drawer_toggle_btn.remove_css_class("active")
+        if self._gear_btn is not None:
+            if self._settings_open:
+                self._gear_btn.add_css_class("active")
+            else:
+                self._gear_btn.remove_css_class("active")
+        if self._settings_page is not None:
+            self._settings_page.sync_toggles(
+                skin_id=str(self.settings_store.get("skin", "auto")),
+                show_borders=show_borders,
+                auto_rotate=auto_rotate,
+            )
+
+    def _zoom_in(self) -> None:
+        view = view_from_id(self._active_view_id)
+        if view.is_globe and self._globe is not None:
+            self._globe.zoom_by(1.28)
+        elif self._osm_map is not None:
+            self._osm_map.zoom_by(1.0)
+
+    def _zoom_out(self) -> None:
+        view = view_from_id(self._active_view_id)
+        if view.is_globe and self._globe is not None:
+            self._globe.zoom_by(1.0 / 1.28)
+        elif self._osm_map is not None:
+            self._osm_map.zoom_by(-1.0)
+
+    def _reset_current_view(self) -> None:
+        view = view_from_id(self._active_view_id)
+        self._selected_cluster = None
+        if view.is_globe and self._globe is not None:
+            self._globe.reset_view()
+        elif self._osm_map is not None:
+            self._osm_map.fly_to(view.center_lat, view.center_lon, zoom=view.osm_zoom, duration=0.5)
+        self._refresh_drawer()
+
+    # --- Catalog, Search & Filters ---
+
+    def _load_catalog_async(self, *, force_refresh: bool) -> None:
+        if self._catalog_loading:
+            return
+        self._catalog_loading = True
+        self._update_catalog_info()
+
+        def worker() -> None:
+            completed = False
+            try:
+                seeds = build_seed_stations()
+                if not force_refresh:
+                    cached, fresh = self.catalog_client.load_cached_catalog(allow_stale=True)
+                    if cached:
+                        merged = merge_stations(cached, seeds)
+                        GLib.idle_add(
+                            self._on_catalog_loaded,
+                            merged,
+                            _("Cached directory"),
+                            fresh,
+                        )
+                        if fresh:
+                            completed = True
+                            return
+                live = self.catalog_client.fetch_world_catalog()
+                if live:
+                    merged = merge_stations(live, seeds)
+                    GLib.idle_add(self._on_catalog_loaded, merged, _("Live directory"), True)
+                    completed = True
+            except Exception:
+                pass
+            finally:
+                if not completed:
+                    GLib.idle_add(self._on_catalog_loaded, None, None, True)
+
+        threading.Thread(target=worker, name="catalog-loader", daemon=True).start()
+
+    def _on_catalog_loaded(self, stations: list[RadioStation] | None, source: str | None, done: bool) -> bool:
+        if stations is not None and source is not None:
+            self._all_stations = stations
+            self._catalog_source = source
+            self._apply_filters()
+        if done:
+            self._catalog_loading = False
+        self._update_catalog_info()
+        return False
+
+    def _update_catalog_info(self) -> None:
+        if self._settings_page is not None:
+            self._settings_page.set_catalog_info(
+                len(self._all_stations), self._catalog_source, self._catalog_loading
+            )
+
+    def _select_category(self, category_id: str) -> None:
+        self._active_category = category_from_id(category_id).id
+        self._selected_cluster = None
+        for cid, btn in self._cat_buttons.items():
+            if cid == self._active_category:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+        self._apply_filters()
+
+    def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        self._search_query = entry.get_text().strip()
+        self._selected_cluster = None
+        if self._search_timer_id:
+            GLib.source_remove(self._search_timer_id)
+            self._search_timer_id = 0
+        if len(self._search_query) < 3:
+            self._remote_hits = []
+        else:
+            self._search_timer_id = GLib.timeout_add(450, self._trigger_remote_search)
+        self._apply_filters()
+
+    def _on_search_submit(self, entry: Gtk.SearchEntry) -> None:
+        self._search_query = entry.get_text().strip()
+        if len(self._search_query) >= 2:
+            self._trigger_remote_search()
+
+    def _trigger_remote_search(self) -> bool:
+        self._search_timer_id = 0
+        q = self._search_query
+        cat = self._active_category
+        if len(q) < 2:
+            return False
+
+        def worker() -> None:
+            hits = self.catalog_client.search_remote(q, tag=cat if cat != "all" else None, limit=60)
+            GLib.idle_add(self._on_remote_search_done, q, hits)
+
+        threading.Thread(target=worker, name="remote-search", daemon=True).start()
+        return False
+
+    def _on_remote_search_done(self, query: str, hits: list[RadioStation]) -> bool:
+        if query != self._search_query:
+            return False
+        self._remote_hits = hits
+        self._apply_filters()
+        return False
+
+    def _apply_filters(self) -> None:
+        # Global search always searches across the whole world (per UX review)
+        continent_filter: str | None = None
+        if (
+            not self._search_query
+            and self._active_view_id in CONTINENT_IDS
+            and self._continent_filter_only
+        ):
+            continent_filter = self._active_view_id
+
+        pool = merge_stations(self._all_stations, self._remote_hits) if self._remote_hits else self._all_stations
+        self._filtered_stations = filter_stations(
+            pool,
+            category_id=self._active_category,
+            query=self._search_query,
+            continent_id=continent_filter,
+        )
+
+        geo_stations = [s for s in self._filtered_stations if s.has_geo]
+        if self._globe is not None:
+            self._globe.set_stations(geo_stations)
+        if self._osm_map is not None:
+            self._osm_map.set_stations(geo_stations)
+        if self._hud_count_lbl is not None:
+            suffix = " …" if self._catalog_loading else ""
+            self._hud_count_lbl.set_text(_("{0} stations").format(len(geo_stations)) + suffix)
+        self._refresh_drawer()
+
+    def _on_cluster_selected(self, cluster: StationCluster) -> None:
+        self._selected_cluster = cluster
+        if self._station_drawer is not None and not self._station_drawer.get_visible():
+            self._station_drawer.set_visible(True)
+            self.settings_store.set("drawer_open", True)
+            self._refresh_toggle_buttons()
+        self._refresh_drawer()
+
+    def _clear_cluster_selection(self) -> None:
+        self._selected_cluster = None
+        if self._globe is not None:
+            self._globe.set_selected_cluster(None)
+        if self._osm_map is not None:
+            self._osm_map.set_selected_cluster(None)
+        self._refresh_drawer()
+
+    def _refresh_drawer(self) -> None:
+        if self._station_drawer is None:
+            return
+        fav_ids = {s.uuid for s in self.favorites_store.items}
+        active_uuid = self._last_snapshot.station.uuid if self._last_snapshot.station else None
+
+        if self._selected_cluster is not None:
+            loc = self._selected_cluster.primary.location_label or self._selected_cluster.primary.country or _("Cluster")
+            self._station_drawer.set_stations(
+                loc,
+                list(self._selected_cluster.stations),
+                favorite_uuids=fav_ids,
+                active_uuid=active_uuid,
+                is_cluster=True,
+            )
+            return
+
+        if self._search_query:
+            title = _("Search: {0}").format(self._search_query)
+        elif self._active_view_id in CONTINENT_IDS and self._continent_filter_only:
+            title = _(view_from_id(self._active_view_id).label_key)
+        elif self._active_category != "all":
+            title = _(category_from_id(self._active_category).label_key)
+        else:
+            title = _("Top Stations")
+
+        self._station_drawer.set_stations(
+            title,
+            self._filtered_stations,
+            favorite_uuids=fav_ids,
+            active_uuid=active_uuid,
+            is_cluster=False,
+        )
+
+    # --- Playback & Status ---
+
+    def _play_station(self, station: RadioStation) -> None:
+        self.last_station_store.save(station)
+        self.player.play(station)
+        threading.Thread(
+            target=self.catalog_client.report_click, args=(station.uuid,), daemon=True
+        ).start()
+
+    def _toggle_play_pause(self) -> None:
+        if self._last_snapshot.is_active:
+            self.player.pause()
+        elif self._last_snapshot.station is not None:
+            self._play_station(self._last_snapshot.station)
+        else:
+            self.player.toggle_play_pause()
+
+    def _stop_playback(self) -> None:
+        self.player.stop()
+
+    def _surprise_me(self) -> None:
+        pool = [s for s in self._filtered_stations if s.has_geo] or self._all_stations
+        if not pool:
+            return
+        choice = random.choice(pool)
+        self._play_station(choice)
+        self._focus_station(choice)
+
+    def _focus_station(self, station: RadioStation) -> None:
+        if not station.has_geo or station.lat is None or station.lon is None:
+            return
+        if self._settings_open:
+            self._set_settings_open(False)
+        view = view_from_id(self._active_view_id)
+        if view.is_globe and self._globe is not None:
+            self._globe.fly_to(station.lat, station.lon, zoom=max(self._globe.camera.zoom, 2.4))
+        elif self._osm_map is not None:
+            # If currently filtering another continent, switch smoothly to station's continent
+            if (
+                self._active_view_id in CONTINENT_IDS
+                and self._continent_filter_only
+                and station.continent in CONTINENT_IDS
+                and station.continent != self._active_view_id
+            ):
+                self._select_view(station.continent, animate=False)
+            self._osm_map.fly_to(station.lat, station.lon, zoom=max(self._osm_map.zoom, 7.0), duration=0.55)
+
+    def _focus_active_station(self) -> None:
+        if self._last_snapshot.station is not None:
+            self._focus_station(self._last_snapshot.station)
+
+    def _on_volume_changed(self, vol: int) -> None:
+        self.player.set_volume(vol)
+        if self._vol_save_timer_id:
+            GLib.source_remove(self._vol_save_timer_id)
+        self._vol_save_timer_id = GLib.timeout_add(300, self._save_volume_debounced, vol)
+
+    def _save_volume_debounced(self, vol: int) -> bool:
+        self._vol_save_timer_id = 0
+        self.settings_store.set("volume", vol)
+        return False
+
+    def _toggle_mute(self) -> None:
+        new_muted = not self._last_snapshot.muted
+        self.player.set_muted(new_muted)
+        self.settings_store.set("muted", new_muted)
+
+    def _on_playback_change_bg(self, snap: PlaybackSnapshot) -> None:
+        GLib.idle_add(self._apply_playback_snapshot, snap)
+
+    def _apply_playback_snapshot(self, snap: PlaybackSnapshot) -> bool:
+        self._last_snapshot = snap
+        active_st = snap.station
+        is_fav = bool(active_st and self.favorites_store.is_favorite(active_st.uuid))
+        if self._now_bar is not None:
+            self._now_bar.update(snap, is_favorite=is_fav)
+        if self._globe is not None:
+            self._globe.set_playback(active_st, snap.status == "playing")
+        if self._osm_map is not None:
+            self._osm_map.set_playback(active_st, snap.status == "playing")
+        if self._favorites_panel is not None:
+            self._favorites_panel.set_active_uuid(active_st.uuid if active_st else None)
+        if self._station_drawer is not None:
+            self._station_drawer.update_state(
+                favorite_uuids={s.uuid for s in self.favorites_store.items},
+                active_uuid=active_st.uuid if active_st else None,
+            )
+        self._publish_status()
+        return False
+
+    def _publish_status(self) -> None:
+        snap = self._last_snapshot
+        st = snap.station
+        station_name = st.display_name if st else ""
+        title = snap.stream_title or (st.location_label if st else "")
+        pidfile.write_status(
+            {
+                "running": True,
+                "playing": snap.status == "playing",
+                "connecting": snap.status in ("connecting", "buffering"),
+                "station": station_name[:120],
+                "title": title[:160],
+                "pid": os.getpid(),
+                "starttime": self._starttime,
+            }
+        )
+
+    # --- Favorites actions ---
+
+    def _refresh_favorites_ui(self) -> None:
+        items = self.favorites_store.items
+        active_st = self._last_snapshot.station
+        active_uuid = active_st.uuid if active_st else None
+        if self._favorites_panel is not None:
+            self._favorites_panel.set_favorites(items, active_uuid)
+        if self._station_drawer is not None:
+            self._station_drawer.update_state(
+                favorite_uuids={s.uuid for s in items},
+                active_uuid=active_uuid,
+            )
+        if self._now_bar is not None:
+            self._now_bar.update(
+                self._last_snapshot,
+                is_favorite=bool(active_st and self.favorites_store.is_favorite(active_st.uuid)),
+            )
+
+    def _toggle_favorite(self, station: RadioStation) -> None:
+        self.favorites_store.toggle(station)
+        self._refresh_favorites_ui()
+
+    def _toggle_active_favorite(self) -> None:
+        if self._last_snapshot.station is not None:
+            self._toggle_favorite(self._last_snapshot.station)
+
+    def _remove_favorite(self, uuid: str) -> None:
+        removed = self.favorites_store.remove(uuid)
+        if removed is not None:
+            self._last_removed_fav = removed
+            if self._favorites_panel is not None:
+                self._favorites_panel.show_undo(removed[1].display_name)
+            self._refresh_favorites_ui()
+
+    def _undo_remove_favorite(self) -> None:
+        if self._last_removed_fav is None:
+            return
+        idx, st = self._last_removed_fav
+        self._last_removed_fav = None
+        self.favorites_store.add(st, index=idx)
+        if self._favorites_panel is not None:
+            self._favorites_panel.show_undo(None)
+        self._refresh_favorites_ui()
+
+    def _rename_favorite(self, uuid: str, nickname: str) -> None:
+        self.favorites_store.rename(uuid, nickname)
+        self._refresh_favorites_ui()
+
+    def _move_favorite(self, from_idx: int, to_idx: int) -> None:
+        self.favorites_store.move(from_idx, to_idx)
+        self._refresh_favorites_ui()
+
+    def _toggle_favorites_panel(self) -> None:
+        if self._favorites_panel is None:
+            return
+        vis = not self._favorites_panel.get_visible()
+        self._favorites_panel.set_visible(vis)
+        self.settings_store.set("favorites_open", vis)
+        self._refresh_toggle_buttons()
+
+    def _toggle_station_drawer(self) -> None:
+        if self._station_drawer is None:
+            return
+        vis = not self._station_drawer.get_visible()
+        self._station_drawer.set_visible(vis)
+        self.settings_store.set("drawer_open", vis)
+        self._refresh_toggle_buttons()
+
+    # --- Settings & Theme ---
+
+    def _set_settings_open(self, opened: bool) -> None:
+        self._settings_open = bool(opened)
+        if self._main_stack is not None:
+            self._main_stack.set_visible_child_name("settings" if self._settings_open else "explore")
+        self._refresh_toggle_buttons()
+        self._sync_view_tickers()
+
+    def _on_setting_changed(self, key: str, value: Any) -> None:
+        self.settings_store.set(key, value)
+        if key == "language":
+            set_language(value)
+            # Re-exec cleanly onto the settings page so every label updates immediately
+            self._reexec_for_language()
+        elif key == "appearance":
+            self.theme.set_appearance(str(value))
+        elif key == "corners":
+            self.theme.set_corners(str(value))
+        elif key == "skin":
+            self._apply_skin_to_views()
+        elif key == "show_borders":
+            if self._osm_map is not None:
+                self._osm_map.set_show_borders(bool(value))
+            self._refresh_toggle_buttons()
+        elif key == "auto_rotate":
+            if self._globe is not None:
+                self._globe.set_auto_rotate(bool(value))
+            self._refresh_toggle_buttons()
+
+    def _reexec_for_language(self) -> None:
+        signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+        self.player.dispose()
+        self.tile_fetcher.shutdown()
+        os.execv(sys.executable, [sys.executable, sys.argv[0], "--page", "settings"])
+
+    def _on_theme_poll(self) -> bool:
+        self.theme.poll_reload()
+        return True
+
+    def _on_theme_changed(self) -> None:
+        self._apply_skin_to_views()
+
+    def _on_tile_ready_bg(self, skin_id: str, layer: str, z: int, x: int, y: int, data: bytes) -> None:
+        if self._osm_map is not None:
+            self._osm_map.on_tile_downloaded(skin_id, layer, z, x, y, data)
+
+    # --- Keyboard Shortcuts ---
+
+    def _entry_has_focus(self) -> bool:
+        if self._window is None:
+            return False
+        focus = self._window.get_focus()
+        if focus is None:
+            return False
+        if isinstance(focus, (Gtk.Editable, Gtk.Text, Gtk.Entry, Gtk.SearchEntry)):
+            return True
+        if self._favorites_panel is not None and self._favorites_panel.has_search_focus():
+            return True
+        return False
+
+    def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, state: Gdk.ModifierType) -> bool:
+        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+
+        if ctrl and keyval in (Gdk.KEY_q, Gdk.KEY_Q):
+            self._quit_completely()
+            return True
+
+        # Ctrl+1..8 switch Atlas 3D / World / Continents
+        if ctrl and Gdk.KEY_1 <= keyval <= Gdk.KEY_8:
+            idx = keyval - Gdk.KEY_1
+            if 0 <= idx < len(VIEW_TABS):
+                self._select_view(VIEW_TABS[idx].id)
+                return True
+
+        if keyval == Gdk.KEY_F12 and bool(self.settings_store.get("screenshots", True)):
+            threading.Thread(target=screenshots.capture_active_window, daemon=True).start()
+            return True
+
+        if keyval == Gdk.KEY_Escape:
+            if self._settings_open:
+                self._set_settings_open(False)
+                return True
+            if self._selected_cluster is not None:
+                self._clear_cluster_selection()
+                return True
+            if self._search_query and self._search_entry is not None:
+                self._search_entry.set_text("")
+                return True
+            self._hide_window()
+            return True
+
+        if self._entry_has_focus():
+            return False
+
+        if keyval == Gdk.KEY_BackSpace and self._settings_open:
+            self._set_settings_open(False)
+            return True
+
+        if keyval == Gdk.KEY_slash and self._search_entry is not None:
+            if self._settings_open:
+                self._set_settings_open(False)
+            self._search_entry.grab_focus()
+            return True
+
+        if self._settings_open:
+            return False
+
+        if keyval == Gdk.KEY_space:
+            self._toggle_play_pause()
+            return True
+
+        if keyval in (Gdk.KEY_f, Gdk.KEY_F):
+            self._toggle_active_favorite()
+            return True
+
+        # 1..9 quick-play favorites
+        if Gdk.KEY_1 <= keyval <= Gdk.KEY_9:
+            slot_st = self.favorites_store.slot(keyval - Gdk.KEY_0)
+            if slot_st is not None:
+                self._play_station(slot_st)
+                self._focus_station(slot_st)
+                return True
+
+        if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+            self._zoom_in()
+            return True
+        if keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+            self._zoom_out()
+            return True
+
+        view = view_from_id(self._active_view_id)
+        if keyval == Gdk.KEY_Left:
+            if view.is_globe and self._globe:
+                self._globe.nudge(0.0, -14.0)
+            elif self._osm_map:
+                self._osm_map.nudge(90.0, 0.0)
+            return True
+        if keyval == Gdk.KEY_Right:
+            if view.is_globe and self._globe:
+                self._globe.nudge(0.0, 14.0)
+            elif self._osm_map:
+                self._osm_map.nudge(-90.0, 0.0)
+            return True
+        if keyval == Gdk.KEY_Up:
+            if view.is_globe and self._globe:
+                self._globe.nudge(12.0, 0.0)
+            elif self._osm_map:
+                self._osm_map.nudge(0.0, 90.0)
+            return True
+        if keyval == Gdk.KEY_Down:
+            if view.is_globe and self._globe:
+                self._globe.nudge(-12.0, 0.0)
+            elif self._osm_map:
+                self._osm_map.nudge(0.0, -90.0)
+            return True
+        return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    app = EarthRadioApp(initial_args=args)
+    return app.run([])

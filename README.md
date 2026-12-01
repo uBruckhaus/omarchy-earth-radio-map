@@ -1,0 +1,69 @@
+# Earth Radio Map
+
+An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live internet radio stations across the planet on both an **animated 3D Earth Atlas** and **interactive OpenStreetMap continent tabs** with smooth scroll-zooming, country borders, and switchable map skins.
+
+## Features
+
+- **Animated 3D Earth Atlas (`Ctrl+1`)**: Interactive orthographic 3D globe with atmospheric rim glow, drag momentum inertia, idle auto-rotation, smooth cubic ease-out fly-to animation, spatial station clusters, and pulsing active broadcast beacons.
+- **Interactive OpenStreetMap World & Continent Tabs (`Ctrl+2`–`Ctrl+8`)**: Dedicated tabs for **World**, **Europe**, **North America**, **South America**, **Asia**, **Africa**, and **Oceania** (wrapping cleanly across the ±180° antimeridian) on a GPU-accelerated GTK 4 slippy-tile engine.
+- **Switchable Map Skins**: Switch instantly between **Dark Matter**, **Voyager**, **Standard OSM**, **Positron Light**, **Satellite**, **Hybrid** (Satellite + labels), and **Terrain**. Skins also adapt the 3D Atlas palette.
+- **Country Borders Overlay**: Crisp vector country borders from Natural Earth (public domain) rendered over every map skin with a one-click **Borders** toggle.
+- **Maprisma Radio Core**:
+  - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
+  - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`).
+  - Hardened `mpv` JSON IPC audio player with ICY song titles, live codec/bitrate display, automatic reconnect with exponential backoff, and background playback when the window is hidden.
+  - Favorites sidebar with search, quick-play slots `1`–`9`, custom nicknames, reordering, and undo.
+  - Live Omarchy bar widget: turns theme green while playing and accent while connecting; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
+
+## Languages and settings
+
+Built-in support for 8 languages (**English, Deutsch, Français, Español, Italiano, Português, Nederlands, Polski**) selectable in Settings (`⚙`) alongside Appearance, Corners, Default Map Skin, Country Borders, Atlas Auto-Rotation, F12 Screenshots, and Radio Directory refresh.
+
+## Keyboard shortcuts
+
+| Key | Action |
+| :--- | :--- |
+| `/` | Focus global search |
+| `Space` | Play / Pause |
+| `F` | Favorite active station |
+| `1`–`9` | Play favorite slot 1–9 |
+| `Ctrl+1`–`Ctrl+8` | Switch Atlas 3D / World / Continent tabs |
+| `Arrow keys` | Rotate globe or pan map |
+| `+` / `-` | Zoom in / out |
+| `Esc` | Close settings / clear cluster / clear search / hide window |
+| `F12` | Save window screenshot to `~/Pictures/Earth Radio Map` |
+| `Ctrl+Q` | Stop playback and quit |
+
+## Network & attribution
+
+- **Radio Browser API** (`*.api.radio-browser.info`): Fetches public station metadata and reports station clicks (`/json/url/<uuid>`) to support the community directory. Cached for 24 hours in `$XDG_CACHE_HOME/omarchy-earth-radio-map/`. Stream URLs are validated to HTTP/HTTPS and literal loopback/LAN IPs are blocked (DNS rebinding at `mpv` connect time remains possible for untrusted third-party streams).
+- **Map Tiles**: Loaded on demand (max 2 concurrent requests per host, cached up to 14 days in `$XDG_CACHE_HOME/omarchy-earth-radio-map/tiles/`) from allowlisted endpoints:
+  - OpenStreetMap (`© OpenStreetMap contributors`)
+  - CARTO (`© OpenStreetMap contributors · © CARTO`)
+  - Esri World Imagery (`© Esri, Maxar, Earthstar Geographics`)
+  - OpenTopoMap (`© OpenTopoMap (CC-BY-SA) · © OpenStreetMap contributors`)
+- **Vector Borders & Coastlines**: Bundled Natural Earth 50m/110m geometry (`assets/world_map.json`, Public Domain).
+
+## Requirements
+
+- `python3` with PyGObject (`GTK 4.0`, `python-cairo`) and `mpv` (optional `python-numpy` for GPU-like shaded 3D Atlas raycasting; falls back cleanly to a pure-Cairo vector globe if absent).
+
+## Install & remove
+
+```bash
+omarchy plugin add ubruckhaus.earth-radio-map
+omarchy bar put ubruckhaus.earth-radio-map --section right
+```
+
+To remove the plugin:
+
+```bash
+omarchy plugin remove ubruckhaus.earth-radio-map
+```
+
+Optional cleanup of local settings and caches:
+
+```bash
+rm -rf ~/.config/omarchy/earth-radio-map ~/.cache/omarchy-earth-radio-map
+```
+

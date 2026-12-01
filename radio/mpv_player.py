@@ -1,0 +1,571 @@
+"""Hardened mpv UNIX JSON IPC audio player (ported from Maprisma Radio).
+
+Security invariants:
+- Stream URLs are strictly validated (http/https, no control chars, no leading '-').
+- Stream URLs are NEVER passed on mpv argv; sent solely via JSON IPC `loadfile`.
+- mpv runs with `--no-video --no-config --load-scripts=no --ytdl=no --load-unsafe-playlists=no`.
+- IPC socket resides inside a private 0700 runtime directory.
+- Reconnects automatically with exponential backoff (2s, 4s, 8s) on live stream drops.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from .paths import runtime_dir
+from .station import RadioStation, is_safe_stream_url, sanitize_text
+
+USER_AGENT = "EarthRadioMap/0.1.0"
+CONNECT_TIMEOUT_SECS = 16.0
+MAX_RECONNECTS = 3
+
+_STREAM_FILENAME_RE = re.compile(
+    r"^(https?://|stream(\.[a-z0-9]+)?$|listen(\.[a-z0-9]+)?$|live(\.[a-z0-9]+)?$|.*?\.(mp3|aac|ogg|opus|m3u8?|pls)$)",
+    re.IGNORECASE,
+)
+
+
+def looks_like_stream_filename(text: str) -> bool:
+    t = text.strip()
+    if not t:
+        return True
+    return bool(_STREAM_FILENAME_RE.match(t))
+
+
+@dataclass(frozen=True)
+class PlaybackSnapshot:
+    status: str = "stopped"  # stopped | connecting | buffering | playing | paused | error
+    station: RadioStation | None = None
+    stream_title: str = ""
+    live_codec: str = ""
+    live_bitrate: int = 0
+    volume: int = 75
+    muted: bool = False
+    error_message: str = ""
+
+    @property
+    def is_active(self) -> bool:
+        return self.status in ("connecting", "buffering", "playing")
+
+
+class MpvPlayer:
+    def __init__(
+        self,
+        *,
+        volume: int = 75,
+        on_change: Callable[[PlaybackSnapshot], None] | None = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._on_change = on_change
+        self._status = "stopped"
+        self._station: RadioStation | None = None
+        self._stream_title = ""
+        self._live_codec = ""
+        self._live_bitrate = 0
+        self._volume = max(0, min(100, int(volume)))
+        self._muted = False
+        self._error_message = ""
+        self._want_playing = False
+        self._generation = 0
+        self._reconnect_attempts = 0
+        self._disposed = False
+
+        self._proc: subprocess.Popen | None = None
+        self._sock: socket.socket | None = None
+        self._reader_thread: threading.Thread | None = None
+        self._connect_timer: threading.Timer | None = None
+        self._reconnect_timer: threading.Timer | None = None
+        self._req_id = 1
+        self._sock_path: Path = runtime_dir() / f"mpv-{os.getpid()}.sock"
+
+        self._cleanup_orphan_sockets()
+
+    def snapshot(self) -> PlaybackSnapshot:
+        with self._lock:
+            return PlaybackSnapshot(
+                status=self._status,
+                station=self._station,
+                stream_title=self._stream_title,
+                live_codec=self._live_codec,
+                live_bitrate=self._live_bitrate,
+                volume=self._volume,
+                muted=self._muted,
+                error_message=self._error_message,
+            )
+
+    def _emit(self) -> None:
+        cb = self._on_change
+        if cb is not None:
+            snap = self.snapshot()
+            try:
+                cb(snap)
+            except Exception:
+                pass
+
+    def _cleanup_orphan_sockets(self) -> None:
+        try:
+            rdir = self._sock_path.parent
+            for entry in rdir.iterdir():
+                if not entry.name.startswith("mpv-") or not entry.name.endswith(".sock"):
+                    continue
+                pid_str = entry.name[4:-5]
+                if not pid_str.isdigit():
+                    continue
+                pid = int(pid_str)
+                if pid == os.getpid():
+                    continue
+                if not Path(f"/proc/{pid}").exists():
+                    try:
+                        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        s.settimeout(0.3)
+                        s.connect(str(entry))
+                        s.sendall(b'{"command":["quit"]}\n')
+                        s.close()
+                    except OSError:
+                        pass
+                    try:
+                        entry.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    def _cancel_timers_locked(self) -> None:
+        if self._connect_timer is not None:
+            self._connect_timer.cancel()
+            self._connect_timer = None
+        if self._reconnect_timer is not None:
+            self._reconnect_timer.cancel()
+            self._reconnect_timer = None
+
+    def _spawn_and_connect_mpv(
+        self, volume: int, muted: bool, sock_path: Path
+    ) -> tuple[subprocess.Popen | None, socket.socket | None, str]:
+        """Spawn mpv and connect its UNIX IPC socket WITHOUT holding self._lock."""
+        mpv_bin = shutil.which("mpv")
+        if not mpv_bin:
+            return (None, None, "mpv is not installed")
+
+        try:
+            sock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+        cmd = [
+            mpv_bin,
+            "--idle=yes",
+            "--no-video",
+            "--no-config",
+            "--no-terminal",
+            "--ytdl=no",
+            "--load-scripts=no",
+            "--load-unsafe-playlists=no",
+            "--audio-display=no",
+            "--force-window=no",
+            "--cache=yes",
+            "--demuxer-max-bytes=4MiB",
+            "--demuxer-readahead-secs=5",
+            "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1",
+            f"--user-agent={USER_AGENT}",
+            f"--volume={volume}",
+            f"--mute={'yes' if muted else 'no'}",
+            f"--input-ipc-server={sock_path}",
+        ]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                start_new_session=True,
+            )
+        except OSError:
+            return (None, None, "Failed to start mpv")
+
+        deadline = time.monotonic() + 3.0
+        connected: socket.socket | None = None
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            if sock_path.exists():
+                try:
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    s.settimeout(1.0)
+                    s.connect(str(sock_path))
+                    s.settimeout(None)
+                    connected = s
+                    break
+                except OSError:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+            time.sleep(0.04)
+
+        if connected is None:
+            self._kill_proc(proc, sock_path)
+            return (None, None, "Could not connect to mpv")
+        return (proc, connected, "")
+
+    @staticmethod
+    def _kill_proc(proc: subprocess.Popen | None, sock_path: Path | None = None) -> None:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.6)
+            except Exception:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        if sock_path is not None:
+            try:
+                sock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _send_cmd_locked(self, command: list) -> bool:
+        if self._sock is None:
+            return False
+        self._req_id += 1
+        payload = json.dumps({"command": command, "request_id": self._req_id}).encode("utf-8") + b"\n"
+        try:
+            self._sock.sendall(payload)
+            return True
+        except OSError:
+            return False
+
+    def play(self, station: RadioStation) -> None:
+        if not is_safe_stream_url(station.stream_url):
+            with self._lock:
+                self._station = station
+                self._status = "error"
+                self._error_message = "Blocked unsafe stream URL"
+                self._want_playing = False
+            self._emit()
+            return
+
+        with self._lock:
+            self._cancel_timers_locked()
+            self._generation += 1
+            gen = self._generation
+            self._station = station
+            self._stream_title = ""
+            self._live_codec = ""
+            self._live_bitrate = 0
+            self._error_message = ""
+            self._want_playing = True
+            self._reconnect_attempts = 0
+            self._status = "connecting"
+
+        self._emit()
+        threading.Thread(
+            target=self._start_stream_bg, args=(station, gen), name="mpv-play", daemon=True
+        ).start()
+
+    def _start_stream_bg(self, station: RadioStation, gen: int) -> None:
+        need_spawn = False
+        old_proc: subprocess.Popen | None = None
+        old_sock: socket.socket | None = None
+        with self._lock:
+            if self._disposed or gen != self._generation or not self._want_playing:
+                return
+            if self._proc is None or self._proc.poll() is not None or self._sock is None:
+                need_spawn = True
+                old_proc, old_sock = self._proc, self._sock
+                self._proc = None
+                self._sock = None
+                vol = self._volume
+                muted = self._muted
+                sock_path = self._sock_path
+
+        if need_spawn:
+            if old_sock is not None:
+                try:
+                    old_sock.close()
+                except OSError:
+                    pass
+            if old_proc is not None:
+                self._kill_proc(old_proc, None)
+            new_proc, new_sock, err = self._spawn_and_connect_mpv(vol, muted, sock_path)
+            with self._lock:
+                if self._disposed or gen != self._generation or not self._want_playing:
+                    if new_sock is not None:
+                        try:
+                            new_sock.sendall(b'{"command":["quit"]}\n')
+                            new_sock.close()
+                        except OSError:
+                            pass
+                    if new_proc is not None:
+                        threading.Thread(target=self._kill_proc, args=(new_proc, sock_path), daemon=True).start()
+                    return
+                if new_proc is None or new_sock is None:
+                    self._status = "error"
+                    self._error_message = err or "Could not connect to mpv"
+                    self._want_playing = False
+                    self._emit()
+                    return
+                self._proc = new_proc
+                self._sock = new_sock
+                for idx, prop in enumerate(
+                    ("metadata", "media-title", "paused-for-cache", "core-idle", "audio-codec-name", "audio-bitrate"),
+                    start=1,
+                ):
+                    self._send_cmd_locked(["observe_property", idx, prop])
+                self._reader_thread = threading.Thread(
+                    target=self._ipc_reader, args=(new_sock, gen), name="mpv-ipc-reader", daemon=True
+                )
+                self._reader_thread.start()
+
+        with self._lock:
+            if self._disposed or gen != self._generation or not self._want_playing:
+                return
+            self._send_cmd_locked(["set_property", "volume", self._volume])
+            self._send_cmd_locked(["set_property", "mute", self._muted])
+            ok = self._send_cmd_locked(["loadfile", station.stream_url, "replace"])
+            if not ok:
+                self._schedule_reconnect_locked(gen)
+                self._emit()
+                return
+            self._connect_timer = threading.Timer(
+                CONNECT_TIMEOUT_SECS, self._on_connect_timeout, args=(gen,)
+            )
+            self._connect_timer.daemon = True
+            self._connect_timer.start()
+
+    def _on_connect_timeout(self, gen: int) -> None:
+        with self._lock:
+            if self._disposed or gen != self._generation or not self._want_playing:
+                return
+            if self._status in ("connecting", "buffering"):
+                self._schedule_reconnect_locked(gen)
+        self._emit()
+
+    def pause(self) -> None:
+        with self._lock:
+            self._cancel_timers_locked()
+            self._want_playing = False
+            self._generation += 1
+            self._send_cmd_locked(["stop"])
+            if self._station is not None:
+                self._status = "paused"
+            else:
+                self._status = "stopped"
+        self._emit()
+
+    def resume(self) -> None:
+        with self._lock:
+            st = self._station
+        if st is not None:
+            self.play(st)
+
+    def toggle_play_pause(self) -> None:
+        with self._lock:
+            active = self._status in ("connecting", "buffering", "playing")
+            st = self._station
+        if active:
+            self.pause()
+        elif st is not None:
+            self.play(st)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._cancel_timers_locked()
+            self._want_playing = False
+            self._generation += 1
+            self._send_cmd_locked(["stop"])
+            self._status = "stopped"
+            self._stream_title = ""
+            self._live_codec = ""
+            self._live_bitrate = 0
+            self._error_message = ""
+        self._emit()
+
+    def set_volume(self, volume: int) -> None:
+        vol = max(0, min(100, int(volume)))
+        with self._lock:
+            self._volume = vol
+            self._send_cmd_locked(["set_property", "volume", vol])
+        self._emit()
+
+    def set_muted(self, muted: bool) -> None:
+        with self._lock:
+            self._muted = bool(muted)
+            self._send_cmd_locked(["set_property", "mute", self._muted])
+        self._emit()
+
+    def _schedule_reconnect_locked(self, gen: int) -> None:
+        if self._disposed or not self._want_playing or self._station is None:
+            return
+        self._cancel_timers_locked()
+        if self._reconnect_attempts >= MAX_RECONNECTS:
+            self._want_playing = False
+            self._status = "error"
+            self._error_message = "Stream unavailable"
+            return
+        self._reconnect_attempts += 1
+        delay = float(1 << self._reconnect_attempts)  # 2s, 4s, 8s
+        self._status = "buffering"
+        st = self._station
+        self._reconnect_timer = threading.Timer(delay, self._do_reconnect, args=(st, gen))
+        self._reconnect_timer.daemon = True
+        self._reconnect_timer.start()
+
+    def _do_reconnect(self, station: RadioStation, gen: int) -> None:
+        with self._lock:
+            if self._disposed or gen != self._generation or not self._want_playing:
+                return
+            self._status = "connecting"
+        self._emit()
+        self._start_stream_bg(station, gen)
+
+    def _ipc_reader(self, sock: socket.socket, _gen: int) -> None:
+        buf = b""
+        try:
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    self._handle_ipc_line(line)
+        except OSError:
+            pass
+        with self._lock:
+            if self._sock is sock:
+                self._sock = None
+                if self._want_playing and not self._disposed:
+                    self._schedule_reconnect_locked(self._generation)
+                    changed = True
+                else:
+                    changed = False
+            else:
+                changed = False
+        if changed:
+            self._emit()
+
+    def _handle_ipc_line(self, raw_line: bytes) -> None:
+        try:
+            msg = json.loads(raw_line.decode("utf-8", "replace"))
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
+            return
+        event = msg.get("event")
+        changed = False
+        with self._lock:
+            if event == "property-change":
+                name = msg.get("name")
+                data = msg.get("data")
+                if name == "metadata" and isinstance(data, dict):
+                    title = ""
+                    for key in ("icy-title", "ICY-TITLE", "StreamTitle", "streamtitle"):
+                        if isinstance(data.get(key), str) and data[key].strip():
+                            title = sanitize_text(data[key], 180)
+                            break
+                    if not title:
+                        artist = sanitize_text(data.get("artist") or "", 90)
+                        song = sanitize_text(data.get("title") or "", 90)
+                        if artist and song:
+                            title = f"{artist} – {song}"
+                        elif song:
+                            title = song
+                    if title and title != self._stream_title:
+                        self._stream_title = title
+                        changed = True
+                elif name == "media-title" and isinstance(data, str):
+                    cleaned = sanitize_text(data, 180)
+                    if not self._stream_title and cleaned and not looks_like_stream_filename(cleaned):
+                        self._stream_title = cleaned
+                        changed = True
+                elif name == "audio-codec-name" and isinstance(data, str):
+                    codec = sanitize_text(data, 16).upper()
+                    if codec != self._live_codec:
+                        self._live_codec = codec
+                        changed = True
+                elif name == "audio-bitrate" and isinstance(data, (int, float)):
+                    kbps = max(0, int(round(float(data) / 1000.0)))
+                    if kbps != self._live_bitrate:
+                        self._live_bitrate = kbps
+                        changed = True
+                elif name == "paused-for-cache" and isinstance(data, bool):
+                    if self._want_playing:
+                        new_st = "buffering" if data else "playing"
+                        if new_st != self._status:
+                            self._status = new_st
+                            if new_st == "playing":
+                                self._reconnect_attempts = 0
+                                if self._connect_timer:
+                                    self._connect_timer.cancel()
+                                    self._connect_timer = None
+                            changed = True
+                elif name == "core-idle" and data is False and self._want_playing:
+                    if self._status in ("connecting", "buffering"):
+                        self._status = "playing"
+                        self._reconnect_attempts = 0
+                        if self._connect_timer:
+                            self._connect_timer.cancel()
+                            self._connect_timer = None
+                        changed = True
+            elif event == "playback-restart" and self._want_playing:
+                self._status = "playing"
+                self._reconnect_attempts = 0
+                if self._connect_timer:
+                    self._connect_timer.cancel()
+                    self._connect_timer = None
+                changed = True
+            elif event == "end-file":
+                reason = msg.get("reason")
+                if reason in ("error", "eof") and self._want_playing:
+                    self._schedule_reconnect_locked(self._generation)
+                    changed = True
+        if changed:
+            self._emit()
+
+    def _teardown_process_locked(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.sendall(b'{"command":["quit"]}\n')
+            except OSError:
+                pass
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        if self._proc is not None:
+            proc = self._proc
+            self._proc = None
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=0.6)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+        try:
+            self._sock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def dispose(self) -> None:
+        with self._lock:
+            self._disposed = True
+            self._want_playing = False
+            self._cancel_timers_locked()
+            self._teardown_process_locked()
+            self._status = "stopped"

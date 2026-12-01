@@ -1,0 +1,604 @@
+"""Core unit tests for station, categories, continents, filter_engine, globe_math, stores, and i18n."""
+
+from __future__ import annotations
+
+import ast
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from radio import i18n
+from radio.categories import (
+    CATEGORIES,
+    CATEGORY_BY_ID,
+    category_from_id,
+    compute_category_mask,
+    normalize_search_text,
+)
+from radio.continents import (
+    COUNTRY_CENTROIDS,
+    COUNTRY_TO_CONTINENT,
+    VIEW_TABS,
+    continent_for_station,
+    estimated_coords_for_country,
+    view_from_id,
+)
+from radio.filter_engine import filter_stations, merge_stations
+from radio.globe_math import (
+    GlobeCamera,
+    clamp_lat,
+    cluster_for_globe,
+    cluster_for_osm,
+    cluster_stations_by_cell,
+    globe_zoom_tier,
+    lat_to_norm_y,
+    lon_to_norm_x,
+    norm_x_to_lon,
+    norm_y_to_lat,
+    shortest_lon_delta,
+    wrap_lon,
+)
+from radio.map_skins import MAP_SKINS
+from radio.station import RadioStation, clean_country, is_safe_stream_url, sanitize_text
+from radio.stores import DEFAULT_SETTINGS, FavoritesStore, LastStationStore, SettingsStore
+
+
+def _make_station(
+    uuid: str = "st-1",
+    name: str = "Test FM",
+    stream_url: str = "https://stream.example.com/live.mp3",
+    **kwargs,
+) -> RadioStation:
+    return RadioStation.create(uuid=uuid, name=name, stream_url=stream_url, **kwargs)
+
+
+class TestStation(unittest.TestCase):
+    def test_valid_stream_urls(self) -> None:
+        self.assertTrue(is_safe_stream_url("https://stream.example.com/live.mp3"))
+        self.assertTrue(is_safe_stream_url("http://radio.example.org:8000/stream?id=1"))
+        self.assertTrue(is_safe_stream_url("  https://icecast.example.net/mount  "))
+
+    def test_invalid_stream_urls(self) -> None:
+        for bad in (
+            "",
+            "   ",
+            "-https://example.com/stream",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://example.com/live.mp3",
+            "https://example.com/has space.mp3",
+            "https://example.com/line\nbreak",
+            "https:///no-host",
+            "https://" + "a" * 2050 + ".example.com",
+        ):
+            self.assertFalse(is_safe_stream_url(bad), f"Expected unsafe: {bad!r}")
+
+    def test_sanitize_text(self) -> None:
+        self.assertEqual(sanitize_text("  Hello\x00\tWorld\n\x7f!  "), "Hello World !")
+        self.assertEqual(sanitize_text(12345), "")
+        self.assertEqual(len(sanitize_text("x" * 300, max_len=50)), 50)
+
+    def test_country_aliases(self) -> None:
+        self.assertEqual(clean_country("The United States of America"), "United States")
+        self.assertEqual(clean_country("USA"), "United States")
+        self.assertEqual(clean_country("UK"), "United Kingdom")
+        self.assertEqual(clean_country("The Russian Federation"), "Russia")
+        self.assertEqual(clean_country("Czech Republic"), "Czechia")
+        self.assertEqual(clean_country("Viet Nam"), "Vietnam")
+        self.assertEqual(clean_country("Germany"), "Germany")
+
+    def test_exact_geo_and_null_island_rejection(self) -> None:
+        st_exact = _make_station(country_code="DE", lat=52.52, lon=13.405)
+        self.assertTrue(st_exact.has_geo)
+        self.assertFalse(st_exact.estimated_geo)
+        self.assertAlmostEqual(st_exact.lat, 52.52)
+        self.assertAlmostEqual(st_exact.lon, 13.405)
+
+        # Null Island (0, 0) must fall back to estimated country centroid
+        st_null = _make_station(uuid="null-de", country_code="DE", lat=0.0, lon=0.0)
+        self.assertTrue(st_null.has_geo)
+        self.assertTrue(st_null.estimated_geo)
+        de_lat, de_lon = COUNTRY_CENTROIDS["DE"]
+        self.assertLess(abs(st_null.lat - de_lat), 2.5)
+        self.assertLess(abs(st_null.lon - de_lon), 2.5)
+
+        # Invalid geo without known country_code yields no geo
+        st_bad = _make_station(country_code="ZZ", lat=float("nan"), lon=200.0)
+        self.assertFalse(st_bad.has_geo)
+        self.assertIsNone(st_bad.lat)
+        self.assertIsNone(st_bad.lon)
+
+    def test_estimated_centroid_fallback_is_deterministic(self) -> None:
+        a = _make_station(uuid="same-id", country_code="FR", lat=None, lon=None)
+        b = _make_station(uuid="same-id", country_code="FR", lat=None, lon=None)
+        c = _make_station(uuid="other-id", country_code="FR", lat=None, lon=None)
+        self.assertTrue(a.estimated_geo and b.estimated_geo)
+        self.assertEqual((a.lat, a.lon), (b.lat, b.lon))
+        self.assertNotEqual((a.lat, a.lon), (c.lat, c.lon))
+
+    def test_from_api_dict_and_custom_name(self) -> None:
+        raw = {
+            "stationuuid": "abc-123",
+            "name": "FIP Paris",
+            "url_resolved": "https://icecast.radiofrance.fr/fip-midfi.mp3",
+            "homepage": "javascript:alert(1)",
+            "tags": "jazz, world, chill",
+            "country": "France",
+            "countrycode": "fr",
+            "state": "Paris",
+            "codec": "mp3",
+            "bitrate": 128,
+            "votes": 500,
+            "geo_lat": 48.8566,
+            "geo_long": 2.3522,
+        }
+        st = RadioStation.from_api_dict(raw)
+        self.assertIsNotNone(st)
+        assert st is not None
+        self.assertEqual(st.homepage, "")  # unsafe homepage stripped
+        self.assertEqual(st.country_code, "FR")
+        self.assertEqual(st.continent, "europe")
+        self.assertEqual(st.location_label, "Paris, France")
+        self.assertEqual(st.quality_label, "MP3 · 128 kbps")
+
+        renamed = st.with_custom_name("My FIP")
+        self.assertEqual(renamed.display_name, "My FIP")
+        self.assertIn("my fip", renamed.search_index)
+
+        # Deduplicates identical state and country in location_label
+        sg = _make_station(country="Singapore", state="Singapore", country_code="SG")
+        self.assertEqual(sg.location_label, "Singapore")
+
+        # Round-trip to_dict -> from_api_dict
+        rebuilt = RadioStation.from_api_dict(renamed.to_dict())
+        self.assertIsNotNone(rebuilt)
+        assert rebuilt is not None
+        self.assertEqual(rebuilt.uuid, renamed.uuid)
+        self.assertEqual(rebuilt.custom_name, "My FIP")
+
+
+class TestCategories(unittest.TestCase):
+    def test_diacritic_folding(self) -> None:
+        self.assertEqual(normalize_search_text("München Straße"), "munchen strasse")
+        self.assertEqual(normalize_search_text("Łódź & São Paulo"), "lodz & sao paulo")
+        self.assertEqual(normalize_search_text("Música Clásica"), "musica clasica")
+        self.assertEqual(normalize_search_text("Aktualités Françaises"), "aktualites francaises")
+
+    def test_bitmask_matching(self) -> None:
+        jazz_bit = CATEGORY_BY_ID["jazz"].bit
+        news_bit = CATEGORY_BY_ID["news"].bit
+        classical_bit = CATEGORY_BY_ID["classical"].bit
+        rock_bit = CATEGORY_BY_ID["rock"].bit
+
+        mask = compute_category_mask(["smooth jazz", "nachrichten"])
+        self.assertTrue(mask & jazz_bit)
+        self.assertTrue(mask & news_bit)
+        self.assertFalse(mask & rock_bit)
+
+        # Diacritic tag matching ("clásica" -> classical)
+        mask_es = compute_category_mask(["música clásica"])
+        self.assertTrue(mask_es & classical_bit)
+
+    def test_classic_rock_is_not_classical(self) -> None:
+        rock_bit = CATEGORY_BY_ID["rock"].bit
+        classical_bit = CATEGORY_BY_ID["classical"].bit
+        pop_bit = CATEGORY_BY_ID["pop"].bit
+
+        mask_cr = compute_category_mask(["classic rock"], name="Classic Rock 101")
+        self.assertTrue(mask_cr & rock_bit)
+        self.assertFalse(mask_cr & classical_bit)
+
+        mask_ch = compute_category_mask(["classic hits"], name="Classic Hits Radio")
+        self.assertTrue(mask_ch & pop_bit)
+        self.assertFalse(mask_ch & classical_bit)
+
+        mask_cp = compute_category_mask(["classic pop"])
+        self.assertTrue(mask_cp & pop_bit)
+        self.assertFalse(mask_cp & classical_bit)
+
+        # Plain "classic" tag without rock/hits/pop does match classical
+        mask_cl = compute_category_mask(["classic"])
+        self.assertTrue(mask_cl & classical_bit)
+
+    def test_category_from_id_fallback(self) -> None:
+        self.assertEqual(category_from_id("jazz").id, "jazz")
+        self.assertEqual(category_from_id("unknown-cat").id, "all")
+        self.assertEqual(category_from_id(None).id, "all")
+
+
+class TestContinents(unittest.TestCase):
+    def test_iso_codes(self) -> None:
+        self.assertEqual(continent_for_station("DE", 51.0, 10.0), "europe")
+        self.assertEqual(continent_for_station("US", 40.0, -74.0), "north_america")
+        self.assertEqual(continent_for_station("BR", -22.9, -43.2), "south_america")
+        self.assertEqual(continent_for_station("JP", 35.6, 139.7), "asia")
+        self.assertEqual(continent_for_station("ZA", -33.9, 18.4), "africa")
+        self.assertEqual(continent_for_station("AU", -33.8, 151.2), "oceania")
+        self.assertEqual(continent_for_station("NZ", -41.3, 174.8), "oceania")
+        self.assertEqual(continent_for_station("FJ", -18.1, 178.4), "oceania")
+
+    def test_russia_ural_split(self) -> None:
+        # Moscow (37.6E <= 60E) -> Europe
+        self.assertEqual(continent_for_station("RU", 55.75, 37.62), "europe")
+        # Boundary exactly 60.0E -> Europe
+        self.assertEqual(continent_for_station("RU", 56.8, 60.0), "europe")
+        # Novosibirsk / Vladivostok (> 60E) -> Asia
+        self.assertEqual(continent_for_station("RU", 55.0, 82.9), "asia")
+        self.assertEqual(continent_for_station("RU", 43.1, 131.9), "asia")
+        # No coordinates -> Europe default from ISO table
+        self.assertEqual(continent_for_station("RU", None, None), "europe")
+
+    def test_coordinate_fallback_and_oceania(self) -> None:
+        # Unknown country code falls back to coordinates
+        self.assertEqual(continent_for_station("", -25.0, 135.0), "oceania")
+        self.assertEqual(continent_for_station("", -17.7, -149.4), "oceania")  # Tahiti
+        self.assertEqual(continent_for_station("", 48.0, 11.0), "europe")
+        self.assertEqual(continent_for_station("", -5.0, 20.0), "africa")
+        self.assertEqual(continent_for_station("", 35.0, -100.0), "north_america")
+        self.assertEqual(continent_for_station("", -15.0, -60.0), "south_america")
+        self.assertEqual(continent_for_station("", 30.0, 105.0), "asia")
+        self.assertEqual(continent_for_station("", None, None), "world")
+
+    def test_oceania_view_preset_and_estimated_coords(self) -> None:
+        oc = view_from_id("oceania")
+        self.assertEqual(oc.id, "oceania")
+        self.assertAlmostEqual(oc.center_lon, 158.0)
+        self.assertEqual(view_from_id("missing").id, "atlas")
+
+        coords = estimated_coords_for_country("AU", "seed-1")
+        self.assertIsNotNone(coords)
+        assert coords is not None
+        self.assertTrue(-80.0 <= coords[0] <= 80.0)
+        self.assertTrue(-180.0 <= coords[1] <= 180.0)
+        self.assertIsNone(estimated_coords_for_country("XX", "seed-1"))
+
+
+class TestFilterEngine(unittest.TestCase):
+    def setUp(self) -> None:
+        self.stations = [
+            _make_station(
+                uuid="s1",
+                name="München Jazz",
+                stream_url="https://example.com/1.mp3",
+                tags=["jazz", "swing"],
+                country="Germany",
+                country_code="DE",
+                state="Munich",
+                votes=200,
+                lat=48.13,
+                lon=11.58,
+            ),
+            _make_station(
+                uuid="s2",
+                name="Tokyo Techno",
+                stream_url="https://example.com/2.mp3",
+                tags=["techno", "electronic"],
+                country="Japan",
+                country_code="JP",
+                state="Tokyo",
+                votes=500,
+                lat=35.68,
+                lon=139.76,
+            ),
+            _make_station(
+                uuid="s3",
+                name="Berlin Classic Rock",
+                stream_url="https://example.com/3.mp3",
+                tags=["classic rock"],
+                country="Germany",
+                country_code="DE",
+                state="Berlin",
+                votes=300,
+                lat=52.52,
+                lon=13.40,
+            ),
+        ]
+
+    def test_filter_by_category_continent_and_query(self) -> None:
+        self.assertEqual(len(filter_stations(self.stations)), 3)
+        self.assertEqual(
+            [s.uuid for s in filter_stations(self.stations, continent_id="europe")],
+            ["s1", "s3"],
+        )
+        self.assertEqual(
+            [s.uuid for s in filter_stations(self.stations, category_id="electronic")],
+            ["s2"],
+        )
+        self.assertEqual(
+            [s.uuid for s in filter_stations(self.stations, query="munchen jazz")],
+            ["s1"],
+        )
+        self.assertEqual(
+            filter_stations(self.stations, category_id="classical", query="berlin"),
+            [],
+        )
+
+    def test_merge_stations_deduplicates_and_sorts(self) -> None:
+        dup_uuid = _make_station(
+            uuid="s1", name="Dup UUID", stream_url="https://example.com/new.mp3", votes=9999
+        )
+        dup_url = _make_station(
+            uuid="s9", name="Dup URL", stream_url="https://example.com/2.mp3", votes=9999
+        )
+        extra = _make_station(
+            uuid="s4", name="New Top", stream_url="https://example.com/4.mp3", votes=1000
+        )
+        merged = merge_stations(self.stations, [dup_uuid, dup_url, extra])
+        self.assertEqual([s.uuid for s in merged], ["s4", "s2", "s3", "s1"])
+
+
+class TestGlobeMath(unittest.TestCase):
+    def test_wrap_and_shortest_delta(self) -> None:
+        self.assertAlmostEqual(wrap_lon(190.0), -170.0)
+        self.assertAlmostEqual(wrap_lon(-190.0), 170.0)
+        self.assertAlmostEqual(wrap_lon(180.0), 180.0)
+        self.assertAlmostEqual(shortest_lon_delta(170.0, -170.0), 20.0)
+        self.assertAlmostEqual(shortest_lon_delta(-170.0, 170.0), -20.0)
+        self.assertEqual(clamp_lat(95.0), 82.0)
+        self.assertEqual(clamp_lat(-95.0), -82.0)
+
+    def test_mercator_roundtrip(self) -> None:
+        for lat, lon in ((0.0, 0.0), (52.52, 13.405), (-33.8688, 151.2093), (64.9, -19.0), (-55.0, 179.5)):
+            nx = lon_to_norm_x(lon)
+            ny = lat_to_norm_y(lat)
+            self.assertTrue(0.0 <= nx <= 1.0)
+            self.assertTrue(0.0 <= ny <= 1.0)
+            self.assertAlmostEqual(norm_x_to_lon(nx), lon, places=6)
+            self.assertAlmostEqual(norm_y_to_lat(ny), lat, places=6)
+
+    def test_globe_project_unproject_roundtrip(self) -> None:
+        cam = GlobeCamera(center_lat=30.0, center_lon=10.0, zoom=1.2)
+        cx, cy, r = 400.0, 300.0, 200.0
+        for lat, lon in ((30.0, 10.0), (51.5, -0.1), (40.7, 25.0), (0.0, 0.0)):
+            proj = cam.project(lat, lon, cx, cy, r)
+            self.assertIsNotNone(proj)
+            assert proj is not None
+            sx, sy, depth = proj
+            self.assertGreater(depth, 0.02)
+            unp = cam.unproject(sx, sy, cx, cy, r)
+            self.assertIsNotNone(unp)
+            assert unp is not None
+            self.assertAlmostEqual(unp[0], lat, places=5)
+            self.assertAlmostEqual(unp[1], lon, places=5)
+
+        # Antipode is behind the globe -> None
+        self.assertIsNone(cam.project(-30.0, -170.0, cx, cy, r))
+        # Outside disk -> None
+        self.assertIsNone(cam.unproject(cx + r + 10.0, cy, cx, cy, r))
+
+    def test_camera_lerp_crosses_antimeridian_shortest_path(self) -> None:
+        a = GlobeCamera(center_lat=-20.0, center_lon=170.0, zoom=1.0)
+        b = GlobeCamera(center_lat=-10.0, center_lon=-170.0, zoom=2.0)
+        mid = GlobeCamera.lerp(a, b, 0.5)
+        self.assertAlmostEqual(mid.center_lat, -15.0, places=5)
+        self.assertAlmostEqual(abs(mid.center_lon), 180.0, places=5)
+        self.assertAlmostEqual(mid.zoom, 1.5, places=5)
+
+    def test_clustering(self) -> None:
+        self.assertEqual(globe_zoom_tier(1.0), 0)
+        self.assertEqual(globe_zoom_tier(5.5), 4)
+
+        # Two nearby stations in Berlin should merge into one cluster, primary = highest votes
+        st_a = _make_station(uuid="a", name="Low", lat=52.52, lon=13.40, votes=10)
+        st_b = _make_station(uuid="b", name="High", lat=52.53, lon=13.41, votes=500)
+        st_far = _make_station(uuid="c", name="Tokyo", lat=35.68, lon=139.76, votes=100)
+        st_nogeo = _make_station(uuid="d", name="NoGeo", lat=None, lon=None, country_code="")
+
+        clusters = cluster_for_globe([st_a, st_b, st_far, st_nogeo], zoom=1.0)
+        self.assertEqual(len(clusters), 2)
+        # Sorted by count ascending (size 1 before size 2)
+        self.assertEqual(clusters[0].count, 1)
+        self.assertEqual(clusters[0].primary.uuid, "c")
+        self.assertEqual(clusters[1].count, 2)
+        self.assertEqual(clusters[1].primary.uuid, "b")
+
+        # High OSM zoom splits close stations into separate clusters
+        osm_clusters = cluster_for_osm([st_a, st_b], zoom=12.0)
+        self.assertEqual(len(osm_clusters), 2)
+
+        # Direct cell cluster test
+        direct = cluster_stations_by_cell([st_a, st_b], 1.0)
+        self.assertEqual(len(direct), 1)
+        self.assertAlmostEqual(direct[0].lat, 52.525, places=2)
+
+
+class TestStores(unittest.TestCase):
+    def test_favorites_store_slots_reorder_rename_remove(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "favorites.json"
+            store = FavoritesStore(path=path)
+            self.assertEqual(store.items, [])
+
+            stations = [
+                _make_station(uuid=f"u{i}", name=f"Station {i}", stream_url=f"https://ex.com/{i}")
+                for i in range(1, 11)
+            ]
+            for st in stations:
+                self.assertTrue(store.toggle(st))
+
+            self.assertEqual(len(store.items), 10)
+            self.assertEqual(store.slot(1).uuid, "u1")  # type: ignore[union-attr]
+            self.assertEqual(store.slot(9).uuid, "u9")  # type: ignore[union-attr]
+            self.assertIsNone(store.slot(0))
+            self.assertIsNone(store.slot(100))
+
+            # Reorder slot 0 -> 2
+            self.assertTrue(store.move(0, 2))
+            self.assertEqual([s.uuid for s in store.items[:3]], ["u2", "u3", "u1"])
+            self.assertFalse(store.move(0, 0))
+            self.assertFalse(store.move(-1, 2))
+
+            # Rename
+            self.assertTrue(store.rename("u2", "My Morning Jazz"))
+            self.assertEqual(store.slot(1).display_name, "My Morning Jazz")  # type: ignore[union-attr]
+            self.assertFalse(store.rename("missing", "Nope"))
+
+            # Reload from disk preserves order & nickname
+            reloaded = FavoritesStore(path=path)
+            self.assertEqual([s.uuid for s in reloaded.items[:3]], ["u2", "u3", "u1"])
+            self.assertEqual(reloaded.slot(1).display_name, "My Morning Jazz")  # type: ignore[union-attr]
+
+            # Remove & re-insert at original index (undo flow)
+            removed = reloaded.remove("u3")
+            self.assertIsNotNone(removed)
+            assert removed is not None
+            self.assertEqual(removed[0], 1)
+            self.assertFalse(reloaded.is_favorite("u3"))
+            reloaded.add(removed[1], index=removed[0])
+            self.assertEqual([s.uuid for s in reloaded.items[:3]], ["u2", "u3", "u1"])
+
+            # Toggle removes existing
+            self.assertFalse(reloaded.toggle(stations[0]))
+            self.assertFalse(reloaded.is_favorite("u1"))
+
+    def test_settings_store_validation_and_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "settings.json"
+            # Write out-of-range and invalid fields
+            path.write_text(
+                json.dumps(
+                    {
+                        "skin": "../evil",
+                        "volume": 999,
+                        "window_size": [100, 99999],
+                        "show_borders": "not-a-bool",
+                        "auto_rotate": False,
+                        "language": "de",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            store = SettingsStore(path=path)
+            self.assertEqual(store.get("skin"), DEFAULT_SETTINGS["skin"])
+            self.assertEqual(store.get("volume"), 100)
+            self.assertEqual(store.get("window_size"), [560, 2160])
+            self.assertTrue(store.get("show_borders"))
+            self.assertFalse(store.get("auto_rotate"))
+            self.assertEqual(store.get("language"), "de")
+
+            store.set("skin", "satellite")
+            store.update({"volume": 42, "muted": True})
+            reloaded = SettingsStore(path=path)
+            self.assertEqual(reloaded.get("skin"), "satellite")
+            self.assertEqual(reloaded.get("volume"), 42)
+            self.assertTrue(reloaded.get("muted"))
+
+    def test_last_station_store(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "last_station.json"
+            store = LastStationStore(path=path)
+            self.assertIsNone(store.load())
+
+            st = _make_station(uuid="last-1", name="FIP", country_code="FR", lat=48.85, lon=2.35)
+            store.save(st)
+            loaded = store.load()
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded.uuid, "last-1")
+            self.assertEqual(loaded.name, "FIP")
+
+            # Hostile URL in file must be rejected on load
+            path.write_text(json.dumps({"uuid": "bad", "name": "Bad", "url": "file:///etc/passwd"}), encoding="utf-8")
+            self.assertIsNone(store.load())
+
+
+class TestI18n(unittest.TestCase):
+    PLACEHOLDER_RE = re.compile(r"\{[0-9]+\}")
+    BRAND_NAMES = ("OpenStreetMap", "CARTO", "Esri", "OpenTopoMap", "Radio Browser", "Natural Earth")
+
+    def tearDown(self) -> None:
+        i18n.clear_cache()
+        i18n.set_language("en")
+
+    def _collect_source_keys(self) -> set[str]:
+        keys: set[str] = set()
+        for folder in (ROOT / "radio", ROOT / "ui"):
+            for py in sorted(folder.rglob("*.py")):
+                tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("_", "N_"):
+                        if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                            keys.add(node.args[0].value)
+        for cat in CATEGORIES:
+            keys.add(cat.label_key)
+        for view in VIEW_TABS:
+            keys.add(view.label_key)
+        for skin in MAP_SKINS:
+            keys.add(skin.label_key)
+        return keys
+
+    def test_all_8_translation_catalogs_complete_and_consistent(self) -> None:
+        trans_dir = ROOT / "translations"
+        expected_codes = [code for code, _name in i18n.SUPPORTED_LANGUAGES]
+        self.assertEqual(set(expected_codes), {"en", "de", "fr", "es", "it", "pt", "nl", "pl"})
+
+        source_keys = self._collect_source_keys()
+        self.assertGreater(len(source_keys), 100)
+
+        catalogs: dict[str, dict[str, str]] = {}
+        for code in expected_codes:
+            path = trans_dir / f"{code}.json"
+            self.assertTrue(path.is_file(), f"Missing translation catalog: {path}")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIsInstance(data, dict)
+            for k, v in data.items():
+                self.assertIsInstance(k, str)
+                self.assertIsInstance(v, str)
+                self.assertTrue(v.strip(), f"Empty translation for {k!r} in {code}.json")
+            catalogs[code] = data
+
+        en_keys = set(catalogs["en"].keys())
+        missing_from_en = source_keys - en_keys
+        self.assertEqual(missing_from_en, set(), f"Source keys missing from en.json: {sorted(missing_from_en)}")
+
+        for code, cat in catalogs.items():
+            self.assertEqual(
+                set(cat.keys()),
+                en_keys,
+                f"Key mismatch in {code}.json: missing={sorted(en_keys - set(cat))}, extra={sorted(set(cat) - en_keys)}",
+            )
+            for key, val in cat.items():
+                en_ph = sorted(self.PLACEHOLDER_RE.findall(key))
+                tr_ph = sorted(self.PLACEHOLDER_RE.findall(val))
+                self.assertEqual(
+                    tr_ph,
+                    en_ph,
+                    f"Placeholder mismatch for {key!r} in {code}.json: got {val!r}",
+                )
+                for brand in self.BRAND_NAMES:
+                    if brand in key:
+                        self.assertIn(
+                            brand,
+                            val,
+                            f"Brand name {brand!r} altered for {key!r} in {code}.json: {val!r}",
+                        )
+
+    def test_runtime_language_resolution_and_translation(self) -> None:
+        with mock.patch.dict(os.environ, {"LC_ALL": "de_DE.UTF-8", "LC_MESSAGES": "", "LANG": ""}, clear=False):
+            self.assertEqual(i18n.system_language(), "de")
+            self.assertEqual(i18n.resolve_language("auto"), "de")
+            self.assertEqual(i18n.resolve_language("fr"), "fr")
+        with mock.patch.dict(os.environ, {"LC_ALL": "C", "LC_MESSAGES": "POSIX", "LANG": "ja_JP.UTF-8"}, clear=False):
+            self.assertEqual(i18n.system_language(), "en")
+
+        i18n.clear_cache()
+        i18n.set_language("de")
+        self.assertEqual(i18n._("Settings"), "Einstellungen")
+        self.assertEqual(i18n._("{0} stations").format(42), "42 Sender")
+        i18n.set_language("fr")
+        self.assertEqual(i18n._("Settings"), "Paramètres")
+        self.assertEqual(i18n._("Nonexistent fallback key"), "Nonexistent fallback key")
+
+
+if __name__ == "__main__":
+    unittest.main()
