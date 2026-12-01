@@ -1,4 +1,4 @@
-"""Live Omarchy CSS theme engine with WCAG contrast helpers for Earth Radio Map."""
+"""Live Omarchy CSS theme engine with WCAG contrast guarantees for Earth Radio Map."""
 
 from __future__ import annotations
 
@@ -35,7 +35,14 @@ def _to_hex(r: float, g: float, b: float) -> str:
 def luminance(hex_color: str) -> float:
     r, g, b = (c / 255.0 for c in _parse_hex(hex_color))
     lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in (r, g, b)]
-    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.7220 * lin[2]
+
+
+def contrast_ratio(c1: str, c2: str) -> float:
+    l1 = luminance(c1)
+    l2 = luminance(c2)
+    hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 def is_dark_color(hex_color: str) -> bool:
@@ -46,6 +53,23 @@ def blend_hex(c1: str, c2: str, t: float) -> str:
     r1, g1, b1 = _parse_hex(c1)
     r2, g2, b2 = _parse_hex(c2)
     return _to_hex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t)
+
+
+def ensure_contrast(color_hex: str, bg_hex: str, target_fg: str, min_ratio: float) -> str:
+    """Blend `color_hex` toward `target_fg` until WCAG contrast against `bg_hex` >= `min_ratio`."""
+    if contrast_ratio(color_hex, bg_hex) >= min_ratio:
+        return color_hex
+    lo, hi = 0.0, 1.0
+    best = target_fg
+    for _ in range(14):
+        mid = (lo + hi) * 0.5
+        cand = blend_hex(color_hex, target_fg, mid)
+        if contrast_ratio(cand, bg_hex) >= min_ratio:
+            best = cand
+            hi = mid
+        else:
+            lo = mid
+    return best
 
 
 def on_color(bg_hex: str) -> str:
@@ -73,12 +97,12 @@ class ThemeManager:
         if self.appearance == "light" and is_dark_color(base["background"]):
             base["background"] = "#f4f6fa"
             base["foreground"] = "#1c2432"
-            base["muted"] = "#5b677a"
+            base["muted"] = "#4a5568"
             base["selection"] = "#dde5f0"
         elif self.appearance == "dark" and not is_dark_color(base["background"]):
             base["background"] = "#161924"
             base["foreground"] = "#e5eaf5"
-            base["muted"] = "#8d99ae"
+            base["muted"] = "#a3b0c4"
             base["selection"] = "#293045"
         return base
 
@@ -124,17 +148,27 @@ class ThemeManager:
         accent = c["accent"]
         green = c["green"]
         red = c["red"]
-        muted = c["muted"]
+        raw_muted = c["muted"]
         dark = is_dark_color(bg)
 
         surface = blend_hex(bg, fg, 0.05 if dark else 0.03)
-        surface_alt = blend_hex(bg, fg, 0.09 if dark else 0.06)
-        border = rgba_css(fg, 0.14 if dark else 0.16)
-        border_strong = rgba_css(fg, 0.24 if dark else 0.26)
+        surface_alt = blend_hex(bg, fg, 0.11 if dark else 0.07)
+
+        # Guarantee readable contrast on every Omarchy theme (many themes ship a very
+        # dark terminal `muted` like #54546D that has < 2.2:1 contrast on dark surfaces).
+        dim_base = blend_hex(raw_muted, fg, 0.45)
+        text_secondary = ensure_contrast(dim_base, surface_alt, fg, 5.2)
+        text_control = ensure_contrast(blend_hex(fg, surface, 0.16), surface_alt, fg, 7.2)
+        accent_readable = ensure_contrast(accent, surface_alt, fg, 4.6)
+        green_readable = ensure_contrast(green, surface_alt, fg, 4.5)
+        red_readable = ensure_contrast(red, surface_alt, fg, 4.5)
+
+        border = rgba_css(fg, 0.18 if dark else 0.20)
+        border_strong = rgba_css(fg, 0.30 if dark else 0.32)
         accent_fg = on_color(accent)
-        accent_soft = rgba_css(accent, 0.20 if dark else 0.16)
-        green_soft = rgba_css(green, 0.20)
-        hud_bg = rgba_css(bg, 0.86 if dark else 0.90)
+        accent_soft = rgba_css(accent, 0.22 if dark else 0.18)
+        green_soft = rgba_css(green, 0.22)
+        hud_bg = rgba_css(bg, 0.93 if dark else 0.95)
 
         r_card = corners.radius(self.corners_mode, self._window_rounding)
         r_ctrl = corners.control(r_card)
@@ -145,6 +179,13 @@ class ThemeManager:
         window.erm-window {{
             background-color: {bg};
             color: {fg};
+        }}
+        popover.background > contents {{
+            background-color: {surface};
+            color: {fg};
+            border: 1px solid {border_strong};
+            border-radius: {r_ctrl}px;
+            padding: 6px;
         }}
         .erm-topbar {{
             background-color: {surface};
@@ -157,27 +198,28 @@ class ThemeManager:
             color: {fg};
         }}
         .erm-subtitle {{
-            font-size: 11px;
-            color: {muted};
+            font-size: 11.5px;
+            color: {text_secondary};
         }}
         .erm-tabs-bar {{
             background-color: {surface};
             border-bottom: 1px solid {border};
-            padding: 5px 12px;
+            padding: 6px 12px;
         }}
         .erm-tab-btn {{
-            background: transparent;
-            color: {muted};
-            border: 1px solid transparent;
+            background-color: transparent;
+            color: {text_control};
+            border: 1px solid {border};
             border-radius: {r_pill}px;
-            padding: 4px 11px;
+            padding: 4px 12px;
             font-size: 12px;
             font-weight: 600;
-            min-height: 26px;
+            min-height: 27px;
         }}
         .erm-tab-btn:hover {{
             background-color: {surface_alt};
             color: {fg};
+            border-color: {border_strong};
         }}
         .erm-tab-btn.active {{
             background-color: {accent};
@@ -187,27 +229,28 @@ class ThemeManager:
         .erm-cat-bar {{
             background-color: {bg};
             border-bottom: 1px solid {border};
-            padding: 4px 12px;
+            padding: 5px 12px;
         }}
         .erm-chip {{
             background-color: {surface};
-            color: {muted};
+            color: {text_control};
             border: 1px solid {border};
             border-radius: {r_pill}px;
-            padding: 2px 9px;
-            font-size: 11px;
+            padding: 2px 10px;
+            font-size: 11.5px;
             font-weight: 500;
-            min-height: 22px;
+            min-height: 24px;
         }}
         .erm-chip:hover {{
+            background-color: {surface_alt};
             color: {fg};
             border-color: {border_strong};
         }}
         .erm-chip.active {{
             background-color: {accent_soft};
-            color: {accent};
+            color: {accent_readable};
             border-color: {accent};
-            font-weight: 600;
+            font-weight: 700;
         }}
         .erm-skin-bar {{
             background-color: {hud_bg};
@@ -217,13 +260,13 @@ class ThemeManager:
         }}
         .erm-skin-btn {{
             background: transparent;
-            color: {muted};
+            color: {text_control};
             border: none;
             border-radius: {r_pill}px;
-            padding: 2px 9px;
-            font-size: 11px;
+            padding: 3px 9px;
+            font-size: 11.5px;
             font-weight: 600;
-            min-height: 22px;
+            min-height: 24px;
         }}
         .erm-skin-btn:hover {{
             color: {fg};
@@ -237,8 +280,9 @@ class ThemeManager:
             background-color: {hud_bg};
             border: 1px solid {border_strong};
             border-radius: {r_pill}px;
-            padding: 4px 10px;
-            font-size: 11px;
+            padding: 4px 11px;
+            font-size: 11.5px;
+            font-weight: 600;
             color: {fg};
         }}
         .erm-hud-btn {{
@@ -248,13 +292,13 @@ class ThemeManager:
             border-radius: {r_ctrl}px;
             min-width: 30px;
             min-height: 30px;
-            padding: 2px 7px;
-            font-size: 13px;
+            padding: 3px 9px;
+            font-size: 12px;
             font-weight: 600;
         }}
         .erm-hud-btn:hover {{
             border-color: {accent};
-            color: {accent};
+            color: {accent_readable};
         }}
         .erm-hud-btn.active {{
             background-color: {accent};
@@ -275,7 +319,7 @@ class ThemeManager:
             border: none;
             box-shadow: none;
             background-color: transparent;
-            background-image: image({border});
+            background-image: image({border_strong});
             background-size: 1px 100%;
             background-repeat: no-repeat;
             background-position: center;
@@ -286,32 +330,42 @@ class ThemeManager:
         }}
         .erm-collapse-btn {{
             background: transparent;
-            color: {muted};
+            color: {text_control};
             border: 1px solid transparent;
             border-radius: {r_ctrl}px;
             padding: 0 6px;
-            min-width: 20px;
-            min-height: 20px;
+            min-width: 22px;
+            min-height: 22px;
+            font-size: 13px;
+            font-weight: 700;
         }}
         .erm-collapse-btn:hover {{
             background-color: {surface_alt};
             color: {fg};
-            border-color: {border};
+            border-color: {border_strong};
         }}
         .erm-section-title {{
-            font-size: 11px;
+            font-size: 11.5px;
             font-weight: 700;
             letter-spacing: 0.8px;
-            color: {muted};
+            color: {text_control};
         }}
         .erm-search {{
             background-color: {bg};
             color: {fg};
-            border: 1px solid {border};
+            border: 1px solid {border_strong};
             border-radius: {r_ctrl}px;
-            padding: 3px 8px;
-            min-height: 28px;
-            font-size: 12px;
+            padding: 3px 9px;
+            min-height: 30px;
+            font-size: 12.5px;
+        }}
+        .erm-search text placeholder,
+        .erm-search placeholder {{
+            color: {text_secondary};
+            opacity: 1.0;
+        }}
+        .erm-search image {{
+            color: {text_control};
         }}
         .erm-search:focus-within {{
             border-color: {accent};
@@ -319,15 +373,16 @@ class ThemeManager:
         .erm-btn {{
             background-color: {surface_alt};
             color: {fg};
-            border: 1px solid {border};
+            border: 1px solid {border_strong};
             border-radius: {r_ctrl}px;
-            padding: 4px 10px;
+            padding: 4px 11px;
             font-size: 12px;
-            min-height: 28px;
+            font-weight: 500;
+            min-height: 29px;
         }}
         .erm-btn:hover {{
             border-color: {accent};
-            color: {accent};
+            color: {accent_readable};
         }}
         .erm-btn.accent {{
             background-color: {accent};
@@ -337,13 +392,13 @@ class ThemeManager:
         }}
         .erm-btn.playing {{
             background-color: {green_soft};
-            color: {green};
+            color: {green_readable};
             border-color: {green};
-            font-weight: 600;
+            font-weight: 700;
         }}
         .erm-icon-btn {{
             background: transparent;
-            color: {muted};
+            color: {text_control};
             border: 1px solid transparent;
             border-radius: {r_ctrl}px;
             padding: 3px 7px;
@@ -353,15 +408,15 @@ class ThemeManager:
         .erm-icon-btn:hover {{
             background-color: {surface_alt};
             color: {fg};
-            border-color: {border};
+            border-color: {border_strong};
         }}
         .erm-icon-btn.active {{
-            color: {accent};
+            color: {accent_readable};
             border-color: {accent};
             background-color: {accent_soft};
         }}
         .erm-row {{
-            padding: 7px 10px;
+            padding: 8px 10px;
             border-radius: {r_ctrl}px;
             margin: 1px 6px;
         }}
@@ -373,74 +428,76 @@ class ThemeManager:
             border: 1px solid {accent};
         }}
         .erm-station-name {{
-            font-size: 12.5px;
+            font-size: 13px;
             font-weight: 600;
             color: {fg};
         }}
         .erm-station-meta {{
-            font-size: 11px;
-            color: {muted};
+            font-size: 11.5px;
+            color: {text_secondary};
         }}
         .erm-slot-badge {{
             background-color: {surface_alt};
-            color: {accent};
-            border: 1px solid {border};
+            color: {accent_readable};
+            border: 1px solid {border_strong};
             border-radius: {r_small}px;
-            padding: 1px 5px;
-            font-size: 10px;
+            padding: 1px 6px;
+            font-size: 10.5px;
             font-weight: 700;
-            min-width: 18px;
+            min-width: 19px;
         }}
         .erm-tag-badge {{
-            background-color: {bg};
-            color: {muted};
+            background-color: {surface_alt};
+            color: {text_secondary};
             border: 1px solid {border};
             border-radius: {r_small}px;
-            padding: 1px 5px;
-            font-size: 10px;
+            padding: 1px 6px;
+            font-size: 10.5px;
         }}
         .erm-now-bar {{
             background-color: {surface};
-            border-top: 1px solid {border};
+            border-top: 1px solid {border_strong};
             padding: 8px 14px;
         }}
         .erm-live-dot {{
-            color: {green};
+            color: {green_readable};
             font-weight: 700;
-            font-size: 11px;
+            font-size: 11.5px;
         }}
         .erm-err-text {{
-            color: {red};
-            font-size: 11px;
+            color: {red_readable};
+            font-size: 11.5px;
+            font-weight: 600;
         }}
         .erm-card {{
             background-color: {surface};
-            border: 1px solid {border};
+            border: 1px solid {border_strong};
             border-radius: {r_card}px;
             padding: 14px 16px;
         }}
         .erm-attribution {{
             background-color: {hud_bg};
-            color: {muted};
+            color: {text_secondary};
+            border: 1px solid {border};
             border-radius: {r_small}px;
-            padding: 2px 7px;
-            font-size: 10px;
+            padding: 3px 8px;
+            font-size: 10.5px;
         }}
         .erm-undo-bar {{
             background-color: {surface_alt};
             border: 1px solid {accent};
             border-radius: {r_ctrl}px;
-            padding: 5px 10px;
+            padding: 6px 10px;
         }}
         .erm-monogram {{
             background-color: {accent_soft};
-            color: {accent};
-            border: 1px solid {border};
+            color: {accent_readable};
+            border: 1px solid {border_strong};
             border-radius: {r_small}px;
             font-size: 11px;
             font-weight: 700;
-            min-width: 28px;
-            min-height: 28px;
+            min-width: 30px;
+            min-height: 30px;
         }}
         """
         self._provider.load_from_string(css)

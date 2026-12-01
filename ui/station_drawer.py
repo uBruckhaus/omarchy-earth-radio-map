@@ -173,8 +173,9 @@ class StationDrawer(Gtk.Box):
         name_lbl.set_text(st.display_name)
         name_lbl.add_css_class("erm-station-name")
         name_lbl.set_xalign(0.0)
+        name_lbl.set_hexpand(True)
         name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-        name_lbl.set_max_width_chars(24)
+        name_lbl.set_width_chars(6)
         info.append(name_lbl)
 
         sub_parts = [p for p in (st.location_label, st.quality_label) if p]
@@ -183,8 +184,9 @@ class StationDrawer(Gtk.Box):
             meta_lbl.set_text(" · ".join(sub_parts))
             meta_lbl.add_css_class("erm-station-meta")
             meta_lbl.set_xalign(0.0)
+            meta_lbl.set_hexpand(True)
             meta_lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            meta_lbl.set_max_width_chars(28)
+            meta_lbl.set_width_chars(6)
             info.append(meta_lbl)
 
         if st.tags:

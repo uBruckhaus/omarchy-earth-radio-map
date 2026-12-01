@@ -808,9 +808,9 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         ty = min(height - box_h - 10.0, max(10.0, pos[1] - box_h - 10.0))
 
         cr.save()
-        bg = (0.09, 0.11, 0.16, 0.92) if self._is_dark else (0.98, 0.98, 0.99, 0.95)
-        fg = (0.94, 0.96, 1.0, 1.0) if self._is_dark else (0.10, 0.13, 0.19, 1.0)
-        mut = (0.64, 0.70, 0.80, 1.0) if self._is_dark else (0.36, 0.42, 0.52, 1.0)
+        bg = (0.09, 0.11, 0.16, 0.95) if self._is_dark else (0.98, 0.98, 0.99, 0.96)
+        fg = (0.95, 0.97, 1.0, 1.0) if self._is_dark else (0.10, 0.13, 0.19, 1.0)
+        mut = (0.80, 0.85, 0.92, 1.0) if self._is_dark else (0.26, 0.31, 0.40, 1.0)
         acc = hex_to_rgb(self._accent_hex)
 
         rad = 7.0

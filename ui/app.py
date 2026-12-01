@@ -105,6 +105,10 @@ class EarthRadioApp(Gtk.Application):
         self._tab_buttons: dict[str, Gtk.Button] = {}
         self._cat_buttons: dict[str, Gtk.Button] = {}
         self._skin_buttons: dict[str, Gtk.Button] = {}
+        self._skin_menu_buttons: dict[str, Gtk.Button] = {}
+        self._map_overlay: Gtk.Overlay | None = None
+        self._skin_bar: Gtk.Box | None = None
+        self._skin_menu_btn: Gtk.MenuButton | None = None
         self._hud_count_lbl: Gtk.Label | None = None
         self._scope_btn: Gtk.Button | None = None
         self._borders_btn: Gtk.Button | None = None
@@ -366,6 +370,7 @@ class EarthRadioApp(Gtk.Application):
         overlay = Gtk.Overlay()
         overlay.set_hexpand(True)
         overlay.set_vexpand(True)
+        self._map_overlay = overlay
 
         map_stack = Gtk.Stack()
         map_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -476,7 +481,7 @@ class EarthRadioApp(Gtk.Application):
         tl.append(scope_btn)
         overlay.add_overlay(tl)
 
-        # Top-right HUD: Skin selector pills + Country Borders toggle
+        # Top-right HUD: Responsive Skin selector (inline pills when wide, compact menu when narrow) + Borders toggle
         tr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tr.set_halign(Gtk.Align.END)
         tr.set_valign(Gtk.Align.START)
@@ -492,7 +497,29 @@ class EarthRadioApp(Gtk.Application):
             sbtn.connect("clicked", lambda _b, sid=sk.id: self._select_skin(sid))
             self._skin_buttons[sk.id] = sbtn
             skin_bar.append(sbtn)
+        skin_bar.set_visible(False)
+        self._skin_bar = skin_bar
         tr.append(skin_bar)
+
+        skin_menu_btn = Gtk.MenuButton()
+        skin_menu_btn.add_css_class("erm-hud-btn")
+        skin_menu_btn.set_tooltip_text(_("Map skin"))
+        skin_pop = Gtk.Popover()
+        pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        for sk in MAP_SKINS:
+            mbtn = Gtk.Button(label=_(sk.label_key))
+            mbtn.add_css_class("erm-btn")
+            mbtn.set_tooltip_text(sk.attribution)
+            mbtn.connect(
+                "clicked",
+                lambda _b, sid=sk.id, pop=skin_pop: (pop.popdown(), self._select_skin(sid)),
+            )
+            self._skin_menu_buttons[sk.id] = mbtn
+            pop_box.append(mbtn)
+        skin_pop.set_child(pop_box)
+        skin_menu_btn.set_popover(skin_pop)
+        self._skin_menu_btn = skin_menu_btn
+        tr.append(skin_menu_btn)
 
         borders_btn = Gtk.Button(label=_("Borders"))
         borders_btn.add_css_class("erm-hud-btn")
@@ -649,12 +676,34 @@ class EarthRadioApp(Gtk.Application):
             else:
                 btn.remove_css_class("active")
 
+        for sid, mbtn in self._skin_menu_buttons.items():
+            sk_label = _(next(s.label_key for s in MAP_SKINS if s.id == sid))
+            if sid == skin.id:
+                mbtn.set_label(f"✓ {sk_label}")
+                mbtn.add_css_class("accent")
+            else:
+                mbtn.set_label(sk_label)
+                mbtn.remove_css_class("accent")
+
+        if self._skin_menu_btn is not None:
+            self._skin_menu_btn.set_label(f"🗺 {_(skin.label_key)} ▾")
+
         if self._globe is not None:
             self._globe.set_skin_and_theme(skin, accent, is_dark)
         if self._osm_map is not None:
             self._osm_map.set_skin_and_theme(skin, accent, is_dark)
         self._update_attribution()
         self._refresh_toggle_buttons()
+
+    def _update_skin_hud_mode(self, center_width: int | None = None) -> None:
+        if self._skin_bar is None or self._skin_menu_btn is None:
+            return
+        w = center_width
+        if w is None or w <= 0:
+            w = self._map_overlay.get_width() if self._map_overlay is not None else 0
+        wide = w >= 860
+        self._skin_bar.set_visible(wide)
+        self._skin_menu_btn.set_visible(not wide)
 
     def _update_attribution(self) -> None:
         if self._attr_lbl is None:
@@ -1175,6 +1224,8 @@ class EarthRadioApp(Gtk.Application):
                 inner.set_position(max(0, inner_total - hr - right))
         finally:
             self._cols_applying = False
+        center_w = total - (left + hl if left_vis else 0) - (right + hr if right_vis else 0)
+        self._update_skin_hud_mode(center_w)
         return True
 
     def _on_window_pointer_event(self, ctrl: Gtk.EventControllerLegacy, _event) -> bool:
@@ -1210,6 +1261,7 @@ class EarthRadioApp(Gtk.Application):
         if self._cols_save_id:
             GLib.source_remove(self._cols_save_id)
         self._cols_save_id = GLib.timeout_add(400, self._save_column_widths)
+        self._update_skin_hud_mode()
 
     def _save_column_widths(self) -> bool:
         self._cols_save_id = 0
