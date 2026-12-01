@@ -13,6 +13,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`).
   - Hardened `mpv` JSON IPC audio player with ICY song titles, live codec/bitrate display, automatic reconnect with exponential backoff, and background playback when the window is hidden.
   - Favorites sidebar with search, quick-play slots `1`–`9`, custom nicknames, reordering, and undo.
+  - Three resizable columns (favorites · map · station list): the map starts at a third of the window, drag the dividers to resize, widths are remembered. Hide or show the side columns with `‹` / `›` in their headers or `★` / `☰` in the top bar.
   - Live Omarchy bar widget: turns theme green while playing and accent while connecting; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
 
 ## Languages and settings

@@ -116,5 +116,7 @@
   "approx.": "circa",
   "{0} only": "Solo {0}",
   "{0} stations": "{0} stazioni",
-  "{0} stations · {1}": "{0} stazioni · {1}"
+  "{0} stations · {1}": "{0} stazioni · {1}",
+  "Hide favorites": "Nascondi preferiti",
+  "Hide station list": "Nascondi elenco stazioni"
 }

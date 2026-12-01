@@ -263,11 +263,40 @@ class ThemeManager:
         }}
         .erm-sidebar {{
             background-color: {surface};
-            border-right: 1px solid {border};
         }}
         .erm-drawer {{
             background-color: {surface};
-            border-left: 1px solid {border};
+        }}
+        /* Column dividers: a 1px line with a wider invisible grab area */
+        paned.erm-columns > separator {{
+            min-width: 1px;
+            margin: 0 -4px;
+            padding: 0 4px;
+            border: none;
+            box-shadow: none;
+            background-color: transparent;
+            background-image: image({border});
+            background-size: 1px 100%;
+            background-repeat: no-repeat;
+            background-position: center;
+        }}
+        paned.erm-columns > separator:hover {{
+            background-image: image({accent});
+            background-size: 2px 100%;
+        }}
+        .erm-collapse-btn {{
+            background: transparent;
+            color: {muted};
+            border: 1px solid transparent;
+            border-radius: {r_ctrl}px;
+            padding: 0 6px;
+            min-width: 20px;
+            min-height: 20px;
+        }}
+        .erm-collapse-btn:hover {{
+            background-color: {surface_alt};
+            color: {fg};
+            border-color: {border};
         }}
         .erm-section-title {{
             font-size: 11px;

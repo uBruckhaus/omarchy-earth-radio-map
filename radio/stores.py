@@ -23,7 +23,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "drawer_open": True,
     "screenshots": True,
     "window_size": [1260, 780],
+    # Side column widths in pixels; 0 = default (each column a third of the window)
+    "left_width": 0,
+    "right_width": 0,
 }
+
+COLUMN_WIDTH_KEYS = ("left_width", "right_width")
 
 
 class SettingsStore:
@@ -49,6 +54,9 @@ class SettingsStore:
                 elif key == "window_size":
                     if isinstance(val, list) and len(val) == 2 and all(isinstance(n, int) for n in val):
                         merged[key] = [max(560, min(3840, val[0])), max(420, min(2160, val[1]))]
+                elif key in COLUMN_WIDTH_KEYS:
+                    if isinstance(val, int) and not isinstance(val, bool):
+                        merged[key] = max(0, min(3840, val))
                 elif isinstance(default, bool):
                     if isinstance(val, bool):
                         merged[key] = val

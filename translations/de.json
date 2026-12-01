@@ -116,5 +116,7 @@
   "approx.": "ca.",
   "{0} only": "Nur {0}",
   "{0} stations": "{0} Sender",
-  "{0} stations · {1}": "{0} Sender · {1}"
+  "{0} stations · {1}": "{0} Sender · {1}",
+  "Hide favorites": "Favoriten ausblenden",
+  "Hide station list": "Senderliste ausblenden"
 }

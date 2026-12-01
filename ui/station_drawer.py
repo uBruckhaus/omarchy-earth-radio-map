@@ -26,6 +26,9 @@ def _monogram(st: RadioStation) -> str:
     return "FM"
 
 
+MIN_WIDTH = 220  # narrowest the column can be dragged
+
+
 class StationDrawer(Gtk.Box):
     def __init__(
         self,
@@ -34,10 +37,11 @@ class StationDrawer(Gtk.Box):
         on_focus: Callable[[RadioStation], None],
         on_toggle_favorite: Callable[[RadioStation], None],
         on_clear_cluster: Callable[[], None],
+        on_hide: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.add_css_class("erm-drawer")
-        self.set_size_request(295, -1)
+        self.set_size_request(MIN_WIDTH, -1)
 
         self._on_play = on_play
         self._on_focus = on_focus
@@ -72,6 +76,13 @@ class StationDrawer(Gtk.Box):
         self._clear_btn.set_visible(False)
         self._clear_btn.connect("clicked", lambda _b: self._on_clear_cluster())
         hdr.append(self._clear_btn)
+
+        if on_hide is not None:
+            hide_btn = Gtk.Button(label="›")
+            hide_btn.add_css_class("erm-collapse-btn")
+            hide_btn.set_tooltip_text(_("Hide station list"))
+            hide_btn.connect("clicked", lambda _b: on_hide())
+            hdr.append(hide_btn)
         self.append(hdr)
 
         # Scrolled station list
@@ -182,6 +193,9 @@ class StationDrawer(Gtk.Box):
                 t_lbl = Gtk.Label(label="")
                 t_lbl.set_text(tag[:18])
                 t_lbl.add_css_class("erm-tag-badge")
+                # Shrinks to a few letters when the column is dragged narrow
+                t_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                t_lbl.set_width_chars(min(len(tag), 4))
                 tags_box.append(t_lbl)
             info.append(tags_box)
 

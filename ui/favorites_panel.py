@@ -16,6 +16,9 @@ from radio.station import RadioStation
 from .input_guard import guard_text_field
 
 
+MIN_WIDTH = 180  # narrowest the column can be dragged
+
+
 class FavoritesPanel(Gtk.Box):
     def __init__(
         self,
@@ -26,10 +29,11 @@ class FavoritesPanel(Gtk.Box):
         on_rename: Callable[[str, str], None],
         on_move: Callable[[int, int], None],
         on_undo: Callable[[], None],
+        on_hide: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.add_css_class("erm-sidebar")
-        self.set_size_request(245, -1)
+        self.set_size_request(MIN_WIDTH, -1)
 
         self._on_play = on_play
         self._on_focus = on_focus
@@ -56,6 +60,13 @@ class FavoritesPanel(Gtk.Box):
         self._count_lbl = Gtk.Label(label="0")
         self._count_lbl.add_css_class("erm-station-meta")
         hdr.append(self._count_lbl)
+
+        if on_hide is not None:
+            hide_btn = Gtk.Button(label="‹")
+            hide_btn.add_css_class("erm-collapse-btn")
+            hide_btn.set_tooltip_text(_("Hide favorites"))
+            hide_btn.connect("clicked", lambda _b: on_hide())
+            hdr.append(hide_btn)
         self.append(hdr)
 
         # Filter search entry

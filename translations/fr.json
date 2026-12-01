@@ -116,5 +116,7 @@
   "approx.": "env.",
   "{0} only": "{0} seul.",
   "{0} stations": "{0} stations",
-  "{0} stations · {1}": "{0} stations · {1}"
+  "{0} stations · {1}": "{0} stations · {1}",
+  "Hide favorites": "Masquer les favoris",
+  "Hide station list": "Masquer la liste des stations"
 }

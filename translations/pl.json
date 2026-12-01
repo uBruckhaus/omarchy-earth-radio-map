@@ -116,5 +116,7 @@
   "approx.": "ok.",
   "{0} only": "Tylko {0}",
   "{0} stations": "{0} stacji",
-  "{0} stations · {1}": "{0} stacji · {1}"
+  "{0} stations · {1}": "{0} stacji · {1}",
+  "Hide favorites": "Ukryj ulubione",
+  "Hide station list": "Ukryj listę stacji"
 }

@@ -32,15 +32,18 @@ from radio.stores import FavoritesStore, LastStationStore, SettingsStore
 from radio.tile_cache import TileFetcher
 
 from .earth_globe import EarthGlobeWidget
+from .favorites_panel import MIN_WIDTH as FAVORITES_MIN_WIDTH
 from .favorites_panel import FavoritesPanel
 from .input_guard import guard_text_field
 from .now_playing_bar import NowPlayingBar
 from .osm_map import OsmMapWidget
 from .settings_page import SettingsPage
+from .station_drawer import MIN_WIDTH as DRAWER_MIN_WIDTH
 from .station_drawer import StationDrawer
 from .theme import ThemeManager
 
 APP_ID = "org.omarchy.earthradiomap"
+CENTER_MIN_WIDTH = 240  # the map never gets narrower than this when columns are restored
 
 
 class EarthRadioApp(Gtk.Application):
@@ -110,6 +113,17 @@ class EarthRadioApp(Gtk.Application):
         self._fav_toggle_btn: Gtk.Button | None = None
         self._drawer_toggle_btn: Gtk.Button | None = None
         self._gear_btn: Gtk.Button | None = None
+
+        # Resizable columns: [favorites | map | station list]
+        self._cols_outer: Gtk.Paned | None = None
+        self._cols_inner: Gtk.Paned | None = None
+        self._left_w: int = int(self.settings_store.get("left_width", 0) or 0)
+        self._right_w: int = int(self.settings_store.get("right_width", 0) or 0)
+        self._cols_applying: bool = False
+        self._cols_ready: bool = False
+        self._cols_pointer_down: bool = False
+        self._cols_apply_id: int = 0
+        self._cols_save_id: int = 0
 
     # --- Skin resolution ---
 
@@ -317,9 +331,24 @@ class EarthRadioApp(Gtk.Application):
         self._main_stack = main_stack
 
         # Explore body: [FavoritesPanel | Map/Atlas Overlay | StationDrawer]
-        explore_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        # Two nested panes give two draggable dividers; the side columns keep
+        # their width when the window is resized, the map takes the rest.
+        explore_box = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        explore_box.add_css_class("erm-columns")
         explore_box.set_vexpand(True)
         explore_box.set_hexpand(True)
+        explore_box.set_resize_start_child(False)
+        explore_box.set_shrink_start_child(False)
+        explore_box.set_resize_end_child(True)
+        explore_box.set_shrink_end_child(False)
+        inner_cols = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        inner_cols.add_css_class("erm-columns")
+        inner_cols.set_resize_start_child(True)
+        inner_cols.set_shrink_start_child(False)
+        inner_cols.set_resize_end_child(False)
+        inner_cols.set_shrink_end_child(False)
+        self._cols_outer = explore_box
+        self._cols_inner = inner_cols
 
         self._favorites_panel = FavoritesPanel(
             on_play=self._play_station,
@@ -328,9 +357,10 @@ class EarthRadioApp(Gtk.Application):
             on_rename=self._rename_favorite,
             on_move=self._move_favorite,
             on_undo=self._undo_remove_favorite,
+            on_hide=self._toggle_favorites_panel,
         )
         self._favorites_panel.set_visible(bool(self.settings_store.get("favorites_open", True)))
-        explore_box.append(self._favorites_panel)
+        explore_box.set_start_child(self._favorites_panel)
 
         # Center map/atlas stack wrapped in Gtk.Overlay for floating HUD
         overlay = Gtk.Overlay()
@@ -362,16 +392,23 @@ class EarthRadioApp(Gtk.Application):
         overlay.set_child(map_stack)
 
         self._attach_map_hud(overlay)
-        explore_box.append(overlay)
+        inner_cols.set_start_child(overlay)
 
         self._station_drawer = StationDrawer(
             on_play=self._play_station,
             on_focus=self._focus_station,
             on_toggle_favorite=self._toggle_favorite,
             on_clear_cluster=self._clear_cluster_selection,
+            on_hide=self._toggle_station_drawer,
         )
         self._station_drawer.set_visible(bool(self.settings_store.get("drawer_open", True)))
-        explore_box.append(self._station_drawer)
+        inner_cols.set_end_child(self._station_drawer)
+        explore_box.set_end_child(inner_cols)
+
+        explore_box.connect("notify::position", self._on_column_position, "left")
+        inner_cols.connect("notify::position", self._on_column_position, "right")
+        explore_box.connect("notify::max-position", lambda *_a: self._schedule_column_apply())
+        inner_cols.connect("notify::max-position", lambda *_a: self._schedule_column_apply())
 
         main_stack.add_named(explore_box, "explore")
 
@@ -398,6 +435,12 @@ class EarthRadioApp(Gtk.Application):
         root.append(self._now_bar)
 
         win.set_child(root)
+
+        # Mouse button state: a divider move while a button is held is a user drag
+        pointer = Gtk.EventControllerLegacy()
+        pointer.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        pointer.connect("event", self._on_window_pointer_event)
+        win.add_controller(pointer)
 
         # Keyboard controller
         key_ctrl = Gtk.EventControllerKey()
@@ -531,6 +574,9 @@ class EarthRadioApp(Gtk.Application):
             w, h = self._window.get_width(), self._window.get_height()
             if w >= 560 and h >= 420:
                 self.settings_store.set("window_size", [w, h])
+        if self._cols_save_id:
+            GLib.source_remove(self._cols_save_id)
+            self._save_column_widths()
         self._window_visible = False
         self._sync_view_tickers()
         self.player.dispose()
@@ -1054,6 +1100,7 @@ class EarthRadioApp(Gtk.Application):
         self._favorites_panel.set_visible(vis)
         self.settings_store.set("favorites_open", vis)
         self._refresh_toggle_buttons()
+        self._schedule_column_apply()
 
     def _toggle_station_drawer(self) -> None:
         if self._station_drawer is None:
@@ -1062,6 +1109,112 @@ class EarthRadioApp(Gtk.Application):
         self._station_drawer.set_visible(vis)
         self.settings_store.set("drawer_open", vis)
         self._refresh_toggle_buttons()
+        self._schedule_column_apply()
+
+    # --- Resizable columns ---
+
+    @staticmethod
+    def _paned_handle_width(paned: Gtk.Paned) -> int:
+        child = paned.get_first_child()
+        while child is not None:
+            if child is not paned.get_start_child() and child is not paned.get_end_child():
+                return max(1, child.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
+            child = child.get_next_sibling()
+        return 1
+
+    def _schedule_column_apply(self) -> None:
+        if self._cols_apply_id == 0:
+            self._cols_apply_id = GLib.idle_add(self._apply_column_widths_idle)
+
+    def _apply_column_widths_idle(self) -> bool:
+        # Runs after the panes' first allocation (max-position notify), after
+        # window resizes and after a column is shown again.
+        self._cols_apply_id = 0
+        if self._cols_pointer_down:
+            return GLib.SOURCE_REMOVE  # the user is dragging a divider; don't fight it
+        if self._apply_column_widths():
+            self._cols_ready = True
+        return GLib.SOURCE_REMOVE
+
+    def _column_targets(self, total: int, left_vis: bool, right_vis: bool,
+                        hl: int, hr: int) -> tuple[int, int]:
+        """Pixel widths for the side columns; unset ones default to a third."""
+        left = self._left_w or total // 3
+        right = self._right_w or total // 3
+        left = max(FAVORITES_MIN_WIDTH, left) if left_vis else 0
+        right = max(DRAWER_MIN_WIDTH, right) if right_vis else 0
+        room = total - (hl if left_vis else 0) - (hr if right_vis else 0) - CENTER_MIN_WIDTH
+        if left + right > room > 0:
+            # Window too small for the saved widths: shrink both proportionally
+            # for display only; the saved widths come back when there is room.
+            scale = room / (left + right)
+            if left_vis:
+                left = max(FAVORITES_MIN_WIDTH, int(left * scale))
+            if right_vis:
+                right = max(DRAWER_MIN_WIDTH, int(right * scale))
+        return left, right
+
+    def _apply_column_widths(self) -> bool:
+        outer, inner = self._cols_outer, self._cols_inner
+        if outer is None or inner is None or self._favorites_panel is None or self._station_drawer is None:
+            return False
+        total = outer.get_width()
+        if total <= 0:
+            return False  # not allocated yet
+        left_vis = self._favorites_panel.get_visible()
+        right_vis = self._station_drawer.get_visible()
+        hl = self._paned_handle_width(outer)
+        hr = self._paned_handle_width(inner)
+        left, right = self._column_targets(total, left_vis, right_vis, hl, hr)
+        inner_total = total - (left + hl if left_vis else 0)
+        self._cols_applying = True
+        try:
+            if left_vis:
+                outer.set_position(left)
+            if right_vis:
+                inner.set_position(max(0, inner_total - hr - right))
+        finally:
+            self._cols_applying = False
+        return True
+
+    def _on_window_pointer_event(self, ctrl: Gtk.EventControllerLegacy, _event) -> bool:
+        # PyGObject may pass None for the event argument; the controller has it.
+        event = ctrl.get_current_event()
+        if event is None:
+            return False
+        kind = event.get_event_type()
+        if kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.TOUCH_BEGIN):
+            self._cols_pointer_down = True
+        elif kind in (Gdk.EventType.BUTTON_RELEASE, Gdk.EventType.TOUCH_END, Gdk.EventType.TOUCH_CANCEL):
+            self._cols_pointer_down = False
+        return False
+
+    def _on_column_position(self, paned: Gtk.Paned, _pspec, side: str) -> None:
+        """Remember a width only when the user dragged a divider.
+
+        GTK also moves the position on window resizes and when we restore
+        widths; only moves while a mouse button is held count.
+        """
+        if self._cols_applying or not self._cols_ready or not self._cols_pointer_down:
+            return
+        if paned.get_start_child() is None or paned.get_end_child() is None:
+            return
+        if not (paned.get_start_child().get_visible() and paned.get_end_child().get_visible()):
+            return
+        if side == "left":
+            self._left_w = max(FAVORITES_MIN_WIDTH, paned.get_position())
+        else:
+            # max-position = pane width - divider, so the rest is the list's width
+            max_pos = int(paned.get_property("max-position"))
+            self._right_w = max(DRAWER_MIN_WIDTH, max_pos - paned.get_position())
+        if self._cols_save_id:
+            GLib.source_remove(self._cols_save_id)
+        self._cols_save_id = GLib.timeout_add(400, self._save_column_widths)
+
+    def _save_column_widths(self) -> bool:
+        self._cols_save_id = 0
+        self.settings_store.update({"left_width": int(self._left_w), "right_width": int(self._right_w)})
+        return GLib.SOURCE_REMOVE
 
     # --- Settings & Theme ---
 

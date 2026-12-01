@@ -474,6 +474,8 @@ class TestStores(unittest.TestCase):
                         "show_borders": "not-a-bool",
                         "auto_rotate": False,
                         "language": "de",
+                        "left_width": 99999,
+                        "right_width": "wide",
                     }
                 ),
                 encoding="utf-8",
@@ -485,10 +487,14 @@ class TestStores(unittest.TestCase):
             self.assertTrue(store.get("show_borders"))
             self.assertFalse(store.get("auto_rotate"))
             self.assertEqual(store.get("language"), "de")
+            self.assertEqual(store.get("left_width"), 3840)
+            self.assertEqual(store.get("right_width"), 0)
 
             store.set("skin", "satellite")
-            store.update({"volume": 42, "muted": True})
+            store.update({"volume": 42, "muted": True, "left_width": 300, "right_width": 410})
             reloaded = SettingsStore(path=path)
+            self.assertEqual(reloaded.get("left_width"), 300)
+            self.assertEqual(reloaded.get("right_width"), 410)
             self.assertEqual(reloaded.get("skin"), "satellite")
             self.assertEqual(reloaded.get("volume"), 42)
             self.assertTrue(reloaded.get("muted"))
