@@ -34,6 +34,7 @@ from radio.globe_math import (
     clamp_lat,
     cluster_for_globe,
     globe_zoom_tier,
+    subsolar_vector,
     wrap_lon,
 )
 from radio.i18n import _
@@ -144,6 +145,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         self.camera = GlobeCamera(center_lat=30.0, center_lon=10.0, zoom=1.05)
         self._last_reported_zoom = 1.05
         self._auto_rotate = True
+        self._day_night = True
         self._skin: MapSkin = skin_from_id("dark")
         self._accent_hex = "#89b4fa"
         self._is_dark = True
@@ -248,6 +250,11 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         self._auto_rotate = bool(enabled)
         if self._auto_rotate:
             self._ensure_ticker()
+
+    def set_day_night(self, enabled: bool) -> None:
+        self._day_night = bool(enabled)
+        self._sphere_key = None
+        self.queue_draw()
 
     def set_stations(self, stations: list[RadioStation]) -> None:
         self._stations = list(stations)
@@ -573,6 +580,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
             render_size = max(64, min(1400, box_size * hi_dpi))
             render_r = radius * (render_size / float(box_size))
 
+        sun_minute = int(time.time() // 120) if self._day_night else 0
         cache_key = (
             round(self.camera.center_lat, 1 if fast_moving else 2),
             round(self.camera.center_lon, 1 if fast_moving else 2),
@@ -581,6 +589,8 @@ class EarthGlobeWidget(Gtk.DrawingArea):
             self._skin.id,
             self._accent_hex,
             self._is_dark,
+            self._day_night,
+            sun_minute,
         )
         if self._sphere_key == cache_key and self._sphere_surface is not None:
             return self._sphere_surface
@@ -623,7 +633,19 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         rim = lut.rim[:, None]
         rim_bgr = np.array([mixed_halo[2], mixed_halo[1], mixed_halo[0]], dtype=np.float32)
 
-        shaded = np.clip(bgr * diff + spec + rim * rim_bgr, 0.0, 1.0)
+        if self._day_night:
+            sx, sy, sz = subsolar_vector()
+            sun_dot = x0 * sx + y1 * sy + z0 * sz
+            # Smooth solar terminator: day (1.0), twilight band around 0, night (~0.40 dark / 0.52 light)
+            night_floor = 0.38 if self._is_dark else 0.50
+            day_t = np.clip((sun_dot + 0.14) / 0.28, 0.0, 1.0)
+            day_smooth = day_t * day_t * (3.0 - 2.0 * day_t)
+            solar_factor = (night_floor + (1.08 - night_floor) * day_smooth)[:, None]
+            twilight = np.exp(-((sun_dot * 6.5) ** 2))[:, None] * (0.13 if self._is_dark else 0.09)
+            twilight_bgr = np.array([0.28, 0.55, 0.96], dtype=np.float32)
+            shaded = np.clip(bgr * diff * solar_factor + spec * (0.35 + 0.65 * day_smooth[:, None]) + twilight * twilight_bgr + rim * rim_bgr, 0.0, 1.0)
+        else:
+            shaded = np.clip(bgr * diff + spec + rim * rim_bgr, 0.0, 1.0)
         ea = lut.edge_alpha[:, None]
         # Premultiplied BGRA
         out_bgr = (shaded * ea * 255.0).astype(np.uint8)

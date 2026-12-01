@@ -21,6 +21,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         on_back: Callable[[], None],
         on_change: Callable[[str, Any], None],
         on_refresh_catalog: Callable[[], None],
+        on_sync_maprisma: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
         self.set_vexpand(True)
@@ -118,9 +119,18 @@ class SettingsPage(Gtk.ScrolledWindow):
                 _("Slowly spin the 3D Earth Atlas when idle"),
             )
         )
+
+        self._day_night_sw = self._switch(bool(settings.get("day_night", True)), "day_night")
+        card_map.append(
+            self._row(
+                _("Live Day/Night terminator"),
+                self._day_night_sw,
+                _("Shade the 3D Earth Atlas using the real-time UTC sun position"),
+            )
+        )
         outer.append(card_map)
 
-        # Card 3: Radio Directory
+        # Card 3: Radio Directory & Sync
         card_dir = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card_dir.add_css_class("erm-card")
         card_dir.append(self._heading(_("Radio Directory")))
@@ -137,6 +147,18 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._refresh_btn.connect("clicked", lambda _b: self._on_refresh_catalog())
         dir_row.append(self._refresh_btn)
         card_dir.append(dir_row)
+
+        if on_sync_maprisma is not None:
+            sync_btn = Gtk.Button(label=_("Import favorites from Maprisma Radio"))
+            sync_btn.add_css_class("erm-btn")
+            sync_btn.connect("clicked", lambda _b: on_sync_maprisma())
+            card_dir.append(
+                self._row(
+                    _("Shared Favorites"),
+                    sync_btn,
+                    _("Import saved favorites from Maprisma Radio without duplicating existing entries"),
+                )
+            )
 
         note = Gtk.Label(
             label=_(
@@ -158,12 +180,20 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._catalog_lbl.set_text(_("{0} stations · {1}").format(count, source_label))
         self._refresh_btn.set_sensitive(not loading)
 
-    def sync_toggles(self, *, skin_id: str, show_borders: bool, auto_rotate: bool) -> None:
+    def sync_toggles(
+        self,
+        *,
+        skin_id: str,
+        show_borders: bool,
+        auto_rotate: bool,
+        day_night: bool = True,
+    ) -> None:
         self._ready = False
         if skin_id in self._skin_ids:
             self._skin_dd.set_selected(self._skin_ids.index(skin_id))
         self._borders_sw.set_active(show_borders)
         self._rot_sw.set_active(auto_rotate)
+        self._day_night_sw.set_active(day_night)
         self._ready = True
 
     def _heading(self, text: str) -> Gtk.Label:

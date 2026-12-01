@@ -141,6 +141,7 @@ class RadioStation:
     category_mask: int = 0
     continent: str = "world"
     custom_name: str = ""
+    group: str = ""
     search_index: str = field(default="", repr=False)
 
     @property
@@ -187,6 +188,30 @@ class RadioStation:
             lon=self.lon,
             estimated_geo=self.estimated_geo,
             custom_name=clean,
+            group=self.group,
+        )
+
+    def with_group(self, group: str) -> RadioStation:
+        clean = sanitize_text(group, 48)
+        return RadioStation.create(
+            uuid=self.uuid,
+            name=self.name,
+            stream_url=self.stream_url,
+            homepage=self.homepage,
+            tags=list(self.tags),
+            country=self.country,
+            country_code=self.country_code,
+            state=self.state,
+            language=self.language,
+            codec=self.codec,
+            bitrate=self.bitrate,
+            votes=self.votes,
+            click_count=self.click_count,
+            lat=self.lat,
+            lon=self.lon,
+            estimated_geo=self.estimated_geo,
+            custom_name=self.custom_name,
+            group=clean,
         )
 
     @classmethod
@@ -210,10 +235,12 @@ class RadioStation:
         lon: float | None = None,
         estimated_geo: bool = False,
         custom_name: str = "",
+        group: str = "",
     ) -> RadioStation:
         clean_uuid = sanitize_text(uuid, 128)
         clean_name = sanitize_text(name, 140) or "Unknown Station"
         clean_custom = sanitize_text(custom_name, 120)
+        clean_group = sanitize_text(group, 48)
         clean_cc = sanitize_text(country_code, 4).upper()
         clean_ctry = clean_country(country)
         clean_state = sanitize_text(state, 80)
@@ -239,6 +266,7 @@ class RadioStation:
                 (
                     clean_name,
                     clean_custom,
+                    clean_group,
                     clean_ctry,
                     clean_cc,
                     clean_state,
@@ -267,6 +295,7 @@ class RadioStation:
             category_mask=mask,
             continent=cont,
             custom_name=clean_custom,
+            group=clean_group,
             search_index=idx,
         )
 
@@ -274,7 +303,7 @@ class RadioStation:
     def from_api_dict(cls, raw: dict[str, Any]) -> RadioStation | None:
         if not isinstance(raw, dict):
             return None
-        url = str(raw.get("url_resolved") or raw.get("url") or "").strip()
+        url = str(raw.get("url_resolved") or raw.get("url") or raw.get("streamUrl") or "").strip()
         if not is_safe_stream_url(url):
             return None
         uuid = str(raw.get("stationuuid") or raw.get("uuid") or "").strip()
@@ -294,17 +323,22 @@ class RadioStation:
             homepage=str(raw.get("homepage") or ""),
             tags=tags,
             country=str(raw.get("country") or ""),
-            country_code=str(raw.get("countrycode") or raw.get("country_code") or ""),
+            country_code=str(raw.get("countrycode") or raw.get("country_code") or raw.get("countryCode") or ""),
             state=str(raw.get("state") or ""),
             language=str(raw.get("language") or ""),
             codec=str(raw.get("codec") or ""),
             bitrate=_safe_int(raw.get("bitrate")),
             votes=_safe_int(raw.get("votes")),
-            click_count=_safe_int(raw.get("clickcount") if raw.get("clickcount") is not None else raw.get("click_count")),
+            click_count=_safe_int(
+                raw.get("clickcount")
+                if raw.get("clickcount") is not None
+                else (raw.get("click_count") if raw.get("click_count") is not None else raw.get("clickCount"))
+            ),
             lat=raw.get("geo_lat", raw.get("lat")),
             lon=raw.get("geo_long", raw.get("lon")),
-            estimated_geo=bool(raw.get("estimated_geo", False)),
-            custom_name=str(raw.get("custom_name") or ""),
+            estimated_geo=bool(raw.get("estimated_geo", raw.get("estimatedGeo", False))),
+            custom_name=str(raw.get("custom_name") or raw.get("customName") or ""),
+            group=str(raw.get("group") or ""),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -326,4 +360,5 @@ class RadioStation:
             "lon": self.lon,
             "estimated_geo": self.estimated_geo,
             "custom_name": self.custom_name,
+            "group": self.group,
         }

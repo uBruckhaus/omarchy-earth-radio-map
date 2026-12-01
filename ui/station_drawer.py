@@ -40,6 +40,9 @@ class StationDrawer(Gtk.Box):
         on_reset_filters: Callable[[], None] | None = None,
         on_open_website: Callable[[RadioStation], None] | None = None,
         on_copy_stream_url: Callable[[RadioStation], None] | None = None,
+        on_sort_changed: Callable[[str], None] | None = None,
+        on_hd_toggled: Callable[[bool], None] | None = None,
+        on_exact_geo_toggled: Callable[[bool], None] | None = None,
         on_hide: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -53,6 +56,9 @@ class StationDrawer(Gtk.Box):
         self._on_reset_filters = on_reset_filters
         self._on_open_website = on_open_website
         self._on_copy_stream_url = on_copy_stream_url
+        self._on_sort_changed = on_sort_changed
+        self._on_hd_toggled = on_hd_toggled
+        self._on_exact_geo_toggled = on_exact_geo_toggled
 
         self._stations: list[RadioStation] = []
         self._fav_uuids: set[str] = set()
@@ -60,6 +66,10 @@ class StationDrawer(Gtk.Box):
         self._is_cluster_mode = False
         self._searching = False
         self._has_filters = False
+        self._hd_only = False
+        self._exact_geo_only = False
+        self._sort_ids = ("popular", "bitrate", "name", "nearest")
+        self._syncing_controls = False
         self._visible_limit = PAGE_SIZE
 
         # Header
@@ -100,6 +110,34 @@ class StationDrawer(Gtk.Box):
             hdr.append(hide_btn)
         self.append(hdr)
 
+        # Compact sort + quality filter bar
+        filter_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        filter_bar.set_margin_start(10)
+        filter_bar.set_margin_end(10)
+
+        self._sort_dd = Gtk.DropDown.new_from_strings(
+            [_("Popular"), _("Bitrate"), _("A–Z"), _("Nearest")]
+        )
+        self._sort_dd.set_hexpand(True)
+        self._sort_dd.set_tooltip_text(_("Sort station list"))
+        self._sort_dd.connect("notify::selected", self._on_sort_dd_changed)
+        filter_bar.append(self._sort_dd)
+
+        self._hd_btn = Gtk.Button(label="HD")
+        self._hd_btn.add_css_class("erm-chip")
+        self._hd_btn.set_focus_on_click(False)
+        self._hd_btn.set_tooltip_text(_("HD audio only (≥ 128 kbps)"))
+        self._hd_btn.connect("clicked", self._on_hd_clicked)
+        filter_bar.append(self._hd_btn)
+
+        self._gps_btn = Gtk.Button(label="GPS")
+        self._gps_btn.add_css_class("erm-chip")
+        self._gps_btn.set_focus_on_click(False)
+        self._gps_btn.set_tooltip_text(_("Exact GPS coordinates only (hide country estimates)"))
+        self._gps_btn.connect("clicked", self._on_gps_clicked)
+        filter_bar.append(self._gps_btn)
+        self.append(filter_bar)
+
         # Scrolled station list
         scroller = Gtk.ScrolledWindow()
         scroller.set_vexpand(True)
@@ -136,6 +174,44 @@ class StationDrawer(Gtk.Box):
         else:
             self._search_spinner.stop()
         self._rebuild()
+
+    def _on_sort_dd_changed(self, dd: Gtk.DropDown, _pspec) -> None:
+        if self._syncing_controls or self._on_sort_changed is None:
+            return
+        idx = int(dd.get_selected())
+        if 0 <= idx < len(self._sort_ids):
+            self._on_sort_changed(self._sort_ids[idx])
+
+    def _on_hd_clicked(self, _btn: Gtk.Button) -> None:
+        self._hd_only = not self._hd_only
+        self._sync_filter_chips()
+        if self._on_hd_toggled is not None:
+            self._on_hd_toggled(self._hd_only)
+
+    def _on_gps_clicked(self, _btn: Gtk.Button) -> None:
+        self._exact_geo_only = not self._exact_geo_only
+        self._sync_filter_chips()
+        if self._on_exact_geo_toggled is not None:
+            self._on_exact_geo_toggled(self._exact_geo_only)
+
+    def sync_quality_filters(self, *, sort_by: str, hd_only: bool, exact_geo_only: bool) -> None:
+        self._syncing_controls = True
+        if sort_by in self._sort_ids:
+            self._sort_dd.set_selected(self._sort_ids.index(sort_by))
+        self._hd_only = bool(hd_only)
+        self._exact_geo_only = bool(exact_geo_only)
+        self._sync_filter_chips()
+        self._syncing_controls = False
+
+    def _sync_filter_chips(self) -> None:
+        if self._hd_only:
+            self._hd_btn.add_css_class("active")
+        else:
+            self._hd_btn.remove_css_class("active")
+        if self._exact_geo_only:
+            self._gps_btn.add_css_class("active")
+        else:
+            self._gps_btn.remove_css_class("active")
 
     def update_state(self, *, favorite_uuids: set[str], active_uuid: str | None) -> None:
         new_favs = set(favorite_uuids)

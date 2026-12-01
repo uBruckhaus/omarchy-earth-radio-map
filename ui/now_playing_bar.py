@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import math
+import time
 from typing import Callable
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -11,6 +14,69 @@ from gi.repository import Gdk, Gtk, Pango
 
 from radio.i18n import _
 from radio.mpv_player import PlaybackSnapshot
+from radio.world_data import hex_to_rgb
+
+
+class _LiveEqualizer(Gtk.DrawingArea):
+    """Lightweight 5-bar animated audio level meter shown while streaming."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.set_content_width(22)
+        self.set_content_height(14)
+        self.set_valign(Gtk.Align.CENTER)
+        self.set_draw_func(self._on_draw)
+        self._playing = False
+        self._visible_win = True
+        self._color_rgb = (0.40, 0.79, 0.55)
+        self._tick_id = 0
+        self._phase = 0.0
+        self.set_visible(False)
+
+    def set_color(self, hex_color: str) -> None:
+        self._color_rgb = hex_to_rgb(hex_color)
+        self.queue_draw()
+
+    def set_playing(self, playing: bool) -> None:
+        self._playing = bool(playing)
+        self.set_visible(self._playing)
+        self._sync_tick()
+
+    def set_window_visible(self, visible: bool) -> None:
+        self._visible_win = bool(visible)
+        self._sync_tick()
+
+    def _sync_tick(self) -> None:
+        want = self._playing and self._visible_win
+        if want and self._tick_id == 0:
+            self._tick_id = self.add_tick_callback(self._on_tick)
+        elif not want and self._tick_id != 0:
+            self.remove_tick_callback(self._tick_id)
+            self._tick_id = 0
+
+    def _on_tick(self, _widget, _clock) -> bool:
+        if not (self._playing and self._visible_win):
+            self._tick_id = 0
+            return False
+        self._phase = time.monotonic() * 6.2
+        self.queue_draw()
+        return True
+
+    def _on_draw(self, _area, cr: cairo.Context, width: int, height: int) -> None:
+        bars = 5
+        gap = 1.6
+        bar_w = (width - gap * (bars - 1)) / bars
+        r, g, b = self._color_rgb
+        cr.set_source_rgba(r, g, b, 0.95)
+        freqs = (1.0, 1.45, 0.82, 1.68, 1.18)
+        offsets = (0.0, 1.3, 2.7, 0.8, 2.1)
+        for i in range(bars):
+            val = 0.28 + 0.72 * abs(math.sin(self._phase * freqs[i] + offsets[i]))
+            bh = max(2.5, height * val)
+            x = i * (bar_w + gap)
+            y = height - bh
+            cr.rectangle(x, y, bar_w, bh)
+            cr.fill()
 
 
 class NowPlayingBar(Gtk.Box):
@@ -28,6 +94,8 @@ class NowPlayingBar(Gtk.Box):
         on_next: Callable[[], None] | None = None,
         on_retry: Callable[[], None] | None = None,
         on_copy_track: Callable[[], None] | None = None,
+        on_toggle_scan: Callable[[], None] | None = None,
+        on_set_sleep_timer: Callable[[int], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.add_css_class("erm-now-bar")
@@ -76,6 +144,9 @@ class NowPlayingBar(Gtk.Box):
         st_click.connect("released", lambda _g, _n, _x, _y: on_focus_station())
         self._station_lbl.add_controller(st_click)
         top_line.append(self._station_lbl)
+
+        self._equalizer = _LiveEqualizer()
+        top_line.append(self._equalizer)
 
         self._status_lbl = Gtk.Label(label="")
         self._status_lbl.add_css_class("erm-station-meta")
@@ -162,6 +233,45 @@ class NowPlayingBar(Gtk.Box):
         self._surprise_btn.set_tooltip_text(_("Tune to a random station (R)"))
         self._surprise_btn.connect("clicked", lambda _b: on_surprise())
         controls.append(self._surprise_btn)
+
+        self._scan_btn: Gtk.Button | None = None
+        if on_toggle_scan is not None:
+            scan_btn = Gtk.Button(label=_("Scan"))
+            scan_btn.add_css_class("erm-btn")
+            scan_btn.set_focus_on_click(False)
+            scan_btn.set_tooltip_text(_("Auto-scan stations every 12s (X)"))
+            scan_btn.connect("clicked", lambda _b: on_toggle_scan())
+            self._scan_btn = scan_btn
+            controls.append(scan_btn)
+
+        self._sleep_btn: Gtk.MenuButton | None = None
+        if on_set_sleep_timer is not None:
+            sleep_btn = Gtk.MenuButton(label="🌙")
+            sleep_btn.add_css_class("erm-icon-btn")
+            sleep_btn.set_focus_on_click(False)
+            sleep_btn.set_tooltip_text(_("Sleep timer (T)"))
+            sleep_pop = Gtk.Popover()
+            sp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            sp_box.set_margin_top(6)
+            sp_box.set_margin_bottom(6)
+            sp_box.set_margin_start(6)
+            sp_box.set_margin_end(6)
+            sp_hdr = Gtk.Label(label=_("SLEEP TIMER"))
+            sp_hdr.add_css_class("erm-section-title")
+            sp_hdr.set_xalign(0.0)
+            sp_box.append(sp_hdr)
+            for mins in (0, 15, 30, 60, 90):
+                lbl = _("Off") if mins == 0 else _("{0} min").format(mins)
+                b = Gtk.Button(label=lbl)
+                b.add_css_class("erm-btn")
+                b.set_focus_on_click(False)
+                b.connect("clicked", lambda _b, m=mins, pop=sleep_pop: (pop.popdown(), on_set_sleep_timer(m)))
+                sp_box.append(b)
+            sleep_pop.set_child(sp_box)
+            sleep_btn.set_popover(sleep_pop)
+            self._sleep_btn = sleep_btn
+            controls.append(sleep_btn)
+
         self.append(controls)
 
         # Right: Mute + Volume slider (with mouse-wheel support)
@@ -239,6 +349,42 @@ class NowPlayingBar(Gtk.Box):
         self._surprise_btn.set_label("🎲" if compact else _("Surprise me"))
         self._vol_scale.set_size_request(68 if compact else 92, -1)
 
+    def set_equalizer_color(self, hex_color: str) -> None:
+        self._equalizer.set_color(hex_color)
+
+    def set_window_visible(self, visible: bool) -> None:
+        self._equalizer.set_window_visible(visible)
+
+    def set_sleep_remaining(self, seconds: int) -> None:
+        if self._sleep_btn is None:
+            return
+        if seconds > 0:
+            m, s = divmod(seconds, 60)
+            self._sleep_btn.set_label(f"🌙 {m}:{s:02d}")
+            self._sleep_btn.add_css_class("active")
+        else:
+            self._sleep_btn.set_label("🌙")
+            self._sleep_btn.remove_css_class("active")
+
+    def open_sleep_popover(self) -> None:
+        if self._sleep_btn is not None:
+            pop = self._sleep_btn.get_popover()
+            if pop is not None:
+                if pop.get_visible():
+                    pop.popdown()
+                else:
+                    pop.popup()
+
+    def set_scan_state(self, active: bool, seconds_left: int = 0) -> None:
+        if self._scan_btn is None:
+            return
+        if active:
+            self._scan_btn.set_label(f"{_('Scan')} · {seconds_left}s")
+            self._scan_btn.add_css_class("active")
+        else:
+            self._scan_btn.set_label(_("Scan"))
+            self._scan_btn.remove_css_class("active")
+
     def update(self, snap: PlaybackSnapshot, *, is_favorite: bool) -> None:
         st = snap.station
         self._has_station = st is not None
@@ -253,6 +399,7 @@ class NowPlayingBar(Gtk.Box):
             self._track_lbl.set_text(_("Click a station on the 3D Atlas or OpenStreetMap"))
             self._track_lbl.set_tooltip_text(None)
             self._status_lbl.set_text("")
+            self._equalizer.set_playing(False)
             self._copy_btn.set_visible(False)
             self._fav_btn.set_sensitive(False)
             self._play_btn.set_sensitive(False)
@@ -274,6 +421,7 @@ class NowPlayingBar(Gtk.Box):
 
             self._status_lbl.remove_css_class("erm-live-dot")
             self._status_lbl.remove_css_class("erm-err-text")
+            self._equalizer.set_playing(snap.status == "playing")
             if snap.status == "playing":
                 self._status_lbl.add_css_class("erm-live-dot")
                 self._status_lbl.set_text(f"● {_('LIVE')}" + (f" · {qual}" if qual else ""))

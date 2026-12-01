@@ -19,6 +19,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "skin": "auto",             # auto | dark | osm | light | satellite | hybrid | terrain
     "show_borders": True,
     "auto_rotate": True,
+    "day_night": True,
     "volume": 75,
     "muted": False,
     "last_view": "atlas",
@@ -155,6 +156,38 @@ class FavoritesStore:
                 return True
         return False
 
+    def set_group(self, uuid: str, group: str) -> bool:
+        for idx, st in enumerate(self._items):
+            if st.uuid == uuid:
+                self._items[idx] = st.with_group(group)
+                self.save()
+                return True
+        return False
+
+    @property
+    def groups(self) -> list[str]:
+        seen: list[str] = []
+        for st in self._items:
+            if st.group and st.group not in seen:
+                seen.append(st.group)
+        return seen
+
+    def import_stations(self, stations: list[RadioStation]) -> int:
+        """Add stations not already present (by UUID or stream URL). Returns count added."""
+        seen_uuids = {st.uuid for st in self._items}
+        seen_urls = {st.stream_url for st in self._items}
+        added = 0
+        for st in stations:
+            if st.uuid in seen_uuids or st.stream_url in seen_urls:
+                continue
+            self._items.append(st)
+            seen_uuids.add(st.uuid)
+            seen_urls.add(st.stream_url)
+            added += 1
+        if added:
+            self.save()
+        return added
+
     def move(self, from_index: int, to_index: int) -> bool:
         n = len(self._items)
         if not (0 <= from_index < n and 0 <= to_index < n) or from_index == to_index:
@@ -284,6 +317,98 @@ class HistoryStore:
                 self.save()
                 return True
         return False
+
+    def clear(self) -> None:
+        self._items = []
+        self.save()
+
+
+@dataclass(frozen=True)
+class SongLogEntry:
+    title: str
+    station_name: str
+    station_uuid: str
+    heard_at: int = 0
+
+
+MAX_SONG_LOG_ITEMS = 200
+
+
+class SongLogStore:
+    """Persisted 'Songs I Heard' discovery log (newest first, max 200 distinct entries)."""
+
+    def __init__(self, path: Path | None = None, *, max_items: int = MAX_SONG_LOG_ITEMS) -> None:
+        self._path = path or (config_dir() / "songs.json")
+        self._max_items = max(1, int(max_items))
+        self._items: list[SongLogEntry] = []
+        self.load()
+
+    @property
+    def items(self) -> list[SongLogEntry]:
+        return list(self._items)
+
+    def load(self) -> list[SongLogEntry]:
+        raw = read_json_file(self._path)
+        out: list[SongLogEntry] = []
+        if isinstance(raw, list):
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                title = sanitize_text(entry.get("title") or "", 180)
+                if not title:
+                    continue
+                st_name = sanitize_text(entry.get("station_name") or "", 140)
+                st_uuid = sanitize_text(entry.get("station_uuid") or "", 128)
+                raw_ts = entry.get("heard_at")
+                if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(raw_ts):
+                    heard_at = max(0, int(raw_ts))
+                else:
+                    heard_at = 0
+                out.append(SongLogEntry(title=title, station_name=st_name, station_uuid=st_uuid, heard_at=heard_at))
+                if len(out) >= self._max_items:
+                    break
+        self._items = out
+        return list(self._items)
+
+    def save(self) -> None:
+        payload = [
+            {
+                "title": e.title,
+                "station_name": e.station_name,
+                "station_uuid": e.station_uuid,
+                "heard_at": e.heard_at,
+            }
+            for e in self._items
+        ]
+        try:
+            atomic_write_json(self._path, payload, mode=0o600)
+        except OSError:
+            pass
+
+    def record(self, station: RadioStation, title: str) -> bool:
+        cleaned = sanitize_text(title, 180)
+        if not cleaned or cleaned.lower() == station.display_name.lower():
+            return False
+        if self._items and self._items[0].title == cleaned and self._items[0].station_uuid == station.uuid:
+            return False
+        # Deduplicate identical song+station further down the log by bumping to top
+        for idx, existing in enumerate(self._items):
+            if existing.title == cleaned and existing.station_uuid == station.uuid:
+                self._items.pop(idx)
+                break
+        self._items.insert(
+            0,
+            SongLogEntry(
+                title=cleaned,
+                station_name=station.display_name,
+                station_uuid=station.uuid,
+                heard_at=int(time.time()),
+            ),
+        )
+        if len(self._items) > self._max_items:
+            self._items = self._items[: self._max_items]
+        self.save()
+        return True
 
     def clear(self) -> None:
         self._items = []

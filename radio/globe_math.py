@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import math
 from dataclasses import dataclass
 
@@ -232,3 +233,58 @@ def cluster_for_globe(stations: list[RadioStation], zoom: float) -> list[Station
 
 def cluster_for_osm(stations: list[RadioStation], zoom: float) -> list[StationCluster]:
     return cluster_stations_by_cell(stations, _cell_deg_for_osm_zoom(int(round(zoom))))
+
+
+# --- Solar position (live Day/Night terminator) & spherical distance ---
+
+def subsolar_point(utc_dt: datetime.datetime | None = None) -> tuple[float, float]:
+    """Return approximate subsolar (lat_deg, lon_deg) for the given UTC time."""
+    dt = utc_dt if utc_dt is not None else datetime.datetime.now(datetime.timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    else:
+        dt = dt.astimezone(datetime.timezone.utc)
+    doy = dt.timetuple().tm_yday
+    utc_hours = dt.hour + dt.minute / 60.0 + dt.second / 3600.0
+    # Fractional year gamma (radians)
+    gamma = (2.0 * math.pi / 365.0) * (doy - 1 + (utc_hours - 12.0) / 24.0)
+    # Solar declination (Spencer 1971 approximation, accurate to ~0.1 deg)
+    decl_rad = (
+        0.006918
+        - 0.399912 * math.cos(gamma)
+        + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2.0 * gamma)
+        + 0.000907 * math.sin(2.0 * gamma)
+        - 0.002697 * math.cos(3.0 * gamma)
+        + 0.00148 * math.sin(3.0 * gamma)
+    )
+    # Equation of time in minutes
+    eq_time = 229.18 * (
+        0.000075
+        + 0.001868 * math.cos(gamma)
+        - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2.0 * gamma)
+        - 0.040849 * math.sin(2.0 * gamma)
+    )
+    lat_deg = decl_rad * RAD2DEG
+    lon_deg = wrap_lon(180.0 - (utc_hours * 15.0 + eq_time * 0.25))
+    return (lat_deg, lon_deg)
+
+
+def subsolar_vector(utc_dt: datetime.datetime | None = None) -> tuple[float, float, float]:
+    """Unit vector pointing toward the live Sun in Earth world coordinates (x, y, z)."""
+    lat_deg, lon_deg = subsolar_point(utc_dt)
+    la = lat_deg * DEG2RAD
+    lo = lon_deg * DEG2RAD
+    cla = math.cos(la)
+    return (cla * math.sin(lo), math.sin(la), cla * math.cos(lo))
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance in km between two geographic points."""
+    p1 = lat1 * DEG2RAD
+    p2 = lat2 * DEG2RAD
+    dp = (lat2 - lat1) * DEG2RAD
+    dl = (lon2 - lon1) * DEG2RAD
+    a = math.sin(dp * 0.5) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl * 0.5) ** 2
+    return 6371.0 * 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))

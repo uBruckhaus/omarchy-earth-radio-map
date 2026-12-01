@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import csv
+import datetime
 import json
 import math
 import os
@@ -33,7 +35,7 @@ from radio.continents import (
     estimated_coords_for_country,
     view_from_id,
 )
-from radio.filter_engine import filter_stations, merge_stations
+from radio.filter_engine import filter_stations, merge_stations, sort_stations
 from radio.globe_math import (
     GlobeCamera,
     clamp_lat,
@@ -41,16 +43,47 @@ from radio.globe_math import (
     cluster_for_osm,
     cluster_stations_by_cell,
     globe_zoom_tier,
+    haversine_km,
     lat_to_norm_y,
     lon_to_norm_x,
     norm_x_to_lon,
     norm_y_to_lat,
     shortest_lon_delta,
+    subsolar_point,
+    subsolar_vector,
     wrap_lon,
 )
 from radio.map_skins import MAP_SKINS
+from radio.mpris import (
+    IFACE_PLAYER,
+    IFACE_PROPS,
+    IFACE_ROOT,
+    OBJECT_PATH,
+    MprisService,
+    playback_status_to_mpris,
+)
+from radio.mpv_player import PlaybackSnapshot
+from radio.playlist_io import (
+    create_custom_station,
+    export_json_file,
+    export_m3u_file,
+    export_songs_csv,
+    import_playlist_file,
+    lookup_song_url,
+    parse_json_favorites,
+    parse_m3u,
+    parse_pls,
+)
 from radio.station import RadioStation, clean_country, is_safe_stream_url, sanitize_text
-from radio.stores import DEFAULT_SETTINGS, FavoritesStore, LastStationStore, SettingsStore
+from radio.stores import (
+    DEFAULT_SETTINGS,
+    MAX_SONG_LOG_ITEMS,
+    FavoritesStore,
+    LastStationStore,
+    SettingsStore,
+    SongLogEntry,
+    SongLogStore,
+)
 
 
 def _make_station(
@@ -336,6 +369,121 @@ class TestFilterEngine(unittest.TestCase):
         merged = merge_stations(self.stations, [dup_uuid, dup_url, extra])
         self.assertEqual([s.uuid for s in merged], ["s4", "s2", "s3", "s1"])
 
+    def test_filter_hd_only_and_exact_geo_only(self) -> None:
+        hd_exact = _make_station(
+            uuid="hd-exact",
+            name="HD Exact",
+            stream_url="https://example.com/hd.mp3",
+            bitrate=128,
+            country_code="DE",
+            lat=52.52,
+            lon=13.40,
+        )
+        hd_high = _make_station(
+            uuid="hd-320",
+            name="HD 320 Est",
+            stream_url="https://example.com/hd320.mp3",
+            bitrate=320,
+            country_code="FR",
+            lat=None,
+            lon=None,
+        )
+        sd_exact = _make_station(
+            uuid="sd-96",
+            name="SD 96 Exact",
+            stream_url="https://example.com/sd96.mp3",
+            bitrate=96,
+            country_code="DE",
+            lat=48.13,
+            lon=11.58,
+        )
+        no_geo = _make_station(
+            uuid="no-geo",
+            name="No Geo HD",
+            stream_url="https://example.com/nogeo.mp3",
+            bitrate=192,
+            country_code="",
+            lat=None,
+            lon=None,
+        )
+        pool = [hd_exact, hd_high, sd_exact, no_geo]
+
+        self.assertEqual(
+            [s.uuid for s in filter_stations(pool, hd_only=True)],
+            ["hd-exact", "hd-320", "no-geo"],
+        )
+        self.assertEqual(
+            [s.uuid for s in filter_stations(pool, exact_geo_only=True)],
+            ["hd-exact", "sd-96"],
+        )
+        self.assertEqual(
+            [s.uuid for s in filter_stations(pool, hd_only=True, exact_geo_only=True)],
+            ["hd-exact"],
+        )
+
+    def test_sort_stations_modes(self) -> None:
+        berlin = _make_station(
+            uuid="ber",
+            name="Zeta Berlin",
+            stream_url="https://example.com/ber.mp3",
+            bitrate=128,
+            votes=100,
+            lat=52.52,
+            lon=13.405,
+        )
+        paris = _make_station(
+            uuid="par",
+            name="Alpha Paris",
+            stream_url="https://example.com/par.mp3",
+            bitrate=320,
+            votes=300,
+            lat=48.8566,
+            lon=2.3522,
+        )
+        tokyo = _make_station(
+            uuid="tok",
+            name="Mid Tokyo",
+            stream_url="https://example.com/tok.mp3",
+            bitrate=64,
+            votes=500,
+            lat=35.6762,
+            lon=139.6503,
+        )
+        nogeo = _make_station(
+            uuid="nogeo",
+            name="Beta NoGeo",
+            stream_url="https://example.com/ng.mp3",
+            bitrate=256,
+            votes=50,
+            country_code="",
+            lat=None,
+            lon=None,
+        )
+        pool = [berlin, paris, tokyo, nogeo]
+
+        self.assertEqual(
+            [s.uuid for s in sort_stations(pool, sort_by="popular")],
+            ["tok", "par", "ber", "nogeo"],
+        )
+        self.assertEqual(
+            [s.uuid for s in sort_stations(pool, sort_by="bitrate")],
+            ["par", "nogeo", "ber", "tok"],
+        )
+        self.assertEqual(
+            [s.uuid for s in sort_stations(pool, sort_by="name")],
+            ["par", "nogeo", "tok", "ber"],
+        )
+        # Nearest to Berlin: Berlin -> Paris -> Tokyo -> geo-less last
+        self.assertEqual(
+            [s.uuid for s in sort_stations(pool, sort_by="nearest", center_lat=52.52, center_lon=13.405)],
+            ["ber", "par", "tok", "nogeo"],
+        )
+        # Nearest without coordinates falls back to popular
+        self.assertEqual(
+            [s.uuid for s in sort_stations(pool, sort_by="nearest")],
+            ["tok", "par", "ber", "nogeo"],
+        )
+
 
 class TestGlobeMath(unittest.TestCase):
     def test_wrap_and_shortest_delta(self) -> None:
@@ -410,6 +558,52 @@ class TestGlobeMath(unittest.TestCase):
         direct = cluster_stations_by_cell([st_a, st_b], 1.0)
         self.assertEqual(len(direct), 1)
         self.assertAlmostEqual(direct[0].lat, 52.525, places=2)
+
+    def test_subsolar_point_and_vector(self) -> None:
+        june_solstice = datetime.datetime(2026, 6, 21, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        dec_solstice = datetime.datetime(2026, 12, 21, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        mar_equinox = datetime.datetime(2026, 3, 20, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        sep_equinox = datetime.datetime(2026, 9, 22, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        midnight = datetime.datetime(2026, 6, 21, 0, 0, 0, tzinfo=datetime.timezone.utc)
+
+        lat_jun, lon_jun = subsolar_point(june_solstice)
+        self.assertTrue(22.5 <= lat_jun <= 24.0, f"Unexpected June declination: {lat_jun}")
+        self.assertTrue(-5.0 <= lon_jun <= 5.0, f"Unexpected noon longitude: {lon_jun}")
+
+        lat_dec, lon_dec = subsolar_point(dec_solstice)
+        self.assertTrue(-24.0 <= lat_dec <= -22.5, f"Unexpected Dec declination: {lat_dec}")
+        self.assertTrue(-5.0 <= lon_dec <= 5.0, f"Unexpected noon longitude: {lon_dec}")
+
+        for eq in (mar_equinox, sep_equinox):
+            lat_eq, lon_eq = subsolar_point(eq)
+            self.assertLess(abs(lat_eq), 1.5, f"Equinox declination too large: {lat_eq}")
+            self.assertTrue(-180.0 <= lon_eq <= 180.0)
+
+        _, lon_mid = subsolar_point(midnight)
+        self.assertTrue(-180.0 <= lon_mid <= 180.0)
+        self.assertGreater(abs(lon_mid), 175.0)
+
+        # Naive datetime treated as UTC matches aware UTC datetime
+        naive = datetime.datetime(2026, 6, 21, 12, 0, 0)
+        self.assertEqual(subsolar_point(naive), (lat_jun, lon_jun))
+
+        # Unit vector check across times
+        for dt in (june_solstice, dec_solstice, mar_equinox, midnight):
+            vx, vy, vz = subsolar_vector(dt)
+            norm = math.sqrt(vx * vx + vy * vy + vz * vz)
+            self.assertAlmostEqual(norm, 1.0, places=9)
+
+    def test_haversine_km(self) -> None:
+        # Zero self-distance
+        self.assertAlmostEqual(haversine_km(52.52, 13.405, 52.52, 13.405), 0.0, places=9)
+        # Berlin <-> Tokyo (~8918 km)
+        d_bt = haversine_km(52.5200, 13.4050, 35.6762, 139.6503)
+        d_tb = haversine_km(35.6762, 139.6503, 52.5200, 13.4050)
+        self.assertAlmostEqual(d_bt, d_tb, places=6)
+        self.assertTrue(8850.0 < d_bt < 9000.0, f"Unexpected Berlin-Tokyo distance: {d_bt}")
+        # 1 degree along equator (~111.19 km)
+        d_eq = haversine_km(0.0, 0.0, 0.0, 1.0)
+        self.assertTrue(110.5 < d_eq < 112.0, f"Unexpected 1-deg equator distance: {d_eq}")
 
 
 class TestStores(unittest.TestCase):
@@ -608,10 +802,467 @@ class TestStores(unittest.TestCase):
         self.assertTrue(SKIN_BY_ID["dark"].hidpi_base)
         self.assertTrue(SKIN_BY_ID["light"].hidpi_base)
 
+    def test_favorites_store_groups_and_import_stations(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "favorites.json"
+            store = FavoritesStore(path=path)
+            s1 = _make_station(uuid="g1", name="Focus FM", stream_url="https://ex.com/focus.mp3")
+            s2 = _make_station(uuid="g2", name="Jazz Club", stream_url="https://ex.com/jazz.mp3")
+            s3 = _make_station(uuid="g3", name="Morning News", stream_url="https://ex.com/news.mp3")
+            store.add(s1)
+            store.add(s2)
+            store.add(s3)
+
+            self.assertEqual(store.groups, [])
+            self.assertTrue(store.set_group("g1", "Focus"))
+            self.assertTrue(store.set_group("g2", "Chill"))
+            self.assertTrue(store.set_group("g3", "Focus"))
+            self.assertFalse(store.set_group("unknown", "Nope"))
+            self.assertEqual(store.groups, ["Focus", "Chill"])
+
+            # Persistence across reload
+            reloaded = FavoritesStore(path=path)
+            self.assertEqual(reloaded.groups, ["Focus", "Chill"])
+            self.assertEqual(reloaded.get("g1").group, "Focus")  # type: ignore[union-attr]
+
+            # Clearing group removes it from unique groups when unused
+            self.assertTrue(reloaded.set_group("g2", ""))
+            self.assertEqual(reloaded.groups, ["Focus"])
+
+            # Rename existing entry to verify import_stations preserves it
+            reloaded.rename("g1", "My Focus")
+
+            # import_stations deduplicates by uuid and stream_url, preserves existing
+            incoming = [
+                _make_station(uuid="g1", name="Overwrite Attempt", stream_url="https://ex.com/other.mp3"),
+                _make_station(uuid="g-dup-url", name="Same URL", stream_url="https://ex.com/jazz.mp3"),
+                _make_station(uuid="g4", name="Fresh One", stream_url="https://ex.com/fresh.mp3", group="Drive"),
+                _make_station(uuid="g4", name="Dup In Batch", stream_url="https://ex.com/fresh2.mp3"),
+                _make_station(uuid="g5", name="Dup URL In Batch", stream_url="https://ex.com/fresh.mp3"),
+            ]
+            added = reloaded.import_stations(incoming)
+            self.assertEqual(added, 1)
+            self.assertEqual([s.uuid for s in reloaded.items], ["g1", "g2", "g3", "g4"])
+            self.assertEqual(reloaded.get("g1").display_name, "My Focus")  # type: ignore[union-attr]
+            self.assertEqual(reloaded.groups, ["Focus", "Drive"])
+
+    def test_song_log_store_dedup_cap_persistence_and_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "songs.json"
+            store = SongLogStore(path=path)
+            self.assertEqual(store.items, [])
+
+            s1 = _make_station(uuid="sl-1", name="FIP", stream_url="https://ex.com/fip.mp3")
+            s2 = _make_station(uuid="sl-2", name="KEXP", stream_url="https://ex.com/kexp.mp3")
+
+            # Empty title or identical to station name is ignored
+            self.assertFalse(store.record(s1, "   "))
+            self.assertFalse(store.record(s1, "fip"))
+
+            # Record new songs & dedup consecutive identical titles on same station
+            self.assertTrue(store.record(s1, "Miles Davis - So What"))
+            self.assertFalse(store.record(s1, "Miles Davis - So What"))
+            # Same song on a different station is allowed
+            self.assertTrue(store.record(s2, "Miles Davis - So What"))
+            self.assertTrue(store.record(s1, "Radiohead - Reckoner"))
+            # Earlier identical song+station bumps to top without duplicating
+            self.assertTrue(store.record(s1, "Miles Davis - So What"))
+            self.assertEqual(
+                [(e.title, e.station_uuid) for e in store.items],
+                [
+                    ("Miles Davis - So What", "sl-1"),
+                    ("Radiohead - Reckoner", "sl-1"),
+                    ("Miles Davis - So What", "sl-2"),
+                ],
+            )
+
+            # Cap at default 200 entries
+            for i in range(MAX_SONG_LOG_ITEMS + 15):
+                store.record(s1, f"Track #{i}")
+            self.assertEqual(len(store.items), MAX_SONG_LOG_ITEMS)
+            self.assertEqual(store.items[0].title, f"Track #{MAX_SONG_LOG_ITEMS + 14}")
+
+            # Reload from disk preserves entries and cap
+            reloaded = SongLogStore(path=path)
+            self.assertEqual(len(reloaded.items), MAX_SONG_LOG_ITEMS)
+            self.assertEqual(reloaded.items[0].title, f"Track #{MAX_SONG_LOG_ITEMS + 14}")
+
+            # Clear empties and persists
+            reloaded.clear()
+            self.assertEqual(reloaded.items, [])
+            self.assertEqual(SongLogStore(path=path).items, [])
+
+
+class TestPlaylistIO(unittest.TestCase):
+    def test_create_custom_station_validation(self) -> None:
+        st = create_custom_station(
+            name="  My Indie FM  ",
+            stream_url="https://radio.example.org/indie.aac",
+            homepage="javascript:alert(1)",
+            country="Germany",
+            country_code="DE",
+            group="Work",
+        )
+        self.assertIsNotNone(st)
+        assert st is not None
+        self.assertTrue(st.uuid.startswith("custom-"))
+        self.assertEqual(st.name, "My Indie FM")
+        self.assertEqual(st.homepage, "")  # unsafe homepage stripped
+        self.assertEqual(st.group, "Work")
+
+        for bad_url in (
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://127.0.0.1:8000/stream.mp3",
+            "http://localhost/stream.mp3",
+            "http://192.168.1.5/live.mp3",
+            "ftp://radio.example.org/live.mp3",
+        ):
+            self.assertIsNone(
+                create_custom_station(name="Bad", stream_url=bad_url),
+                f"Expected rejection for {bad_url!r}",
+            )
+
+    def test_parse_m3u_and_pls(self) -> None:
+        m3u = (
+            "#EXTM3U\n"
+            "#EXTINF:-1,Jazz 24\n"
+            "https://stream.example.org/jazz.mp3\n"
+            "#EXTINF:-1,Duplicate URL\n"
+            "https://stream.example.org/jazz.mp3\n"
+            "#EXTINF:-1,Evil Local\n"
+            "http://127.0.0.1/evil.mp3\n"
+            "https://stream.example.org/unnamed.aac\n"
+        )
+        parsed_m3u = parse_m3u(m3u)
+        self.assertEqual(len(parsed_m3u), 2)
+        self.assertEqual(parsed_m3u[0].name, "Jazz 24")
+        self.assertEqual(parsed_m3u[0].stream_url, "https://stream.example.org/jazz.mp3")
+        self.assertEqual(parsed_m3u[1].name, "https://stream.example.org/unnamed.aac")
+
+        pls = (
+            "[playlist]\n"
+            "NumberOfEntries=4\n"
+            "File10=https://stream.example.org/ten.mp3\n"
+            "Title10=Station Ten\n"
+            "File1=https://stream.example.org/one.mp3\n"
+            "Title1=Station One\n"
+            "File2=file:///etc/shadow\n"
+            "Title2=Blocked\n"
+            "File3=https://stream.example.org/one.mp3\n"
+            "Title3=Dup One\n"
+        )
+        parsed_pls = parse_pls(pls)
+        self.assertEqual([s.name for s in parsed_pls], ["Station One", "Station Ten"])
+        self.assertEqual(
+            [s.stream_url for s in parsed_pls],
+            ["https://stream.example.org/one.mp3", "https://stream.example.org/ten.mp3"],
+        )
+
+    def test_parse_json_favorites_snake_and_camel_case(self) -> None:
+        payload = {
+            "favorites": [
+                {
+                    "uuid": "snake-1",
+                    "name": "Snake FM",
+                    "url_resolved": "https://stream.example.org/snake.mp3",
+                    "country_code": "de",
+                    "click_count": 42,
+                    "custom_name": "My Snake",
+                    "estimated_geo": False,
+                    "geo_lat": 52.52,
+                    "geo_long": 13.40,
+                    "group": "Focus",
+                },
+                {
+                    "uuid": "camel-1",
+                    "name": "Camel FM",
+                    "streamUrl": "https://stream.example.org/camel.aac",
+                    "countryCode": "fr",
+                    "clickCount": 99,
+                    "customName": "My Camel",
+                    "estimatedGeo": True,
+                    "lat": 48.85,
+                    "lon": 2.35,
+                },
+                {
+                    "uuid": "bad-local",
+                    "name": "Localhost",
+                    "streamUrl": "http://127.0.0.1/live",
+                },
+            ]
+        }
+        parsed = parse_json_favorites(json.dumps(payload))
+        self.assertEqual(len(parsed), 2)
+        s_snake, s_camel = parsed
+        self.assertEqual(s_snake.uuid, "snake-1")
+        self.assertEqual(s_snake.display_name, "My Snake")
+        self.assertEqual(s_snake.country_code, "DE")
+        self.assertEqual(s_snake.click_count, 42)
+        self.assertEqual(s_snake.group, "Focus")
+
+        self.assertEqual(s_camel.uuid, "camel-1")
+        self.assertEqual(s_camel.display_name, "My Camel")
+        self.assertEqual(s_camel.country_code, "FR")
+        self.assertEqual(s_camel.click_count, 99)
+        self.assertTrue(s_camel.estimated_geo)
+
+        self.assertEqual(parse_json_favorites("{not json"), [])
+
+    def test_import_rejects_symlinks_and_export_roundtrips(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            stations = [
+                _make_station(
+                    uuid="rt-1",
+                    name="FIP Paris",
+                    stream_url="https://stream.example.org/fip.mp3",
+                    country="France",
+                    country_code="FR",
+                    bitrate=192,
+                    lat=48.8566,
+                    lon=2.3522,
+                    custom_name="FIP Live",
+                    group="Favorites",
+                ),
+                _make_station(
+                    uuid="rt-2",
+                    name="KEXP Seattle",
+                    stream_url="https://stream.example.org/kexp.aac",
+                    country="United States",
+                    country_code="US",
+                    bitrate=128,
+                    lat=47.6062,
+                    lon=-122.3321,
+                ),
+            ]
+
+            # M3U export + round-trip
+            m3u_path = base / "favs.m3u"
+            export_m3u_file(m3u_path, stations)
+            reimported_m3u = import_playlist_file(m3u_path)
+            self.assertEqual(len(reimported_m3u), 2)
+            self.assertEqual([s.name for s in reimported_m3u], ["FIP Live", "KEXP Seattle"])
+            self.assertEqual([s.stream_url for s in reimported_m3u], [s.stream_url for s in stations])
+
+            # JSON export + round-trip
+            json_path = base / "favs.json"
+            export_json_file(json_path, stations)
+            reimported_json = import_playlist_file(json_path)
+            self.assertEqual(len(reimported_json), 2)
+            self.assertEqual(reimported_json[0].uuid, "rt-1")
+            self.assertEqual(reimported_json[0].display_name, "FIP Live")
+            self.assertEqual(reimported_json[0].group, "Favorites")
+            self.assertEqual(reimported_json[1].bitrate, 128)
+
+            # Symlink must be rejected via O_NOFOLLOW
+            link_path = base / "symlink.json"
+            os.symlink(json_path, link_path)
+            self.assertEqual(import_playlist_file(link_path), [])
+
+    def test_export_songs_csv_neutralizes_formula_injection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            csv_path = Path(td) / "songs.csv"
+            entries = [
+                SongLogEntry(title="=HYPERLINK(\"http://evil\")", station_name="+cmd|' /C calc'!A0", station_uuid="u1", heard_at=1700000000),
+                SongLogEntry(title="-2+3", station_name="@SUM(A1:A2)", station_uuid="u2", heard_at=0),
+                SongLogEntry(title="Normal Artist - Normal Song", station_name="FIP", station_uuid="u3", heard_at=1700000060),
+            ]
+            export_songs_csv(csv_path, entries)
+            with csv_path.open("r", encoding="utf-8", newline="") as fh:
+                rows = list(csv.reader(fh))
+
+            self.assertEqual(rows[0], ["Time (UTC)", "Song", "Station"])
+            self.assertEqual(rows[1][0], "2023-11-14 22:13:20")
+            self.assertTrue(rows[1][1].startswith("'="))
+            self.assertTrue(rows[1][2].startswith("'+"))
+            self.assertEqual(rows[2][0], "")
+            self.assertTrue(rows[2][1].startswith("'-"))
+            self.assertTrue(rows[2][2].startswith("'@"))
+            self.assertEqual(rows[3][1], "Normal Artist - Normal Song")
+            self.assertEqual(rows[3][2], "FIP")
+
+    def test_lookup_song_url_allowlist(self) -> None:
+        self.assertEqual(
+            lookup_song_url("musicbrainz", "Daft Punk - Harder Better"),
+            "https://musicbrainz.org/search?type=recording&query=Daft%20Punk%20-%20Harder%20Better",
+        )
+        self.assertEqual(
+            lookup_song_url("youtube_music", "A & B"),
+            "https://music.youtube.com/search?q=A%20%26%20B",
+        )
+        self.assertEqual(
+            lookup_song_url("spotify", "Miles Davis"),
+            "https://open.spotify.com/search/Miles%20Davis",
+        )
+        # Reject unknown providers and blank queries
+        self.assertEqual(lookup_song_url("google", "Miles Davis"), "")
+        self.assertEqual(lookup_song_url("javascript", "alert(1)"), "")
+        self.assertEqual(lookup_song_url("", "Miles Davis"), "")
+        self.assertEqual(lookup_song_url("spotify", "   "), "")
+
+
+class _FakeVariant:
+    def __init__(self, sig: str, value) -> None:
+        self.sig = sig
+        self.value = value
+
+    @classmethod
+    def _unpack_val(cls, val):
+        if isinstance(val, cls):
+            return cls._unpack_val(val.value)
+        if isinstance(val, dict):
+            return {k: cls._unpack_val(v) for k, v in val.items()}
+        if isinstance(val, tuple):
+            return tuple(cls._unpack_val(v) for v in val)
+        if isinstance(val, list):
+            return [cls._unpack_val(v) for v in val]
+        return val
+
+    def unpack(self):
+        return self._unpack_val(self.value)
+
+
+class _FakeGLib:
+    Variant = _FakeVariant
+
+
+class TestMpris(unittest.TestCase):
+    def _make_service(self) -> tuple[MprisService, list[tuple]]:
+        events: list[tuple] = []
+        with mock.patch.object(MprisService, "_start", lambda _self: None):
+            svc = MprisService(
+                on_play=lambda: events.append(("play",)),
+                on_pause=lambda: events.append(("pause",)),
+                on_play_pause=lambda: events.append(("play_pause",)),
+                on_stop=lambda: events.append(("stop",)),
+                on_next=lambda: events.append(("next",)),
+                on_previous=lambda: events.append(("previous",)),
+                on_volume=lambda v: events.append(("volume", v)),
+                on_raise=lambda: events.append(("raise",)),
+                on_quit=lambda: events.append(("quit",)),
+            )
+        svc._glib = _FakeGLib
+        return svc, events
+
+    def test_playback_status_mapping(self) -> None:
+        self.assertEqual(playback_status_to_mpris("playing"), "Playing")
+        self.assertEqual(playback_status_to_mpris("connecting"), "Playing")
+        self.assertEqual(playback_status_to_mpris("buffering"), "Playing")
+        self.assertEqual(playback_status_to_mpris("paused"), "Paused")
+        self.assertEqual(playback_status_to_mpris("stopped"), "Stopped")
+        self.assertEqual(playback_status_to_mpris("idle"), "Stopped")
+        self.assertEqual(playback_status_to_mpris("error"), "Stopped")
+
+    def test_metadata_properties_methods_and_update_signals(self) -> None:
+        svc, events = self._make_service()
+
+        # No station -> NoTrack
+        empty_meta = svc._build_metadata().unpack()
+        self.assertEqual(empty_meta["mpris:trackid"], "/org/mpris/MediaPlayer2/TrackList/NoTrack")
+        self.assertEqual(svc._on_get_property(None, None, OBJECT_PATH, IFACE_ROOT, "Identity").unpack(), "Earth Radio Map")
+        self.assertEqual(svc._on_get_property(None, None, OBJECT_PATH, IFACE_PLAYER, "PlaybackStatus").unpack(), "Stopped")
+        self.assertFalse(svc._on_get_property(None, None, OBJECT_PATH, IFACE_PLAYER, "CanSeek").unpack())
+
+        # Attach mock D-Bus connection to observe PropertiesChanged emissions
+        emitted: list[tuple] = []
+        fake_conn = mock.Mock()
+        fake_conn.emit_signal.side_effect = lambda *args: emitted.append(args)
+        svc._conn = fake_conn
+
+        st = _make_station(
+            uuid="fip-01/live",
+            name="FIP",
+            country="France",
+            country_code="FR",
+            state="Paris",
+            custom_name="FIP Jazz",
+        )
+        # Playing station without stream title
+        svc.update(PlaybackSnapshot(status="playing", station=st, stream_title="", volume=80, muted=False))
+        self.assertEqual(len(emitted), 1)
+        _dest, obj_path, iface, sig_name, payload = emitted[-1]
+        self.assertEqual((obj_path, iface, sig_name), (OBJECT_PATH, IFACE_PROPS, "PropertiesChanged"))
+        iface_target, changed, _invalidated = payload.unpack()
+        self.assertEqual(iface_target, IFACE_PLAYER)
+        self.assertEqual(changed["PlaybackStatus"], "Playing")
+        self.assertEqual(changed["Metadata"]["mpris:trackid"], "/org/omarchy/earthradiomap/station/fip_01_live")
+        self.assertEqual(changed["Metadata"]["xesam:title"], "FIP Jazz")
+        self.assertEqual(changed["Metadata"]["xesam:artist"], ["Paris, France"])
+        self.assertAlmostEqual(changed["Volume"], 0.8)
+
+        # Updating stream title maps title -> xesam:title, station -> xesam:artist, location -> xesam:album
+        svc.update(PlaybackSnapshot(status="playing", station=st, stream_title="Bill Evans - Peace Piece", volume=80, muted=True))
+        self.assertEqual(len(emitted), 2)
+        _, changed2, _ = emitted[-1][4].unpack()
+        self.assertEqual(changed2["Metadata"]["xesam:title"], "Bill Evans - Peace Piece")
+        self.assertEqual(changed2["Metadata"]["xesam:artist"], ["FIP Jazz"])
+        self.assertEqual(changed2["Metadata"]["xesam:album"], "Paris, France")
+        self.assertAlmostEqual(changed2["Volume"], 0.0)
+        self.assertAlmostEqual(svc._on_get_property(None, None, OBJECT_PATH, IFACE_PLAYER, "Volume").unpack(), 0.0)
+
+        # Identical snapshot emits no redundant signal
+        svc.update(PlaybackSnapshot(status="playing", station=st, stream_title="Bill Evans - Peace Piece", volume=80, muted=True))
+        self.assertEqual(len(emitted), 2)
+
+        # Volume setter clamps into 0..100
+        self.assertTrue(svc._on_set_property(None, None, OBJECT_PATH, IFACE_PLAYER, "Volume", _FakeVariant("d", 0.65)))
+        self.assertTrue(svc._on_set_property(None, None, OBJECT_PATH, IFACE_PLAYER, "Volume", _FakeVariant("d", 1.8)))
+        self.assertFalse(svc._on_set_property(None, None, OBJECT_PATH, IFACE_PLAYER, "Unknown", _FakeVariant("d", 0.5)))
+
+        # Method dispatch
+        inv = mock.Mock()
+        for iface_name, method in (
+            (IFACE_ROOT, "Raise"),
+            (IFACE_ROOT, "Quit"),
+            (IFACE_PLAYER, "Play"),
+            (IFACE_PLAYER, "Pause"),
+            (IFACE_PLAYER, "PlayPause"),
+            (IFACE_PLAYER, "Stop"),
+            (IFACE_PLAYER, "Next"),
+            (IFACE_PLAYER, "Previous"),
+        ):
+            svc._on_method_call(None, None, OBJECT_PATH, iface_name, method, None, inv)
+        self.assertEqual(inv.return_value.call_count, 8)
+        self.assertEqual(
+            events,
+            [
+                ("volume", 65),
+                ("volume", 100),
+                ("raise",),
+                ("quit",),
+                ("play",),
+                ("pause",),
+                ("play_pause",),
+                ("stop",),
+                ("next",),
+                ("previous",),
+            ],
+        )
+
 
 class TestI18n(unittest.TestCase):
     PLACEHOLDER_RE = re.compile(r"\{[0-9]+\}")
-    BRAND_NAMES = ("OpenStreetMap", "CARTO", "Esri", "OpenTopoMap", "Radio Browser", "Natural Earth")
+    BRAND_NAMES = (
+        "OpenStreetMap",
+        "CARTO",
+        "Esri",
+        "OpenTopoMap",
+        "Radio Browser",
+        "Natural Earth",
+        "Maprisma Radio",
+        "MusicBrainz",
+        "YouTube Music",
+        "Spotify",
+        "M3U",
+        "PLS",
+        "JSON",
+        "CSV",
+        "HD",
+        "GPS",
+        "UTC",
+        "3D",
+    )
 
     def tearDown(self) -> None:
         i18n.clear_cache()

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.earth-radio-map",
   "name": "Earth Radio Map",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
   "description": "Explore live internet radio stations around the globe on an animated 3D Earth Atlas and interactive OpenStreetMap continent tabs with zoomable country borders, Recently Played history, and map skins (Dark, Standard OSM, Light, Satellite, Hybrid, Terrain).",

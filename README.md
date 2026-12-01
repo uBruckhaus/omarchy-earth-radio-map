@@ -4,16 +4,16 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
 
 ## Features
 
-- **Animated 3D Earth Atlas (`Ctrl+1`)**: Interactive orthographic 3D globe with atmospheric rim glow, drag momentum inertia, idle auto-rotation, smooth cubic ease-out fly-to animation, spatial station clusters, and pulsing active broadcast beacons.
+- **Animated 3D Earth Atlas (`Ctrl+1`)**: Interactive orthographic 3D globe with real-time UTC **Day/Night solar terminator** & twilight glow, atmospheric rim glow, drag momentum inertia, idle auto-rotation, smooth cubic ease-out fly-to animation, spatial station clusters, and pulsing active broadcast beacons.
 - **Interactive OpenStreetMap World & Continent Tabs (`Ctrl+2`–`Ctrl+8`)**: Dedicated tabs for **World**, **Europe**, **North America**, **South America**, **Asia**, **Africa**, and **Oceania** (wrapping cleanly across the ±180° antimeridian) on a GPU-accelerated GTK 4 slippy-tile engine.
 - **Switchable Map Skins**: Switch instantly between **Dark**, **Light** (Esri dark/light gray canvas with labels), **Standard OSM**, **Satellite**, **Hybrid** (Satellite + labels), and **Terrain**. No API key needed. Skins also adapt the 3D Atlas palette. On HiDPI screens satellite imagery loads one zoom level deeper for sharp pictures.
 - **Country Borders Overlay**: Crisp vector country borders from Natural Earth (public domain) rendered over every map skin with a one-click **Borders** toggle.
 - **Maprisma Radio Core**:
   - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
-  - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`).
-  - Hardened `mpv` JSON IPC audio player with ICY song titles, live codec/bitrate display, automatic reconnect with exponential backoff, and background playback when the window is hidden.
-  - Favorites & **Recently Played** sidebar (`Favorites | Recent`) with search, quick-play slots `1`–`9` (top row & numpad), custom nicknames, reordering, auto-dismissing undo, last heard song titles, `Open website`, and `Copy stream URL`.
-  - Transport bar with **Previous / Next** station surfing, connecting spinner, explicit **Retry** on stream error, click-to-copy active song title (`C`), mouse-wheel volume adjustment, and smart **Surprise me** (`R`) skipping current and failed streams.
+  - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`), plus station sorting (**Popular**, **Bitrate**, **A–Z**, **Nearest**) and **HD** (≥128 kbps) / exact **GPS** filters.
+  - Hardened `mpv` JSON IPC audio player with ICY song titles, live codec/bitrate display, **MPRIS2 / D-Bus** media controls (`org.mpris.MediaPlayer2.EarthRadioMap` for media keys, lock screen, and `playerctl`), **Sleep Timer** (`T`) with gentle 10-second fade-out, automatic reconnect with exponential backoff, and background playback when the window is hidden.
+  - **Favorites, Recently Played & Songs I Heard** sidebar (`Favorites | Recent | Songs`) with **Mood Collections/Groups** filter chips, direct GTK 4 **drag-and-drop** reordering, quick-play slots `1`–`9` (top row & numpad), custom nicknames, **Add Custom Stream**, **M3U / PLS / JSON** playlist import/export, one-click **Maprisma Radio** favorites sync, and heard song discovery with MusicBrainz/YouTube Music/Spotify lookup & CSV export.
+  - Transport bar with live 5-bar **mini equalizer**, **Car-Radio Scan Mode** (`X`, 12-second preview skipping failed streams), **Previous / Next** station surfing, connecting spinner, explicit **Retry** on stream error, click-to-copy active song title (`C`), mouse-wheel volume adjustment, and smart **Surprise me** (`R`).
   - Three resizable columns (favorites · map · station list): drag the dividers to resize, widths are remembered. Hide or show the side columns with `‹` / `›` in their headers or `★` / `☰` in the top bar.
   - Live Omarchy bar widget: turns theme green while playing, accent while connecting, and red on error; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
 
@@ -33,6 +33,8 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 | `R` | Surprise me (random station) |
 | `F` | Favorite active station |
 | `C` | Copy current song title / station |
+| `X` | Toggle Car-Radio Scan Mode (12s preview) |
+| `T` | Cycle Sleep Timer (15 / 30 / 60 / 90m / Off) |
 | `1`–`9` | Play favorite slot 1–9 (including Numpad) |
 | `Ctrl+1`–`Ctrl+8` | Switch Atlas 3D / World / Continent tabs |
 | `B` | Toggle country borders (2D map) |
