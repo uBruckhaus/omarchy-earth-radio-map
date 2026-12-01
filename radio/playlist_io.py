@@ -94,7 +94,11 @@ def parse_pls(text: str) -> list[RadioStation]:
             titles[kl[5:]] = v
     stations: list[RadioStation] = []
     seen_urls: set[str] = set()
-    for idx in sorted(files.keys(), key=lambda k: (int(k) if k.isdigit() else 999999, k)):
+    def order(k: str) -> tuple[int, str]:
+        # ASCII digits only: "²".isdigit() is True but int("²") fails; long keys exceed int limits
+        return (int(k) if k.isascii() and k.isdigit() and len(k) <= 9 else 10**9, k)
+
+    for idx in sorted(files.keys(), key=order):
         url = files[idx]
         if not is_safe_stream_url(url) or url in seen_urls:
             continue
@@ -110,7 +114,7 @@ def parse_pls(text: str) -> list[RadioStation]:
 def parse_json_favorites(text: str) -> list[RadioStation]:
     try:
         decoded = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return []
     entries = decoded.get("favorites") if isinstance(decoded, dict) else decoded
     if not isinstance(entries, list):

@@ -37,6 +37,7 @@ def stream_host_check(url: str) -> bool:
 
 
 CONNECT_TIMEOUT_SECS = 16.0
+MAX_IPC_LINE = 256 * 1024
 MAX_RECONNECTS = 3
 
 _STREAM_FILENAME_RE = re.compile(
@@ -110,7 +111,11 @@ class MpvPlayer:
         self._connect_timer: threading.Timer | None = None
         self._reconnect_timer: threading.Timer | None = None
         self._req_id = 1
-        self._sock_path: Path = runtime_dir() / f"mpv-{os.getpid()}.sock"
+        self._sock_dir: Path = runtime_dir()
+        self._sock_path: Path = self._sock_dir / f"mpv-{os.getpid()}.sock"
+        # one mpv start at a time; each start gets its own socket path (rapid clicks, scan mode)
+        self._spawn_lock = threading.Lock()
+        self._spawn_seq = 0
 
         self._cleanup_orphan_sockets()
 
@@ -146,8 +151,8 @@ class MpvPlayer:
             for entry in rdir.iterdir():
                 if not entry.name.startswith("mpv-") or not entry.name.endswith(".sock"):
                     continue
-                pid_str = entry.name[4:-5]
-                if not pid_str.isdigit():
+                pid_str = entry.name[4:-5].split("-", 1)[0]
+                if not (pid_str.isascii() and pid_str.isdigit() and len(pid_str) <= 9):
                     continue
                 pid = int(pid_str)
                 if pid == os.getpid():
@@ -366,6 +371,10 @@ class MpvPlayer:
                 self._error_message = "Blocked stream on a private or unresolvable host"
             self._emit()
             return
+        with self._spawn_lock:
+            self._start_stream_locked_spawn(station, gen)
+
+    def _start_stream_locked_spawn(self, station: RadioStation, gen: int) -> None:
         need_spawn = False
         old_proc: subprocess.Popen | None = None
         old_sock: socket.socket | None = None
@@ -379,7 +388,10 @@ class MpvPlayer:
                 self._sock = None
                 vol = self._volume
                 muted = self._muted
-                sock_path = self._sock_path
+                old_path = self._sock_path
+                self._spawn_seq += 1
+                sock_path = self._sock_dir / f"mpv-{os.getpid()}-{self._spawn_seq}.sock"
+                self._sock_path = sock_path
 
         if need_spawn:
             if old_sock is not None:
@@ -388,7 +400,7 @@ class MpvPlayer:
                 except OSError:
                     pass
             if old_proc is not None:
-                self._kill_proc(old_proc, None)
+                self._kill_proc(old_proc, old_path)
             new_proc, new_sock, err = self._spawn_and_connect_mpv(vol, muted, sock_path)
             with self._lock:
                 if self._disposed or gen != self._generation or not self._want_playing:
@@ -634,16 +646,34 @@ class MpvPlayer:
         self._start_stream_bg(station, gen)
 
     def _ipc_reader(self, sock: socket.socket, _gen: int) -> None:
-        buf = b""
+        # mpv relays stream metadata (ICY/Vorbis tags) as JSON lines: cap each line, never let a
+        # malformed one end this thread.
+        buf = bytearray()
+        skipping = False
         try:
             while True:
-                chunk = sock.recv(4096)
+                chunk = sock.recv(16384)
                 if not chunk:
                     break
                 buf += chunk
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    self._handle_ipc_line(line)
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
+                        if len(buf) > MAX_IPC_LINE:
+                            buf.clear()
+                            skipping = True
+                        break
+                    line = bytes(buf[:nl])
+                    del buf[: nl + 1]
+                    if skipping:
+                        skipping = False
+                        continue
+                    if len(line) > MAX_IPC_LINE:
+                        continue
+                    try:
+                        self._handle_ipc_line(line)
+                    except Exception:  # noqa: BLE001 - one bad line must not stop playback updates
+                        pass
         except OSError:
             pass
         with self._lock:
@@ -662,7 +692,7 @@ class MpvPlayer:
     def _handle_ipc_line(self, raw_line: bytes) -> None:
         try:
             msg = json.loads(raw_line.decode("utf-8", "replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if not isinstance(msg, dict):
             return
@@ -715,8 +745,13 @@ class MpvPlayer:
                     if codec != self._live_codec:
                         self._live_codec = codec
                         changed = True
-                elif name == "audio-bitrate" and isinstance(data, (int, float)):
-                    kbps = max(0, int(round(float(data) / 1000.0)))
+                elif (
+                    name == "audio-bitrate"
+                    and isinstance(data, (int, float))
+                    and not isinstance(data, bool)
+                    and math.isfinite(float(data))
+                ):
+                    kbps = max(0, min(100_000, int(round(float(data) / 1000.0))))
                     if kbps != self._live_bitrate:
                         self._live_bitrate = kbps
                         changed = True

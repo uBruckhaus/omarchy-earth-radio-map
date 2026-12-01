@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import collections
 import os
+import stat
 import struct
 import threading
 import time
@@ -248,7 +249,7 @@ class TileFetcher:
                     data = self._download_tile(url)
                 if data is None:
                     with self._lock:
-                        self._failed_until[key] = time.monotonic() + 30.0
+                        self._note_failure_locked(key)
                     continue
 
                 with self._lock:
@@ -269,10 +270,20 @@ class TileFetcher:
                         pass
             except Exception:
                 with self._lock:
-                    self._failed_until[key] = time.monotonic() + 30.0
+                    self._note_failure_locked(key)
             finally:
                 with self._lock:
                     self._pending.discard(key)
+
+    def _note_failure_locked(self, key: tuple[str, str, int, int, int]) -> None:
+        """Back off a failed tile for 30 s; expired entries are dropped, at most 2048 kept."""
+        now = time.monotonic()
+        if len(self._failed_until) >= 2048:
+            for k in [k for k, until in self._failed_until.items() if until <= now]:
+                del self._failed_until[k]
+            while len(self._failed_until) >= 2048:
+                del self._failed_until[next(iter(self._failed_until))]
+        self._failed_until[key] = now + 30.0
 
     def _download_tile(self, url: str) -> bytes | None:
         sem = self._host_semaphore(url)
@@ -310,7 +321,9 @@ class TileFetcher:
                         continue
                     p = Path(root) / name
                     try:
-                        files.append((p.stat().st_mtime, p))
+                        info = p.lstat()
+                        if stat.S_ISREG(info.st_mode):
+                            files.append((info.st_mtime, p))
                     except OSError:
                         pass
             if len(files) <= MAX_CACHED_FILES:

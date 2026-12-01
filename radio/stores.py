@@ -99,6 +99,9 @@ class SettingsStore:
             pass
 
 
+MAX_FAVORITES = 2000  # imports stop here; the favorites file stays far below its read cap
+
+
 class FavoritesStore:
     def __init__(self, path: Path | None = None) -> None:
         self._path = path or (config_dir() / "favorites.json")
@@ -189,6 +192,8 @@ class FavoritesStore:
         seen_urls = {st.stream_url for st in self._items}
         added = 0
         for st in stations:
+            if len(self._items) >= MAX_FAVORITES:
+                break
             if st.uuid in seen_uuids or st.stream_url in seen_urls:
                 continue
             self._items.append(st)
@@ -372,7 +377,7 @@ class SongLogStore:
                 st_uuid = sanitize_text(entry.get("station_uuid") or "", 128)
                 raw_ts = entry.get("heard_at")
                 if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(raw_ts):
-                    heard_at = max(0, int(raw_ts))
+                    heard_at = max(0, min(int(raw_ts), 253402300799))  # up to year 9999
                 else:
                     heard_at = 0
                 out.append(SongLogEntry(title=title, station_name=st_name, station_uuid=st_uuid, heard_at=heard_at))

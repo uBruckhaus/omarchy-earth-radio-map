@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
+import stat
 import subprocess
+import time
 from pathlib import Path
 
 CHOICES = ("windows", "slight", "rounded", "square")
@@ -34,22 +37,50 @@ def parse_rounding(text: str) -> int | None:
 
 def query_hyprland_rounding() -> int | None:
     try:
-        proc = subprocess.run(
-            ["hyprctl", "getoption", "decoration:rounding", "-j"],
-            capture_output=True,
-            text=True,
-            timeout=1.5,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout:
-            return parse_rounding(proc.stdout)
-    except (OSError, subprocess.SubprocessError):
+        out = bounded_output(["hyprctl", "getoption", "decoration:rounding", "-j"], timeout=1.5)
+        if out:
+            return parse_rounding(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
         pass
     for path in (USER_LUA, THEME_LUA):
         r = lua_rounding(path)
         if r is not None:
             return max(0, min(r, MAX_RADIUS))
     return None
+
+
+def bounded_output(argv: list[str], *, timeout: float, max_bytes: int = 64 * 1024) -> str:
+    """stdout of argv (no shell), at most max_bytes within one deadline; "" on failure."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, close_fds=True)
+    data = bytearray()
+    try:
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        deadline = time.monotonic() + timeout
+        while len(data) <= max_bytes:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return ""
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                return ""
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > max_bytes:
+            return ""
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        if proc.stdout is not None:
+            proc.stdout.close()
+    return data.decode("utf-8", "replace") if proc.returncode == 0 else ""
 
 
 def lua_rounding(path: Path) -> int | None:
@@ -59,6 +90,9 @@ def lua_rounding(path: Path) -> int | None:
         return None
     try:
         with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return None
             data = handle.read(MAX_LUA_BYTES + 1)
     except OSError:
         return None

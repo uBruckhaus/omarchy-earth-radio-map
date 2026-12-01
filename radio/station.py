@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 _NUMERIC_IP_LABEL_RE = re.compile(r"^(0x[0-9a-f]+|[0-9]+)$")
 
+from . import net
 from .categories import compute_category_mask, normalize_search_text
 from .continents import continent_for_station, estimated_coords_for_country
 
@@ -46,20 +47,20 @@ def sanitize_text(value: Any, max_len: int = 200) -> str:
 
 
 def _is_blocked_host(hostname: str) -> bool:
-    host = hostname.strip().rstrip(".").lower()
-    if not host or host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+    """Local names and every non-public IP literal (same rules as radio.net: CGNAT, NAT64,
+    6to4/Teredo, zone ids, odd numeric IPv4 forms ...)."""
+    try:
+        host = net._bare_host(hostname)
+    except net.FetchError:
         return True
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        # Reject non-standard integer/octal/hex IPv4 literals (e.g. 2130706433, 127.1, 0x7f.0.0.1)
         labels = host.split(".")
         if labels and all(_NUMERIC_IP_LABEL_RE.match(lbl) for lbl in labels):
             return True
         return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return not ip.is_global
+    return net.is_blocked_ip(ip)
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -84,13 +85,15 @@ def is_safe_stream_url(url: str) -> bool:
     u = url.strip()
     if not u or len(u) > MAX_URL_LENGTH or u.startswith("-"):
         return False
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in u):
+    # printable ASCII only (no C0/C1 controls, spaces or look-alike characters)
+    if not u.isascii() or any(ord(ch) < 0x21 or ord(ch) == 0x7F for ch in u):
         return False
     try:
         parsed = urlparse(u)
+        has_userinfo = parsed.username is not None or parsed.password is not None
     except ValueError:
         return False
-    if parsed.scheme.lower() not in ("http", "https"):
+    if parsed.scheme.lower() not in ("http", "https") or has_userinfo:
         return False
     if not parsed.hostname or _is_blocked_host(parsed.hostname):
         return False

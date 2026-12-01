@@ -26,7 +26,7 @@ is_private_dir() {
 
 resolve_pid_file() {
     local dir=""
-    if [[ -n "${XDG_RUNTIME_DIR:-}" ]] && is_private_dir "$XDG_RUNTIME_DIR"; then
+    if [[ "${XDG_RUNTIME_DIR:-}" == /* ]] && is_private_dir "$XDG_RUNTIME_DIR"; then
         dir="$XDG_RUNTIME_DIR"
     else
         dir="/tmp/earth-radio-map-${USER_ID}"
@@ -123,10 +123,15 @@ main() {
     pid_file="$(resolve_pid_file)"
 
     if [[ -n "$pid_file" ]] && command -v flock >/dev/null 2>&1; then
-        if ( umask 077; exec 9>>"${pid_file%/*}/earth-radio-map.lock" ) 2>/dev/null; then
+        local old_umask
+        old_umask="$(umask)"
+        umask 077
+        # test in a subshell first: a failed exec redirection would end this script
+        if ( exec 9>>"${pid_file%/*}/earth-radio-map.lock" ) 2>/dev/null; then
             exec 9>>"${pid_file%/*}/earth-radio-map.lock"
             flock -w 5 9 || true
         fi
+        umask "$old_umask"
     fi
 
     if [[ -n "$pid_file" && -f "$pid_file" && ! -L "$pid_file" && -O "$pid_file" ]] \
@@ -134,7 +139,7 @@ main() {
         local rec_pid rec_st line
         line="$(head -c 128 "$pid_file" 2>/dev/null || true)"
         IFS=":" read -r rec_pid rec_st _ <<< "${line%%$'\n'*}" || true
-        if is_app_process "$rec_pid" "$rec_st"; then
+        if [[ -n "$rec_st" ]] && is_app_process "$rec_pid" "$rec_st"; then
             write_request "$pid_file" "$@" || true
             kill -USR1 "$rec_pid" 2>/dev/null || true
             exit 0

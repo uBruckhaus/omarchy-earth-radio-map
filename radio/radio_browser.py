@@ -24,6 +24,8 @@ FALLBACK_MIRRORS = (
 CACHE_TTL_SECONDS = 24 * 3600
 MAX_API_RESPONSE_BYTES = 12 * 1024 * 1024
 DISCOVERY_TIMEOUT_SECONDS = 6.0
+MAX_CATALOG_STATIONS = 6000
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _MIRROR_RE = re.compile(r"[a-z0-9-]{1,63}\.api\.radio-browser\.info")
 
 
@@ -115,7 +117,7 @@ class RadioBrowserClient:
         if not fresh and not allow_stale:
             return ([], False)
         stations: list[RadioStation] = []
-        for entry in items:
+        for entry in items[:MAX_CATALOG_STATIONS]:
             st = RadioStation.from_api_dict(entry)
             if st is not None:
                 stations.append(st)
@@ -144,7 +146,8 @@ class RadioBrowserClient:
         )
         seen: set[str] = set()
         stations: list[RadioStation] = []
-        for raw_list in (geo_raw, top_raw if isinstance(top_raw, list) else ()):
+        # a mirror that ignores limit= must not flood memory: take at most what was asked for
+        for raw_list in (geo_raw[:geo_limit], top_raw[:top_limit] if isinstance(top_raw, list) else ()):
             for entry in raw_list:
                 st = RadioStation.from_api_dict(entry)
                 if st is None or st.uuid in seen:
@@ -175,7 +178,7 @@ class RadioBrowserClient:
         out: list[RadioStation] = []
         seen: set[str] = set()
         if isinstance(raw, list):
-            for entry in raw:
+            for entry in raw[:capped_limit]:
                 st = RadioStation.from_api_dict(entry)
                 if st is not None and st.uuid not in seen:
                     seen.add(st.uuid)
@@ -192,7 +195,7 @@ class RadioBrowserClient:
             }
             tag_raw = self._get_json(f"/json/stations/search?{urllib.parse.urlencode(tag_params)}", timeout=8.0)
             if isinstance(tag_raw, list):
-                for entry in tag_raw:
+                for entry in tag_raw[: int(tag_params["limit"])]:
                     st = RadioStation.from_api_dict(entry)
                     if st is not None and st.uuid not in seen:
                         seen.add(st.uuid)
@@ -200,7 +203,8 @@ class RadioBrowserClient:
         return out
 
     def report_click(self, uuid: str) -> None:
-        if not uuid or uuid.startswith(("seed-", "custom-", "topic-")):
+        # only real Radio Browser station UUIDs (never custom, starter, topic or imported ids)
+        if not isinstance(uuid, str) or not _UUID_RE.fullmatch(uuid):
             return
         safe_id = urllib.parse.quote(uuid, safe="")
         self._get_json(f"/json/url/{safe_id}", timeout=5.0)

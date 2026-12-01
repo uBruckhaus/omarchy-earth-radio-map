@@ -149,7 +149,7 @@ def parse_output(kind: str, text: str) -> tuple[str, Usage | None]:
         for chunk in [text.strip()] + text.strip().splitlines()[::-1]:
             try:
                 value = json.loads(chunk)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(value, dict) and value.get("type") == "result":
                 data = value
@@ -169,7 +169,7 @@ def parse_output(kind: str, text: str) -> tuple[str, Usage | None]:
         for line in text.splitlines():
             try:
                 event = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(event, dict):
                 continue
@@ -221,7 +221,10 @@ def run_bounded(argv: list[str], max_bytes: int = MAX_ANSWER, timeout: float = T
         return bytes(out), proc.returncode == 0
     finally:
         if proc.poll() is None:
-            proc.kill()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)   # its own session: the whole group
+            except OSError:
+                proc.kill()
             proc.wait()
         proc.stdout.close()
 
@@ -311,7 +314,7 @@ def read_json(path, max_bytes: int = MAX_LOG):
             return None
         data = os.read(fd, max_bytes + 1)
         return None if len(data) > max_bytes else json.loads(data.decode("utf-8", "replace"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     finally:
         os.close(fd)
@@ -338,15 +341,26 @@ def record(plugin: str, task: str, agent: str, usage: Usage | None, ok: bool, re
             entry["cost"] = round(cost, 4)
     try:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        lock = os.open(path.with_suffix(".lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        lock = os.open(path.with_suffix(".lock"),
+                       os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
         try:
+            info = os.fstat(lock)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return                       # a FIFO, device or someone else's file: no log entry
             fcntl.flock(lock, fcntl.LOCK_EX)
             kept = (runs(path) + [entry])[-MAX_RUNS:]
             fd, tmp = tempfile.mkstemp(prefix=".runs-", dir=str(path.parent))
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                os.fchmod(handle.fileno(), 0o600)
-                json.dump({"api": API, "runs": kept}, handle, indent=1)
-            os.replace(tmp, path)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    os.fchmod(handle.fileno(), 0o600)
+                    json.dump({"api": API, "runs": kept}, handle, indent=1)
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         finally:
             os.close(lock)
     except OSError:
@@ -660,7 +674,7 @@ def pi_models(home=None) -> tuple[list[LocalModel], str | None, str | None]:
         data = _read_own(os.path.join(home, ".pi/agent", name))
         try:
             value = json.loads(data.decode("utf-8", "replace")) if data is not None else None
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         return value if isinstance(value, dict) else None
 
@@ -864,7 +878,8 @@ def local_http(method: str, port: int, path: str, body=None, *, timeout: float =
         raise AskError("no valid reply from the local model server")
     lines = reply[:split].decode("latin-1").split("\r\n")
     status = lines[0].split(" ")
-    if len(status) < 2 or not status[0].startswith("HTTP/1.") or not status[1].isdigit():
+    # ASCII digits only ("²".isdigit() is True, int("²") fails); a bad reply is an AskError, never more
+    if len(status) < 2 or not status[0].startswith("HTTP/1.") or not re.fullmatch(r"[0-9]{3}", status[1]):
         raise AskError("no valid reply from the local model server")
     headers = {k.strip().lower(): v.strip() for k, _, v in (h.partition(":") for h in lines[1:])}
     payload = bytes(reply[split + 4:])
@@ -872,11 +887,11 @@ def local_http(method: str, port: int, path: str, body=None, *, timeout: float =
         payload = _unchunk(payload)
         if payload is None:
             raise AskError("no valid reply from the local model server")
-    elif headers.get("content-length", "").isdigit():
+    elif re.fullmatch(r"[0-9]{1,12}", headers.get("content-length", "")):
         payload = payload[:int(headers["content-length"])]
     try:
         value = json.loads(payload.decode("utf-8", "replace")) if payload.strip() else None
-    except ValueError:
+    except (ValueError, RecursionError):
         value = None
     return int(status[1]), value
 
@@ -984,7 +999,7 @@ def helpers(*, home=None, env=None, probe_local=True) -> list[Helper]:
             if trusted is True:
                 try:
                     models = _server_models(kind, port)
-                except AskError:
+                except (AskError, ValueError, RecursionError):
                     models = []
                 where = f"127.0.0.1:{port}"
                 for model in models:
@@ -1068,7 +1083,9 @@ def _service_env(env: dict) -> dict:
 def _start_server(kind: str, port: int, env: dict, stopped) -> None:
     unit = LOCAL_UNITS.get(kind)
     systemctl = shutil.which("systemctl", path=env.get("PATH") or os.defpath)
-    if not unit or not systemctl:
+    home = env.get("HOME") or str(Path.home())
+    # only a user unit that exists (as documented); nothing else is ever started
+    if not unit or not systemctl or not _unit_file(unit, home, env):
         raise AskError(f"{LOCAL_NAMES.get(kind, 'the local model server')} is not running")
     try:
         _out, ok = run_bounded([systemctl, "--user", "start", "--no-block", unit], max_bytes=4096, timeout=10,

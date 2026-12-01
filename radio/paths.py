@@ -101,7 +101,7 @@ def read_json_file(path: Path, max_bytes: int = MAX_SMALL_JSON_BYTES) -> Any:
         return None
     try:
         return json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None
 
 

@@ -1416,8 +1416,13 @@ class EarthRadioApp(Gtk.Application):
         self._refresh_drawer()
 
         def worker() -> None:
-            hits = self.catalog_client.search_remote(q, tag=cat if cat != "all" else None, limit=60)
-            GLib.idle_add(self._on_remote_search_done, q, hits)
+            hits: list[RadioStation] = []
+            try:
+                hits = self.catalog_client.search_remote(q, tag=cat if cat != "all" else None, limit=60)
+            except Exception:  # noqa: BLE001 - never leave the spinner running
+                hits = []
+            finally:
+                GLib.idle_add(self._on_remote_search_done, q, hits)
 
         threading.Thread(target=worker, name="remote-search", daemon=True).start()
         return False
@@ -1853,6 +1858,8 @@ class EarthRadioApp(Gtk.Application):
         active_cid = snap.contribution.id if snap.contribution is not None else None
         if active_st is not None and not snap.is_on_demand:
             if snap.status == "error":
+                if len(self._failed_uuids) >= 5000:
+                    self._failed_uuids.clear()
                 self._failed_uuids.add(active_st.uuid)
                 if self._scan_timer_id:
                     # Skip dead stations quickly in Scan mode
@@ -2025,7 +2032,10 @@ class EarthRadioApp(Gtk.Application):
         path_str = gfile.get_path()
         if not path_str:
             return
-        imported = import_playlist_file(Path(path_str))
+        try:
+            imported = import_playlist_file(Path(path_str))
+        except Exception:  # noqa: BLE001 - a crafted playlist must never break the window
+            imported = []
         added = self.favorites_store.import_stations(imported)
         self._refresh_favorites_ui()
         if added > 0:
@@ -2034,7 +2044,10 @@ class EarthRadioApp(Gtk.Application):
             self._show_toast(_("No new valid stations found"))
 
     def _sync_from_maprisma(self) -> None:
-        imported = load_maprisma_radio_favorites()
+        try:
+            imported = load_maprisma_radio_favorites()
+        except Exception:  # noqa: BLE001
+            imported = []
         added = self.favorites_store.import_stations(imported)
         self._refresh_favorites_ui()
         if added > 0:

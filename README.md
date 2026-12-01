@@ -23,7 +23,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
   - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`), plus station sorting (**Popular**, **Bitrate**, **A–Z**, **Nearest**) and **HD** (≥128 kbps) / exact **GPS** filters.
   - Hardened `mpv` JSON IPC audio player with ICY song titles, live codec/bitrate display, **MPRIS2 / D-Bus** media controls (`org.mpris.MediaPlayer2.EarthRadioMap` for media keys, lock screen, and `playerctl`), **Sleep Timer** (`T`) with gentle 10-second fade-out, automatic reconnect with exponential backoff, and background playback when the window is hidden.
-  - **Favorites, Recently Played & Songs I Heard** sidebar (`Favorites | Recent | Songs`) with **Mood Collections/Groups** filter chips, direct GTK 4 **drag-and-drop** reordering, quick-play slots `1`–`9` (top row & numpad), custom nicknames, **Add Custom Stream**, **M3U / PLS / JSON** playlist import/export, one-click **Maprisma Radio** favorites sync, and heard song discovery with MusicBrainz/YouTube Music/Spotify lookup & CSV export.
+  - **Favorites, Recently Played & Songs I Heard** sidebar (`Favorites | Recent | Songs`) with **Mood Collections/Groups** filter chips, direct GTK 4 **drag-and-drop** reordering, quick-play slots `1`–`9` (top row & numpad), custom nicknames, **Add Custom Stream**, **M3U / PLS / JSON** playlist import/export, one-click **Maprisma Radio** favorites import, and heard song discovery with MusicBrainz/YouTube Music/Spotify lookup & CSV export.
   - Transport bar with live 5-bar **mini equalizer**, **Car-Radio Scan Mode** (`X`, 12-second preview skipping failed streams), **Previous / Next** station surfing, connecting spinner, explicit **Retry** on stream error, click-to-copy active song title (`C`), mouse-wheel volume adjustment, and smart **Surprise me** (`R`).
   - Three resizable columns (favorites · map · station list): drag the dividers to resize, widths are remembered. Hide or show the side columns with `‹` / `›` in their headers or `★` / `☰` in the top bar.
   - Live Omarchy bar widget: turns theme green while playing, accent while connecting, and red on error; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
@@ -66,15 +66,17 @@ HTTPS only, the host is resolved once and the request is refused when **any** an
 (private, loopback, link-local, CGNAT, NAT64/6to4/Teredo, multicast, reserved), the connection goes to that
 checked IP (TLS still verifies the real host name), every redirect is validated and pinned the same way, and
 one overall deadline covers DNS, connect, TLS, headers and body (a watchdog closes a dripping connection).
-Headers are capped at 64 KiB, bodies per caller (below). No other host is contacted.
+Headers are capped at 64 KiB, bodies per caller (below). The plugin itself contacts no other host;
+links (station homepage, episode page, song look-up) open in your browser only when you click them.
 
 - **Radio Browser API** (`<mirror>.api.radio-browser.info`, mirrors found by DNS + reverse DNS of
   `all.api.radio-browser.info`, bounded to 6 s, with three fixed fallbacks; redirects only to other
   `*.api.radio-browser.info` servers; answers at most 12 MiB): public station metadata, cached for 24 hours in
   `$XDG_CACHE_HOME/omarchy-earth-radio-map/`, and a station click report (`/json/url/<uuid>`) when you play a
   directory station (never for your own custom streams, starter stations or Topic Search items).
-- **Topic Search providers** (2 MiB per answer, at most 5 redirects, entity-free XML parsing, 10–15 min local
-  cache in `topic_cache.json`), only when you search:
+- **Topic Search providers** (2 MiB per answer, at most 5 redirects, each to a public HTTPS host checked as above,
+  e.g. a broadcaster's CDN; entity-free XML parsing, 10–15 min local cache in `topic_cache.json`), only when you
+  search:
   - **ARD Audiothek** (`api.ardaudiothek.de/graphql`)
   - **Public radio RSS feeds** (fixed official feeds from Deutschlandfunk / Dlf Kultur / Dlf Nova, ORF Ö1, SRF,
     BBC, NPR, Radio France and CBC)
@@ -92,8 +94,8 @@ Headers are capped at 64 KiB, bodies per caller (below). No other host is contac
   (`radio/mpv_player.py` → `stream_host_check()`). mpv does its own lookup and follows the stream server's HTTP
   redirects, so a stream server that changes its DNS answer between the two lookups or redirects to a LAN
   address could still make mpv send one plain GET request there; mpv only plays what comes back as audio.
-- **Ask AI (`plugin_ai.py`)**: runs your chosen installed AI agent without tools (no shell, no files, minimal
-  environment) or talks to your local LLM server (`Ollama`, `llama-server`, `LM Studio`) over loopback HTTP only
+- **Ask AI (`plugin_ai.py`)**: runs your chosen installed AI agent in its no-tools or read-only mode (no shell, an
+  empty temporary folder, minimal environment) or talks to your local LLM server (`Ollama`, `llama-server`, `LM Studio`) over loopback HTTP only
   after verifying socket ownership. No URLs returned by AI are ever parsed or opened; action chips only run real
   Topic Searches or station filters.
 - **Vector Borders & Coastlines**: Bundled Natural Earth 50m/110m geometry (`assets/world_map.json`, Public
@@ -119,14 +121,21 @@ no executable binaries.
     sources inside that cache folder, never following links.
   - `$XDG_RUNTIME_DIR` (must be this user's own 0700 folder; else a private `/tmp/earth-radio-map-<uid>`, made
     0700 and refused when it is a link, not yours or group/other-accessible): the singleton PID record
-    (`pid:starttime` only), the toggle's request file, the bar icon's status file and mpv's IPC socket
-    (`earth-radio-map/mpv-<pid>.sock`, `radio/mpv_player.py`).
+    (`pid:starttime` only), the toggle's request file and the bar icon's status file; mpv's IPC socket
+    (`radio/mpv_player.py`) in `$XDG_RUNTIME_DIR/omarchy-earth-radio-map/mpv-<pid>-<n>.sock` (fallback
+    `/tmp/omarchy-earth-radio-map-<uid>/`, same checks).
+  - Ask AI's shared run log `~/.local/state/omarchy-plugin-ai/runs.json` (+ `runs.lock`), one entry per question
+    (plugin, task, agent, token counts, ok and a short result or error note; not the question), shared with the
+    author's other plugins.
   - Only on a click: **Export** favorites (M3U / JSON) and songs (CSV, spreadsheet formulas neutralised) to
     `~/Music/Earth Radio Map …`, **F12** window screenshots to `~/Pictures/Earth Radio Map/` (switchable off).
 - **Files it reads from elsewhere:** a playlist you pick in the file chooser (M3U / PLS / JSON, at most 512 KiB
   and 500 entries, every URL validated), Maprisma Radio's `~/.config/maprisma-radio/favorites.json` only on
-  **Sync from Maprisma Radio**, Hyprland's rounding (`hyprctl getoption decoration:rounding -j`, else the Lua
-  config read-only, 256 KiB cap) and Omarchy's theme colours.
+  Settings › **Import favorites from Maprisma Radio**, Hyprland's rounding (`hyprctl getoption decoration:rounding -j`, else the Lua
+  config read-only, own regular file, 256 KiB cap) and Omarchy's theme colours. For Ask AI's helper list
+  (`plugin_ai.py` → `helpers()`): `~/.pi/agent/models.json` and `settings.json`, `~/.hermes/config.yaml` (model
+  names only, own regular files), `/proc/net/tcp` and `tcp6` (who listens on the local LLM ports), and whether
+  an agent's sign-in file exists (never its contents).
 - **Signals and the singleton** (`earth-radio-map-toggle`): `SIGUSR1` only to a process that is this user's,
   whose `/proc/<pid>/exe` is the toggle's own Python, whose script argument resolves to this plugin's own
   `earth_radio_app.py` and whose start time matches the record. Requests are passed as a NUL-separated private
@@ -140,16 +149,20 @@ no executable binaries.
     and chosen, each in its no-tools or read-only mode, in a new empty temporary folder, its own process group, a
     minimal environment, `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Claude Code, Codex,
     Hermes and pi get the question on stdin; the others take it as a command-line argument, which other
-    accounts on this PC can see in the process list while it runs. A question holds your typed text and, in
-    Now playing mode, the playing station's name, country and current song or episode title, never files or
-    paths. The answer is plain-text data; its action chips are checked against fixed lists and never run.
+    accounts on this PC can see in the process list while it runs. A question holds your typed text, the
+    playing station (name, place, tags, language, current song) or on-demand episode (title, broadcaster, show,
+    summary), the current Topic Search query and, in Now playing and Station finder, up to five recently heard
+    song titles; never files or paths. The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
-  - `wl-paste` for pastes into text fields (`ui/input_guard.py`, see below), `hyprctl` and `grim` for F12.
+  - `wl-paste` for pastes into text fields (`ui/input_guard.py`, see below); `hyprctl` (read-only, output
+    capped at 64 KiB) and `grim` for F12, only when the focused window is this app's own; `mise which <agent>`
+    only when a mise shim for that agent exists.
 - **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when Settings opens
   and on the Ask AI page's ↻ button, the plugin asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and 1234
   (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only when
   every socket listening on it belongs to you or to a system service; plain loopback HTTP without a proxy, one
-  deadline per request and a 1 MiB reply cap.
+  deadline per request and a 1 MiB reply cap. When the window closes, a model that one of its own questions
+  loaded is unloaded again (llama-server `POST /models/unload`, Ollama `keep_alive: 0`), never another one.
 - **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a local model whose server is not
   running, `systemctl --user start --no-block llama-server.service` (port 8080) or `ollama.service` (port
   11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.
@@ -181,4 +194,7 @@ Optional cleanup of local settings and caches:
 ```bash
 rm -rf ~/.config/omarchy/earth-radio-map ~/.cache/omarchy-earth-radio-map
 ```
+
+(`~/.local/state/omarchy-plugin-ai/` is Ask AI's run log shared with other plugins; remove it only if none of
+them is installed.)
 

@@ -44,6 +44,7 @@ RSS_FEED_CACHE_TTL_SECONDS = 15 * 60  # 15 min per-feed cache TTL
 PROVIDER_TIMEOUT_SECONDS = 9.0
 MAX_CACHED_QUERIES = 40
 MAX_CACHED_FEEDS = 32
+MAX_PROVIDER_ITEMS = 120  # per provider answer, like parse_rss_feed()
 
 LANGUAGE_OPTIONS: tuple[str, ...] = ("", "de", "en", "fr")
 BROADCASTER_OPTIONS: tuple[str, ...] = (
@@ -546,7 +547,7 @@ class ArdAudiothekProvider(TopicSearchProvider):
             return []
 
         results: list[AudioContribution] = []
-        for node in nodes:
+        for node in nodes[:MAX_PROVIDER_ITEMS]:
             if not isinstance(node, dict):
                 continue
             audio_url = _pick_ard_audio_url(node.get("audios"))
@@ -608,7 +609,7 @@ class ArdAudiothekProvider(TopicSearchProvider):
         )
         try:
             payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise ProviderFetchError(self.label, "parse_error", str(exc)) from exc
         if not isinstance(payload, dict):
             raise ProviderFetchError(self.label, "parse_error", "Invalid GraphQL response")
@@ -968,7 +969,7 @@ class ItunesPodcastProvider(TopicSearchProvider):
         if not isinstance(rows, list):
             return []
         out: list[AudioContribution] = []
-        for row in rows:
+        for row in rows[:MAX_PROVIDER_ITEMS]:
             if not isinstance(row, dict):
                 continue
             audio_url = str(row.get("episodeUrl") or "").strip()
@@ -1037,7 +1038,7 @@ class ItunesPodcastProvider(TopicSearchProvider):
         )
         try:
             payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError) as exc:
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise ProviderFetchError(self.label, "parse_error", str(exc)) from exc
         return self.parse_response(payload, language=q.language)
 

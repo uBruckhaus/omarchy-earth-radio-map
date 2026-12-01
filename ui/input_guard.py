@@ -98,6 +98,8 @@ def guard_text_field(widget: Gtk.Widget, *, max_length: int = 160) -> None:
     if delegate is not widget:
         _strip_drop_targets(delegate)
 
+    busy = [False]
+
     def _insert(editable: Gtk.Editable, text: str) -> bool:
         if not text or editable.get_root() is None:
             return False
@@ -122,10 +124,20 @@ def guard_text_field(widget: Gtk.Widget, *, max_length: int = 160) -> None:
     def _on_paste(editable: Gtk.Editable) -> None:
         GObject.signal_stop_emission_by_name(editable, "paste-clipboard")
 
+        if busy[0]:
+            return                       # one clipboard read at a time (Ctrl+V held down)
+        busy[0] = True
+
+        def done(text: str) -> bool:
+            busy[0] = False
+            return _insert(editable, text)
+
         def work() -> None:
-            text = read_bounded_clipboard(MAX_PASTE_BYTES)
-            if text:
-                GLib.idle_add(_insert, editable, text)
+            text = ""
+            try:
+                text = read_bounded_clipboard(MAX_PASTE_BYTES)
+            finally:
+                GLib.idle_add(done, text)
 
         threading.Thread(target=work, name="erm-paste", daemon=True).start()
 
