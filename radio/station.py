@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
+
+_NUMERIC_IP_LABEL_RE = re.compile(r"^(0x[0-9a-f]+|[0-9]+)$")
 
 from .categories import compute_category_mask, normalize_search_text
 from .continents import continent_for_station, estimated_coords_for_country
@@ -49,6 +52,10 @@ def _is_blocked_host(hostname: str) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
+        # Reject non-standard integer/octal/hex IPv4 literals (e.g. 2130706433, 127.1, 0x7f.0.0.1)
+        labels = host.split(".")
+        if labels and all(_NUMERIC_IP_LABEL_RE.match(lbl) for lbl in labels):
+            return True
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
