@@ -222,7 +222,7 @@ class RadioBrowserClient:
         return out
 
     def report_click(self, uuid: str) -> None:
-        if not uuid or uuid.startswith("seed-"):
+        if not uuid or uuid.startswith("seed-") or uuid.startswith("custom-"):
             return
         safe_id = urllib.parse.quote(uuid, safe="")
         self._get_json(f"/json/url/{safe_id}", timeout=5.0)
