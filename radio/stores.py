@@ -11,6 +11,7 @@ from typing import Any
 from .map_skins import VALID_SKIN_IDS
 from .paths import atomic_write_json, config_dir, read_json_file
 from .station import RadioStation, sanitize_text
+from .topic_search import AudioContribution
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "language": "auto",
@@ -430,3 +431,79 @@ class LastStationStore:
             atomic_write_json(self._path, station.to_dict(), mode=0o600)
         except OSError:
             pass
+
+
+MAX_TOPIC_QUEUE_ITEMS = 100
+
+
+class TopicQueueStore:
+    """Persisted watchlist / playback queue for on-demand topic contributions (max 100 items)."""
+
+    def __init__(self, path: Path | None = None, *, max_items: int = MAX_TOPIC_QUEUE_ITEMS) -> None:
+        self._path = path or (config_dir() / "topic_queue.json")
+        self._max_items = max(1, int(max_items))
+        self._items: list[AudioContribution] = []
+        self.load()
+
+    @property
+    def items(self) -> list[AudioContribution]:
+        return list(self._items)
+
+    def load(self) -> list[AudioContribution]:
+        raw = read_json_file(self._path)
+        out: list[AudioContribution] = []
+        seen_ids: set[str] = set()
+        seen_urls: set[str] = set()
+        if isinstance(raw, list):
+            for entry in raw:
+                item = AudioContribution.from_dict(entry)
+                if item is None or item.id in seen_ids or item.audio_url in seen_urls:
+                    continue
+                seen_ids.add(item.id)
+                seen_urls.add(item.audio_url)
+                out.append(item)
+                if len(out) >= self._max_items:
+                    break
+        self._items = out
+        return list(self._items)
+
+    def save(self) -> None:
+        try:
+            atomic_write_json(
+                self._path, [item.to_dict() for item in self._items], mode=0o600
+            )
+        except OSError:
+            pass
+
+    def contains(self, item_id: str) -> bool:
+        return any(item.id == item_id for item in self._items)
+
+    def add(self, item: AudioContribution) -> bool:
+        """Append contribution if not already queued. Returns True if added."""
+        if self.contains(item.id) or any(x.audio_url == item.audio_url for x in self._items):
+            return False
+        if len(self._items) >= self._max_items:
+            self._items = self._items[-(self._max_items - 1) :] if self._max_items > 1 else []
+        self._items.append(item)
+        self.save()
+        return True
+
+    def remove(self, item_id: str) -> AudioContribution | None:
+        for idx, item in enumerate(self._items):
+            if item.id == item_id:
+                removed = self._items.pop(idx)
+                self.save()
+                return removed
+        return None
+
+    def next_after(self, item_id: str) -> AudioContribution | None:
+        for idx, item in enumerate(self._items):
+            if item.id == item_id:
+                if idx + 1 < len(self._items):
+                    return self._items[idx + 1]
+                return None
+        return None
+
+    def clear(self) -> None:
+        self._items = []
+        self.save()

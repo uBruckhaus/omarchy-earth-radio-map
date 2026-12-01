@@ -15,7 +15,7 @@ from pathlib import Path
 from .paths import MAX_JSON_BYTES, atomic_write_json, cache_dir, read_json_file
 from .station import RadioStation
 
-USER_AGENT = "EarthRadioMap/0.3.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.4.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 FALLBACK_MIRRORS = (
     "de1.api.radio-browser.info",
     "fi1.api.radio-browser.info",
@@ -222,7 +222,7 @@ class RadioBrowserClient:
         return out
 
     def report_click(self, uuid: str) -> None:
-        if not uuid or uuid.startswith("seed-") or uuid.startswith("custom-"):
+        if not uuid or uuid.startswith(("seed-", "custom-", "topic-")):
             return
         safe_id = urllib.parse.quote(uuid, safe="")
         self._get_json(f"/json/url/{safe_id}", timeout=5.0)

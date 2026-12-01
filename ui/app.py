@@ -40,8 +40,22 @@ from radio.playlist_io import (
 from radio.radio_browser import RadioBrowserClient
 from radio.seed_stations import build_seed_stations
 from radio.station import RadioStation, is_safe_stream_url
-from radio.stores import FavoritesStore, HistoryStore, LastStationStore, SettingsStore, SongLogStore
+from radio.stores import (
+    FavoritesStore,
+    HistoryStore,
+    LastStationStore,
+    SettingsStore,
+    SongLogStore,
+    TopicQueueStore,
+)
 from radio.tile_cache import TileFetcher
+from radio.topic_search import (
+    AudioContribution,
+    TopicSearchAggregator,
+    TopicSearchQuery,
+    TopicSearchResult,
+    is_safe_https_url,
+)
 
 from .earth_globe import EarthGlobeWidget
 from .favorites_panel import MIN_WIDTH as FAVORITES_MIN_WIDTH
@@ -53,6 +67,7 @@ from .settings_page import SettingsPage
 from .station_drawer import MIN_WIDTH as DRAWER_MIN_WIDTH
 from .station_drawer import StationDrawer
 from .theme import ThemeManager
+from .topic_search_view import TopicSearchView
 
 APP_ID = "org.omarchy.earthradiomap"
 CENTER_MIN_WIDTH = 240  # the map never gets narrower than this when columns are restored
@@ -71,7 +86,9 @@ class EarthRadioApp(Gtk.Application):
         self.history_store = HistoryStore()
         self.song_log_store = SongLogStore()
         self.last_station_store = LastStationStore()
+        self.topic_queue_store = TopicQueueStore()
         self.catalog_client = RadioBrowserClient()
+        self.topic_aggregator = TopicSearchAggregator()
         self.mpris: MprisService | None = None
         self.theme = ThemeManager(
             appearance=self.settings_store.get("appearance", "system"),
@@ -81,6 +98,7 @@ class EarthRadioApp(Gtk.Application):
         self.player = MpvPlayer(
             volume=int(self.settings_store.get("volume", 75)),
             on_change=self._on_playback_change_bg,
+            on_eof=self._on_playback_eof_bg,
         )
         if bool(self.settings_store.get("muted", False)):
             self.player.set_muted(True)
@@ -96,8 +114,9 @@ class EarthRadioApp(Gtk.Application):
         self._failed_uuids: set[str] = set()
 
         self._active_view_id: str = self.settings_store.get("last_view", "atlas")
-        if self._active_view_id not in {v.id for v in VIEW_TABS}:
+        if self._active_view_id != "topics" and self._active_view_id not in {v.id for v in VIEW_TABS}:
             self._active_view_id = "atlas"
+        self._topic_search_gen: int = 0
         self._continent_filter_only: bool = True
         self._active_category: str = "all"
         self._search_query: str = ""
@@ -121,7 +140,10 @@ class EarthRadioApp(Gtk.Application):
 
         # Widgets assigned in do_activate
         self._main_stack: Gtk.Stack | None = None
+        self._center_stack: Gtk.Stack | None = None
         self._map_stack: Gtk.Stack | None = None
+        self._cat_scroll: Gtk.ScrolledWindow | None = None
+        self._topic_view: TopicSearchView | None = None
         self._globe: EarthGlobeWidget | None = None
         self._osm_map: OsmMapWidget | None = None
         self._favorites_panel: FavoritesPanel | None = None
@@ -200,6 +222,8 @@ class EarthRadioApp(Gtk.Application):
             on_volume=lambda v: GLib.idle_add(self._on_volume_changed, v),
             on_raise=lambda: GLib.idle_add(self._show_window),
             on_quit=lambda: GLib.idle_add(self._quit_completely),
+            on_seek=lambda s: GLib.idle_add(self._seek_to, s),
+            on_seek_relative=lambda d: GLib.idle_add(self._seek_relative, d),
         )
         self._publish_status()
 
@@ -368,6 +392,15 @@ class EarthRadioApp(Gtk.Application):
             btn.connect("clicked", lambda _b, vid=view.id: self._select_view(vid))
             self._tab_buttons[view.id] = btn
             tabs_bar.append(btn)
+
+        topics_btn = Gtk.Button(label=f"🎙 {_('Topics')}")
+        topics_btn.add_css_class("erm-tab-btn")
+        topics_btn.set_focus_on_click(False)
+        topics_btn.set_tooltip_text(f"{_('Topics')} (Ctrl+9)")
+        topics_btn.connect("clicked", lambda _b: self._select_view("topics"))
+        self._tab_buttons["topics"] = topics_btn
+        tabs_bar.append(topics_btn)
+
         tabs_scroll.set_child(tabs_bar)
         root.append(tabs_scroll)
 
@@ -384,6 +417,7 @@ class EarthRadioApp(Gtk.Application):
             self._cat_buttons[cat.id] = cbtn
             cat_bar.append(cbtn)
         cat_scroll.set_child(cat_bar)
+        self._cat_scroll = cat_scroll
         root.append(cat_scroll)
 
         # 4. Main Content Stack (Explore vs Settings)
@@ -435,12 +469,27 @@ class EarthRadioApp(Gtk.Application):
             on_sync_maprisma=self._sync_from_maprisma,
             on_open_website=self._open_station_website,
             on_copy_stream_url=self._copy_stream_url,
+            on_play_contribution=self._play_contribution,
+            on_remove_queue=self._remove_from_queue,
+            on_clear_queue=self._clear_queue,
+            on_open_contribution_website=self._open_safe_https_url,
             on_hide=self._toggle_favorites_panel,
         )
         self._favorites_panel.set_visible(bool(self.settings_store.get("favorites_open", True)))
         explore_box.set_start_child(self._favorites_panel)
 
-        # Center map/atlas stack wrapped in Gtk.Overlay for floating HUD
+        # Center stack: [geo (Map/Atlas Overlay + HUD) | topics (TopicSearchView)] wrapped in toast overlay
+        center_overlay = Gtk.Overlay()
+        center_overlay.set_hexpand(True)
+        center_overlay.set_vexpand(True)
+
+        center_stack = Gtk.Stack()
+        center_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        center_stack.set_transition_duration(150)
+        center_stack.set_hexpand(True)
+        center_stack.set_vexpand(True)
+        self._center_stack = center_stack
+
         overlay = Gtk.Overlay()
         overlay.set_hexpand(True)
         overlay.set_vexpand(True)
@@ -476,7 +525,30 @@ class EarthRadioApp(Gtk.Application):
         overlay.set_child(map_stack)
 
         self._attach_map_hud(overlay)
-        inner_cols.set_start_child(overlay)
+        center_stack.add_named(overlay, "geo")
+
+        self._topic_view = TopicSearchView(
+            on_search=self._on_topic_search,
+            on_play=self._play_contribution,
+            on_toggle_queue=self._toggle_queue_item,
+            on_open_website=self._open_safe_https_url,
+            on_cancel=self._cancel_topic_search,
+        )
+        center_stack.add_named(self._topic_view, "topics")
+        center_overlay.set_child(center_stack)
+
+        # Shared bottom-center toast notification (visible over both Map and Topics)
+        toast = Gtk.Label(label="")
+        toast.add_css_class("erm-toast")
+        toast.set_halign(Gtk.Align.CENTER)
+        toast.set_valign(Gtk.Align.END)
+        toast.set_margin_bottom(14)
+        toast.set_can_target(False)
+        toast.set_visible(False)
+        self._toast_lbl = toast
+        center_overlay.add_overlay(toast)
+
+        inner_cols.set_start_child(center_overlay)
 
         self._station_drawer = StationDrawer(
             on_play=self._play_and_focus_station,
@@ -528,6 +600,8 @@ class EarthRadioApp(Gtk.Application):
             on_copy_track=self._copy_active_track,
             on_toggle_scan=self._toggle_scan_mode,
             on_set_sleep_timer=self._set_sleep_timer,
+            on_seek=self._seek_to,
+            on_seek_relative=self._seek_relative,
         )
         root.append(self._now_bar)
 
@@ -553,6 +627,7 @@ class EarthRadioApp(Gtk.Application):
         self._refresh_favorites_ui()
         self._refresh_history_ui()
         self._refresh_songs_ui()
+        self._refresh_queue_ui()
         self._update_catalog_info()
 
     def _build_shortcuts_popover(self) -> Gtk.Popover:
@@ -580,6 +655,7 @@ class EarthRadioApp(Gtk.Application):
             ("C", _("Copy song title")),
             ("1–9", _("Play favorite slot")),
             ("Ctrl+1–8", _("Switch map tab")),
+            ("Ctrl+9", _("Topics")),
             ("/  ·  Ctrl+F", _("Search stations")),
             ("B", _("Toggle borders")),
             ("0  ·  Home", _("Reset view")),
@@ -684,17 +760,6 @@ class EarthRadioApp(Gtk.Application):
         tr.append(borders_btn)
         self._hud_right = tr
         overlay.add_overlay(tr)
-
-        # Bottom-center toast notification (e.g. Copied!, Screenshot saved)
-        toast = Gtk.Label(label="")
-        toast.add_css_class("erm-toast")
-        toast.set_halign(Gtk.Align.CENTER)
-        toast.set_valign(Gtk.Align.END)
-        toast.set_margin_bottom(14)
-        toast.set_can_target(False)
-        toast.set_visible(False)
-        self._toast_lbl = toast
-        overlay.add_overlay(toast)
 
         # Bottom-left HUD: Map attribution
         attr_strip = Gtk.Box()
@@ -811,8 +876,9 @@ class EarthRadioApp(Gtk.Application):
     def _sync_view_tickers(self) -> None:
         if self._globe is None or self._osm_map is None:
             return
+        is_topics = self._active_view_id == "topics"
         view = view_from_id(self._active_view_id)
-        active_explore = self._window_visible and not self._settings_open
+        active_explore = self._window_visible and not self._settings_open and not is_topics
         self._globe.set_active_visible(active_explore and view.is_globe)
         self._osm_map.set_active_visible(active_explore and not view.is_globe)
         if self._now_bar is not None:
@@ -821,17 +887,45 @@ class EarthRadioApp(Gtk.Application):
     # --- Views, Continent Tabs, Skins, Borders ---
 
     def _select_view(self, view_id: str, *, animate: bool = True) -> None:
+        if self._settings_open:
+            self._set_settings_open(False)
+
+        if view_id == "topics":
+            self._active_view_id = "topics"
+            self._selected_cluster = None
+            for vid, btn in self._tab_buttons.items():
+                if vid == "topics":
+                    btn.add_css_class("active")
+                else:
+                    btn.remove_css_class("active")
+            if self._center_stack is not None:
+                self._center_stack.set_visible_child_name("topics")
+            if self._cat_scroll is not None:
+                self._cat_scroll.set_visible(False)
+            if self._station_drawer is not None:
+                self._station_drawer.set_visible(False)
+            self.settings_store.set("last_view", "topics")
+            self._refresh_toggle_buttons()
+            self._schedule_column_apply()
+            self._sync_view_tickers()
+            return
+
         view = view_from_id(view_id)
         self._active_view_id = view.id
         self._selected_cluster = None
-        if self._settings_open:
-            self._set_settings_open(False)
 
         for vid, btn in self._tab_buttons.items():
             if vid == view.id:
                 btn.add_css_class("active")
             else:
                 btn.remove_css_class("active")
+
+        if self._center_stack is not None:
+            self._center_stack.set_visible_child_name("geo")
+        if self._cat_scroll is not None:
+            self._cat_scroll.set_visible(True)
+        if self._station_drawer is not None:
+            self._station_drawer.set_visible(bool(self.settings_store.get("drawer_open", True)))
 
         if self._map_stack is not None:
             self._map_stack.set_visible_child_name("atlas" if view.is_globe else "map")
@@ -857,6 +951,8 @@ class EarthRadioApp(Gtk.Application):
             self._update_scope_btn()
 
         self.settings_store.set("last_view", view.id)
+        self._refresh_toggle_buttons()
+        self._schedule_column_apply()
         self._update_attribution()
         self._update_zoom_pill()
         self._apply_filters()
@@ -1231,6 +1327,8 @@ class EarthRadioApp(Gtk.Application):
         else:
             self._remote_searching = True
             self._search_timer_id = GLib.timeout_add(450, self._trigger_remote_search)
+        if len(self._search_query) >= 2 and self._active_view_id == "topics":
+            self._select_view("atlas", animate=False)
         if len(self._search_query) >= 2 and self._station_drawer is not None and not self._station_drawer.get_visible():
             self._station_drawer.set_visible(True)
             self.settings_store.set("drawer_open", True)
@@ -1453,22 +1551,132 @@ class EarthRadioApp(Gtk.Application):
         self.history_store.record(station)
         self._refresh_history_ui()
         self.player.play(station)
-        threading.Thread(
-            target=self.catalog_client.report_click, args=(station.uuid,), daemon=True
-        ).start()
+        if not station.is_on_demand:
+            threading.Thread(
+                target=self.catalog_client.report_click, args=(station.uuid,), daemon=True
+            ).start()
 
     def _play_and_focus_station(self, station: RadioStation) -> None:
         self._play_station(station)
         self._focus_station(station)
 
+    def _play_contribution(self, contribution: AudioContribution) -> None:
+        self._stop_scan_mode()
+        active_c = self._last_snapshot.contribution
+        if self._last_snapshot.is_on_demand and active_c is not None and active_c.id == contribution.id:
+            if self._last_snapshot.is_active:
+                self.player.pause()
+                return
+            if self._last_snapshot.status == "paused":
+                self.player.resume()
+                return
+        self.player.play_contribution(contribution)
+
+    def _seek_to(self, seconds: float) -> None:
+        self.player.seek(seconds)
+
+    def _seek_relative(self, delta: float) -> None:
+        self.player.seek_relative(delta)
+
+    def _on_playback_eof_bg(self, finished: AudioContribution | None) -> None:
+        GLib.idle_add(self._on_contribution_eof, finished)
+
+    def _on_contribution_eof(self, finished: AudioContribution | None) -> bool:
+        if (
+            finished is not None
+            and self._last_snapshot.contribution is not None
+            and self._last_snapshot.contribution.id == finished.id
+            and self._last_snapshot.status == "stopped"
+        ):
+            nxt = self.topic_queue_store.next_after(finished.id)
+            if nxt is not None:
+                self._play_contribution(nxt)
+                self._show_toast(_("Up next: {0}").format(nxt.title[:48]))
+        return False
+
+    def _cancel_topic_search(self) -> None:
+        self._topic_search_gen += 1
+
+    def _on_topic_search(self, query: TopicSearchQuery, bypass_cache: bool) -> None:
+        self._topic_search_gen += 1
+        gen = self._topic_search_gen
+        if self._topic_view is not None:
+            self._topic_view.set_loading(True)
+
+        def worker() -> None:
+            try:
+                res = self.topic_aggregator.search(query, bypass_cache=bypass_cache)
+            except Exception:
+                res = TopicSearchResult(items=[], errors=[_("Topic search failed")])
+            GLib.idle_add(self._on_topic_search_done, gen, query.query, res)
+
+        threading.Thread(target=worker, name="topic-search", daemon=True).start()
+
+    def _on_topic_search_done(self, gen: int, query_text: str, result: TopicSearchResult) -> bool:
+        if gen != self._topic_search_gen:
+            return False
+        if self._topic_view is not None:
+            self._topic_view.set_results(result, query_text)
+        return False
+
+    def _toggle_queue_item(self, item: AudioContribution) -> None:
+        if self.topic_queue_store.contains(item.id):
+            self.topic_queue_store.remove(item.id)
+            self._show_toast(_("Removed from queue"))
+        else:
+            if self.topic_queue_store.add(item):
+                self._show_toast(_("Saved to queue"))
+        self._refresh_queue_ui()
+
+    def _remove_from_queue(self, item_id: str) -> None:
+        if self.topic_queue_store.remove(item_id) is not None:
+            self._refresh_queue_ui()
+
+    def _clear_queue(self) -> None:
+        self.topic_queue_store.clear()
+        self._refresh_queue_ui()
+
+    def _refresh_queue_ui(self) -> None:
+        items = self.topic_queue_store.items
+        active_cid = (
+            self._last_snapshot.contribution.id
+            if self._last_snapshot.contribution is not None
+            else None
+        )
+        if self._favorites_panel is not None:
+            self._favorites_panel.set_queue(items, active_cid)
+        if self._topic_view is not None:
+            self._topic_view.set_queue_ids({c.id for c in items})
+
+    def _open_safe_https_url(self, url: str) -> None:
+        clean = (url or "").strip()
+        if not is_safe_https_url(clean):
+            return
+        try:
+            Gio.AppInfo.launch_default_for_uri_async(clean, None, None, None, None)
+        except Exception:
+            pass
+
     def _retry_active_station(self) -> None:
+        if self._last_snapshot.contribution is not None:
+            self._play_contribution(self._last_snapshot.contribution)
+            return
         st = self._last_snapshot.station
         if st is not None:
             self._failed_uuids.discard(st.uuid)
             self._play_station(st)
 
     def _step_station(self, delta: int, *, skip_failed: bool = False) -> None:
-        """Surf to Previous (-1) or Next (+1) station in the active list context."""
+        """Surf to Previous (-1) or Next (+1) station or queued topic episode."""
+        active_contrib = self._last_snapshot.contribution
+        if self._last_snapshot.is_on_demand and active_contrib is not None:
+            q_items = self.topic_queue_store.items
+            if len(q_items) > 1:
+                idx = next((i for i, c in enumerate(q_items) if c.id == active_contrib.id), -1)
+                if idx >= 0:
+                    self._play_contribution(q_items[(idx + delta) % len(q_items)])
+                    return
+
         active = self._last_snapshot.station
         favs = self.favorites_store.items
         if self._selected_cluster is not None and len(self._selected_cluster.stations) > 1:
@@ -1496,6 +1704,8 @@ class EarthRadioApp(Gtk.Application):
         if self._last_snapshot.is_active:
             self._stop_scan_mode()
             self.player.pause()
+        elif self._last_snapshot.is_on_demand:
+            self.player.resume()
         elif self._last_snapshot.station is not None:
             self._play_station(self._last_snapshot.station)
         elif self._filtered_stations:
@@ -1527,6 +1737,8 @@ class EarthRadioApp(Gtk.Application):
             return
         if self._settings_open:
             self._set_settings_open(False)
+        if self._active_view_id == "topics":
+            self._select_view("atlas", animate=False)
         view = view_from_id(self._active_view_id)
         if view.is_globe and self._globe is not None:
             self._globe.fly_to(station.lat, station.lon, zoom=max(self._globe.camera.zoom, 2.4))
@@ -1578,7 +1790,8 @@ class EarthRadioApp(Gtk.Application):
         prev = self._last_snapshot
         self._last_snapshot = snap
         active_st = snap.station
-        if active_st is not None:
+        active_cid = snap.contribution.id if snap.contribution is not None else None
+        if active_st is not None and not snap.is_on_demand:
             if snap.status == "error":
                 self._failed_uuids.add(active_st.uuid)
                 if self._scan_timer_id:
@@ -1594,29 +1807,39 @@ class EarthRadioApp(Gtk.Application):
         if self.mpris is not None:
             self.mpris.update(snap)
 
-        is_fav = bool(active_st and self.favorites_store.is_favorite(active_st.uuid))
+        is_fav = bool(active_st and not snap.is_on_demand and self.favorites_store.is_favorite(active_st.uuid))
         if self._now_bar is not None:
             self._now_bar.update(snap, is_favorite=is_fav)
+        map_st = None if snap.is_on_demand else active_st
         if self._globe is not None:
-            self._globe.set_playback(active_st, snap.status == "playing")
+            self._globe.set_playback(map_st, snap.status == "playing" and map_st is not None)
         if self._osm_map is not None:
-            self._osm_map.set_playback(active_st, snap.status == "playing")
+            self._osm_map.set_playback(map_st, snap.status == "playing" and map_st is not None)
         if self._favorites_panel is not None:
-            self._favorites_panel.set_active_uuid(active_st.uuid if active_st else None)
+            self._favorites_panel.set_active_uuid(
+                active_st.uuid if map_st else None,
+                active_contribution_id=active_cid,
+            )
+        if self._topic_view is not None:
+            self._topic_view.set_active_contribution(active_cid, is_playing=snap.status == "playing")
         if self._station_drawer is not None:
             self._station_drawer.update_state(
                 favorite_uuids={s.uuid for s in self.favorites_store.items},
-                active_uuid=active_st.uuid if active_st else None,
+                active_uuid=active_st.uuid if map_st else None,
             )
-        # Skip immediate disk write when only volume moved during a slider drag
-        only_vol = (
+        # Skip immediate disk write when only volume or on-demand playback position moved
+        same_core = (
             prev.status == snap.status
             and prev.station == snap.station
+            and prev.contribution == snap.contribution
             and prev.stream_title == snap.stream_title
+            and prev.live_codec == snap.live_codec
+            and prev.live_bitrate == snap.live_bitrate
+            and prev.error_message == snap.error_message
+            and prev.is_on_demand == snap.is_on_demand
             and prev.muted == snap.muted
-            and prev.volume != snap.volume
         )
-        if not only_vol:
+        if not same_core:
             self._publish_status()
         return False
 
@@ -1861,6 +2084,10 @@ class EarthRadioApp(Gtk.Application):
             self._refresh_favorites_ui()
 
     def _toggle_active_favorite(self) -> None:
+        if self._last_snapshot.is_on_demand:
+            if self._last_snapshot.contribution is not None:
+                self._toggle_queue_item(self._last_snapshot.contribution)
+            return
         if self._last_snapshot.station is not None:
             self._toggle_favorite(self._last_snapshot.station)
 
@@ -2112,6 +2339,8 @@ class EarthRadioApp(Gtk.Application):
             return True
         if self._favorites_panel is not None and self._favorites_panel.has_search_focus():
             return True
+        if self._topic_view is not None and self._topic_view.has_search_focus():
+            return True
         return False
 
     def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, state: Gdk.ModifierType) -> bool:
@@ -2122,19 +2351,26 @@ class EarthRadioApp(Gtk.Application):
             self._quit_completely()
             return True
 
-        # Ctrl+F focuses search bar from anywhere
-        if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F) and self._search_entry is not None:
+        # Ctrl+F focuses Topic Search when on Topics tab, otherwise global station search
+        if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
             if self._settings_open:
                 self._set_settings_open(False)
-            self._search_entry.grab_focus()
-            return True
+            if self._active_view_id == "topics" and self._topic_view is not None:
+                self._topic_view.focus_search()
+                return True
+            if self._search_entry is not None:
+                self._search_entry.grab_focus()
+                return True
 
-        # Ctrl+1..8 switch Atlas 3D / World / Continents
+        # Ctrl+1..8 switch Atlas 3D / World / Continents; Ctrl+9 switches to Topics
         if ctrl and Gdk.KEY_1 <= keyval <= Gdk.KEY_8:
             idx = keyval - Gdk.KEY_1
             if 0 <= idx < len(VIEW_TABS):
                 self._select_view(VIEW_TABS[idx].id)
                 return True
+        if ctrl and keyval == Gdk.KEY_9:
+            self._select_view("topics")
+            return True
 
         if keyval == Gdk.KEY_F12 and bool(self.settings_store.get("screenshots", True)):
             def _snap() -> None:
@@ -2147,6 +2383,8 @@ class EarthRadioApp(Gtk.Application):
         if keyval == Gdk.KEY_Escape:
             # First clear/unfocus any active search/text input so Esc never hides the window unexpectedly
             if self._favorites_panel is not None and self._favorites_panel.clear_search_or_unfocus():
+                return True
+            if self._topic_view is not None and self._topic_view.clear_search_or_unfocus():
                 return True
             if self._entry_has_focus():
                 if self._search_entry is not None and self._search_query:
@@ -2173,11 +2411,15 @@ class EarthRadioApp(Gtk.Application):
             self._set_settings_open(False)
             return True
 
-        if keyval == Gdk.KEY_slash and self._search_entry is not None:
+        if keyval == Gdk.KEY_slash:
             if self._settings_open:
                 self._set_settings_open(False)
-            self._search_entry.grab_focus()
-            return True
+            if self._active_view_id == "topics" and self._topic_view is not None:
+                self._topic_view.focus_search()
+                return True
+            if self._search_entry is not None:
+                self._search_entry.grab_focus()
+                return True
 
         if keyval == Gdk.KEY_question and self._shortcuts_btn is not None:
             pop = self._shortcuts_btn.get_popover()
@@ -2225,13 +2467,14 @@ class EarthRadioApp(Gtk.Application):
             return True
 
         if keyval in (Gdk.KEY_b, Gdk.KEY_B):
-            if not view_from_id(self._active_view_id).is_globe:
+            if self._active_view_id != "topics" and not view_from_id(self._active_view_id).is_globe:
                 self._toggle_borders()
                 return True
 
         if keyval in (Gdk.KEY_0, Gdk.KEY_KP_0, Gdk.KEY_Home):
-            self._reset_current_view()
-            return True
+            if self._active_view_id != "topics":
+                self._reset_current_view()
+                return True
 
         if keyval in (Gdk.KEY_bracketleft, Gdk.KEY_p, Gdk.KEY_P) or (alt and keyval == Gdk.KEY_Left):
             self._step_station(-1)
@@ -2252,6 +2495,16 @@ class EarthRadioApp(Gtk.Application):
             if slot_st is not None:
                 self._play_and_focus_station(slot_st)
                 return True
+
+        if self._active_view_id == "topics":
+            if self._last_snapshot.is_on_demand:
+                if keyval == Gdk.KEY_Left:
+                    self._seek_relative(-15.0)
+                    return True
+                if keyval == Gdk.KEY_Right:
+                    self._seek_relative(15.0)
+                    return True
+            return False
 
         if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
             self._zoom_in()

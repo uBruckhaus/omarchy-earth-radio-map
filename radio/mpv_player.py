@@ -11,6 +11,7 @@ Security invariants:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -24,8 +25,9 @@ from typing import Callable
 
 from .paths import runtime_dir
 from .station import RadioStation, is_safe_stream_url, sanitize_text
+from .topic_search import AudioContribution
 
-USER_AGENT = "EarthRadioMap/0.3.0"
+USER_AGENT = "EarthRadioMap/0.4.0"
 CONNECT_TIMEOUT_SECS = 16.0
 MAX_RECONNECTS = 3
 
@@ -52,6 +54,10 @@ class PlaybackSnapshot:
     volume: int = 75
     muted: bool = False
     error_message: str = ""
+    is_on_demand: bool = False
+    position_sec: float = 0.0
+    duration_sec: float = 0.0
+    contribution: AudioContribution | None = None
 
     @property
     def is_active(self) -> bool:
@@ -64,9 +70,11 @@ class MpvPlayer:
         *,
         volume: int = 75,
         on_change: Callable[[PlaybackSnapshot], None] | None = None,
+        on_eof: Callable[[AudioContribution | None], None] | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._on_change = on_change
+        self._on_eof = on_eof
         self._status = "stopped"
         self._station: RadioStation | None = None
         self._stream_title = ""
@@ -75,6 +83,13 @@ class MpvPlayer:
         self._volume = max(0, min(100, int(volume)))
         self._muted = False
         self._error_message = ""
+        self._is_on_demand = False
+        self._position_sec = 0.0
+        self._duration_sec = 0.0
+        self._contribution: AudioContribution | None = None
+        self._file_loaded = False
+        self._resume_start_sec = 0.0
+        self._last_pos_emit_ts = 0.0
         self._want_playing = False
         self._generation = 0
         self._reconnect_attempts = 0
@@ -102,6 +117,10 @@ class MpvPlayer:
                 volume=self._volume,
                 muted=self._muted,
                 error_message=self._error_message,
+                is_on_demand=self._is_on_demand,
+                position_sec=self._position_sec,
+                duration_sec=self._duration_sec,
+                contribution=self._contribution,
             )
 
     def _emit(self) -> None:
@@ -248,14 +267,49 @@ class MpvPlayer:
             return False
 
     def play(self, station: RadioStation) -> None:
+        self._play_internal(
+            station,
+            is_on_demand=bool(station.is_on_demand),
+            contribution=None,
+            initial_duration=0.0,
+            initial_title="",
+        )
+
+    def play_contribution(self, contribution: AudioContribution, *, start_sec: float = 0.0) -> None:
+        station = contribution.to_station()
+        self._play_internal(
+            station,
+            is_on_demand=True,
+            contribution=contribution,
+            initial_duration=float(max(0, contribution.duration_sec)),
+            initial_title=contribution.title,
+            start_sec=max(0.0, float(start_sec)) if math.isfinite(start_sec) else 0.0,
+        )
+
+    def _play_internal(
+        self,
+        station: RadioStation,
+        *,
+        is_on_demand: bool,
+        contribution: AudioContribution | None,
+        initial_duration: float,
+        initial_title: str,
+        start_sec: float = 0.0,
+    ) -> None:
         if not is_safe_stream_url(station.stream_url):
             with self._lock:
                 self._cancel_timers_locked()
                 self._generation += 1
                 self._want_playing = False
+                self._file_loaded = False
+                self._resume_start_sec = 0.0
                 self._send_cmd_locked(["stop"])
                 self._station = station
-                self._stream_title = ""
+                self._is_on_demand = is_on_demand
+                self._contribution = contribution
+                self._position_sec = 0.0
+                self._duration_sec = initial_duration
+                self._stream_title = initial_title
                 self._live_codec = ""
                 self._live_bitrate = 0
                 self._has_icy_metadata = False
@@ -269,7 +323,14 @@ class MpvPlayer:
             self._generation += 1
             gen = self._generation
             self._station = station
-            self._stream_title = ""
+            self._is_on_demand = is_on_demand
+            self._contribution = contribution
+            self._file_loaded = False
+            self._resume_start_sec = start_sec if is_on_demand else 0.0
+            self._position_sec = start_sec if is_on_demand else 0.0
+            self._duration_sec = initial_duration
+            self._last_pos_emit_ts = 0.0
+            self._stream_title = initial_title
             self._live_codec = ""
             self._live_bitrate = 0
             self._has_icy_metadata = False
@@ -328,7 +389,16 @@ class MpvPlayer:
                 self._proc = new_proc
                 self._sock = new_sock
                 for idx, prop in enumerate(
-                    ("metadata", "media-title", "paused-for-cache", "core-idle", "audio-codec-name", "audio-bitrate"),
+                    (
+                        "metadata",
+                        "media-title",
+                        "paused-for-cache",
+                        "core-idle",
+                        "audio-codec-name",
+                        "audio-bitrate",
+                        "time-pos",
+                        "duration",
+                    ),
                     start=1,
                 ):
                     self._send_cmd_locked(["observe_property", idx, prop])
@@ -342,6 +412,11 @@ class MpvPlayer:
                 return
             self._send_cmd_locked(["set_property", "volume", self._volume])
             self._send_cmd_locked(["set_property", "mute", self._muted])
+            self._send_cmd_locked(["set_property", "pause", False])
+            if self._is_on_demand and self._resume_start_sec > 1.0:
+                self._send_cmd_locked(["set_property", "start", f"{self._resume_start_sec:.1f}"])
+            else:
+                self._send_cmd_locked(["set_property", "start", "none"])
             ok = self._send_cmd_locked(["loadfile", station.stream_url, "replace"])
             if not ok:
                 self._schedule_reconnect_locked(gen)
@@ -366,36 +441,119 @@ class MpvPlayer:
         with self._lock:
             self._cancel_timers_locked()
             self._want_playing = False
-            self._generation += 1
-            self._send_cmd_locked(["stop"])
-            if self._station is not None:
+            if (
+                self._is_on_demand
+                and self._file_loaded
+                and self._sock is not None
+                and self._status in ("playing", "buffering")
+            ):
+                self._send_cmd_locked(["set_property", "pause", True])
                 self._status = "paused"
             else:
-                self._status = "stopped"
+                self._generation += 1
+                self._file_loaded = False
+                self._send_cmd_locked(["stop"])
+                if self._station is not None:
+                    self._status = "paused"
+                else:
+                    self._status = "stopped"
         self._emit()
 
     def resume(self) -> None:
         with self._lock:
+            if self._status in ("connecting", "buffering", "playing"):
+                return
+            if (
+                self._is_on_demand
+                and self._status == "paused"
+                and self._file_loaded
+                and self._sock is not None
+                and self._proc is not None
+                and self._proc.poll() is None
+            ):
+                self._want_playing = True
+                if self._send_cmd_locked(["set_property", "pause", False]):
+                    self._status = "playing"
+                    resumed_in_place = True
+                else:
+                    resumed_in_place = False
+            else:
+                resumed_in_place = False
+            contrib = self._contribution
             st = self._station
-        if st is not None:
+            resume_pos = self._position_sec if self._status == "paused" else 0.0
+        if resumed_in_place:
+            self._emit()
+            return
+        if contrib is not None:
+            self.play_contribution(contrib, start_sec=resume_pos)
+        elif st is not None:
             self.play(st)
 
     def toggle_play_pause(self) -> None:
         with self._lock:
             active = self._status in ("connecting", "buffering", "playing")
-            st = self._station
+            has_media = self._station is not None or self._contribution is not None
         if active:
             self.pause()
-        elif st is not None:
-            self.play(st)
+        elif has_media:
+            self.resume()
+
+    def seek(self, seconds: float) -> bool:
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not math.isfinite(seconds):
+            return False
+        with self._lock:
+            if (
+                not self._is_on_demand
+                or not self._file_loaded
+                or self._sock is None
+                or self._status not in ("playing", "paused", "buffering")
+            ):
+                return False
+            target = max(0.0, float(seconds))
+            if self._duration_sec > 0.0:
+                target = min(target, self._duration_sec)
+            ok = self._send_cmd_locked(["seek", target, "absolute"])
+            if ok:
+                self._position_sec = target
+                self._last_pos_emit_ts = time.monotonic()
+        if ok:
+            self._emit()
+        return ok
+
+    def seek_relative(self, delta: float) -> bool:
+        if not isinstance(delta, (int, float)) or isinstance(delta, bool) or not math.isfinite(delta):
+            return False
+        with self._lock:
+            if (
+                not self._is_on_demand
+                or not self._file_loaded
+                or self._sock is None
+                or self._status not in ("playing", "paused", "buffering")
+            ):
+                return False
+            ok = self._send_cmd_locked(["seek", float(delta), "relative"])
+            if ok:
+                target = max(0.0, self._position_sec + float(delta))
+                if self._duration_sec > 0.0:
+                    target = min(target, self._duration_sec)
+                self._position_sec = target
+                self._last_pos_emit_ts = time.monotonic()
+        if ok:
+            self._emit()
+        return ok
 
     def stop(self) -> None:
         with self._lock:
             self._cancel_timers_locked()
             self._want_playing = False
+            self._file_loaded = False
+            self._resume_start_sec = 0.0
             self._generation += 1
             self._send_cmd_locked(["stop"])
+            self._send_cmd_locked(["set_property", "pause", False])
             self._status = "stopped"
+            self._position_sec = 0.0
             self._stream_title = ""
             self._live_codec = ""
             self._live_bitrate = 0
@@ -489,44 +647,48 @@ class MpvPlayer:
             return
         event = msg.get("event")
         changed = False
+        eof_fired = False
+        eof_contribution: AudioContribution | None = None
         with self._lock:
             if event == "property-change":
                 name = msg.get("name")
                 data = msg.get("data")
                 if name == "metadata" and isinstance(data, dict):
-                    title = ""
-                    saw_icy_key = False
-                    for key in ("icy-title", "ICY-TITLE", "StreamTitle", "streamtitle"):
-                        if key in data:
-                            saw_icy_key = True
-                            if isinstance(data.get(key), str) and data[key].strip():
-                                title = sanitize_text(data[key], 180)
-                                break
-                    if not title:
-                        artist = sanitize_text(data.get("artist") or "", 90)
-                        song = sanitize_text(data.get("title") or "", 90)
-                        if artist and song:
-                            title = f"{artist} – {song}"
-                        elif song:
-                            title = song
-                    if title:
-                        self._has_icy_metadata = True
-                        if title != self._stream_title:
-                            self._stream_title = title
+                    if not self._is_on_demand:
+                        title = ""
+                        saw_icy_key = False
+                        for key in ("icy-title", "ICY-TITLE", "StreamTitle", "streamtitle"):
+                            if key in data:
+                                saw_icy_key = True
+                                if isinstance(data.get(key), str) and data[key].strip():
+                                    title = sanitize_text(data[key], 180)
+                                    break
+                        if not title:
+                            artist = sanitize_text(data.get("artist") or "", 90)
+                            song = sanitize_text(data.get("title") or "", 90)
+                            if artist and song:
+                                title = f"{artist} – {song}"
+                            elif song:
+                                title = song
+                        if title:
+                            self._has_icy_metadata = True
+                            if title != self._stream_title:
+                                self._stream_title = title
+                                changed = True
+                        elif saw_icy_key and self._stream_title:
+                            self._stream_title = ""
                             changed = True
-                    elif saw_icy_key and self._stream_title:
-                        self._stream_title = ""
-                        changed = True
                 elif name == "media-title" and isinstance(data, str):
-                    cleaned = sanitize_text(data, 180)
-                    if (
-                        not self._has_icy_metadata
-                        and cleaned
-                        and not looks_like_stream_filename(cleaned)
-                        and cleaned != self._stream_title
-                    ):
-                        self._stream_title = cleaned
-                        changed = True
+                    if not self._is_on_demand:
+                        cleaned = sanitize_text(data, 180)
+                        if (
+                            not self._has_icy_metadata
+                            and cleaned
+                            and not looks_like_stream_filename(cleaned)
+                            and cleaned != self._stream_title
+                        ):
+                            self._stream_title = cleaned
+                            changed = True
                 elif name == "audio-codec-name" and isinstance(data, str):
                     codec = sanitize_text(data, 16).upper()
                     if codec != self._live_codec:
@@ -537,6 +699,21 @@ class MpvPlayer:
                     if kbps != self._live_bitrate:
                         self._live_bitrate = kbps
                         changed = True
+                elif name == "time-pos" and isinstance(data, (int, float)) and not isinstance(data, bool):
+                    if self._is_on_demand and math.isfinite(float(data)):
+                        pos = max(0.0, float(data))
+                        prev_sec = int(self._position_sec)
+                        self._position_sec = pos
+                        now_mono = time.monotonic()
+                        if int(pos) != prev_sec or (now_mono - self._last_pos_emit_ts) >= 0.5:
+                            self._last_pos_emit_ts = now_mono
+                            changed = True
+                elif name == "duration" and isinstance(data, (int, float)) and not isinstance(data, bool):
+                    if self._is_on_demand and math.isfinite(float(data)) and float(data) > 0.0:
+                        dur = float(data)
+                        if abs(dur - self._duration_sec) >= 0.5:
+                            self._duration_sec = dur
+                            changed = True
                 elif name == "paused-for-cache" and isinstance(data, bool):
                     if self._want_playing:
                         new_st = "buffering" if data else "playing"
@@ -549,6 +726,7 @@ class MpvPlayer:
                                     self._connect_timer = None
                             changed = True
                 elif name == "core-idle" and data is False and self._want_playing:
+                    self._file_loaded = True
                     if self._status in ("connecting", "buffering"):
                         self._status = "playing"
                         self._reconnect_attempts = 0
@@ -556,7 +734,10 @@ class MpvPlayer:
                             self._connect_timer.cancel()
                             self._connect_timer = None
                         changed = True
+            elif event == "file-loaded" and self._want_playing:
+                self._file_loaded = True
             elif event == "playback-restart" and self._want_playing:
+                self._file_loaded = True
                 self._status = "playing"
                 self._reconnect_attempts = 0
                 if self._connect_timer:
@@ -565,11 +746,40 @@ class MpvPlayer:
                 changed = True
             elif event == "end-file":
                 reason = msg.get("reason")
-                if reason in ("error", "eof") and self._want_playing:
+                was_loaded = self._file_loaded
+                self._file_loaded = False
+                if reason == "eof" and self._is_on_demand and self._want_playing and was_loaded:
+                    premature_drop = (
+                        self._duration_sec > 30.0
+                        and self._position_sec > 0.0
+                        and (self._duration_sec - self._position_sec) > 15.0
+                    )
+                    if premature_drop:
+                        self._resume_start_sec = self._position_sec
+                        self._schedule_reconnect_locked(self._generation)
+                        changed = True
+                    else:
+                        self._cancel_timers_locked()
+                        self._want_playing = False
+                        self._resume_start_sec = 0.0
+                        self._status = "stopped"
+                        if self._duration_sec > 0.0:
+                            self._position_sec = self._duration_sec
+                        eof_fired = True
+                        eof_contribution = self._contribution
+                        changed = True
+                elif reason in ("error", "eof") and self._want_playing:
+                    if self._is_on_demand and self._position_sec > 1.0:
+                        self._resume_start_sec = self._position_sec
                     self._schedule_reconnect_locked(self._generation)
                     changed = True
         if changed:
             self._emit()
+        if eof_fired and self._on_eof is not None:
+            try:
+                self._on_eof(eof_contribution)
+            except Exception:
+                pass
 
     def _teardown_process_locked(self) -> None:
         if self._sock is not None:

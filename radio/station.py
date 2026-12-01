@@ -142,6 +142,7 @@ class RadioStation:
     continent: str = "world"
     custom_name: str = ""
     group: str = ""
+    is_on_demand: bool = False
     search_index: str = field(default="", repr=False)
 
     @property
@@ -189,6 +190,7 @@ class RadioStation:
             estimated_geo=self.estimated_geo,
             custom_name=clean,
             group=self.group,
+            is_on_demand=self.is_on_demand,
         )
 
     def with_group(self, group: str) -> RadioStation:
@@ -212,6 +214,7 @@ class RadioStation:
             estimated_geo=self.estimated_geo,
             custom_name=self.custom_name,
             group=clean,
+            is_on_demand=self.is_on_demand,
         )
 
     @classmethod
@@ -236,6 +239,7 @@ class RadioStation:
         estimated_geo: bool = False,
         custom_name: str = "",
         group: str = "",
+        is_on_demand: bool = False,
     ) -> RadioStation:
         clean_uuid = sanitize_text(uuid, 128)
         clean_name = sanitize_text(name, 140) or "Unknown Station"
@@ -296,6 +300,7 @@ class RadioStation:
             continent=cont,
             custom_name=clean_custom,
             group=clean_group,
+            is_on_demand=bool(is_on_demand),
             search_index=idx,
         )
 
@@ -339,10 +344,11 @@ class RadioStation:
             estimated_geo=bool(raw.get("estimated_geo", raw.get("estimatedGeo", False))),
             custom_name=str(raw.get("custom_name") or raw.get("customName") or ""),
             group=str(raw.get("group") or ""),
+            is_on_demand=bool(raw.get("is_on_demand", raw.get("isOnDemand", False))),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "uuid": self.uuid,
             "name": self.name,
             "url": self.stream_url,
@@ -362,3 +368,6 @@ class RadioStation:
             "custom_name": self.custom_name,
             "group": self.group,
         }
+        if self.is_on_demand:
+            out["is_on_demand"] = True
+        return out

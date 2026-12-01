@@ -15,6 +15,7 @@ from radio.categories import normalize_search_text
 from radio.i18n import _
 from radio.station import RadioStation, is_safe_stream_url
 from radio.stores import HistoryEntry, SongLogEntry
+from radio.topic_search import AudioContribution, format_duration, is_safe_https_url
 
 from .input_guard import guard_text_field
 
@@ -47,6 +48,10 @@ class FavoritesPanel(Gtk.Box):
         on_sync_maprisma: Callable[[], None] | None = None,
         on_open_website: Callable[[RadioStation], None] | None = None,
         on_copy_stream_url: Callable[[RadioStation], None] | None = None,
+        on_play_contribution: Callable[[AudioContribution], None] | None = None,
+        on_remove_queue: Callable[[str], None] | None = None,
+        on_clear_queue: Callable[[], None] | None = None,
+        on_open_contribution_website: Callable[[str], None] | None = None,
         on_hide: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -73,15 +78,21 @@ class FavoritesPanel(Gtk.Box):
         self._on_sync_maprisma = on_sync_maprisma
         self._on_open_website = on_open_website
         self._on_copy_stream_url = on_copy_stream_url
+        self._on_play_contribution = on_play_contribution
+        self._on_remove_queue = on_remove_queue
+        self._on_clear_queue = on_clear_queue
+        self._on_open_contribution_website = on_open_contribution_website
 
         self._favorites: list[RadioStation] = []
         self._fav_uuids: set[str] = set()
         self._history: list[HistoryEntry] = []
         self._songs: list[SongLogEntry] = []
+        self._queue: list[AudioContribution] = []
         self._active_uuid: str | None = None
+        self._active_contribution_id: str | None = None
         self._query = ""
         self._active_group = ""  # "" = All
-        self._tab = "favorites"  # favorites | recent | songs
+        self._tab = "favorites"  # favorites | recent | songs | queue
         self._undo_timer_id: int = 0
 
         # Header row 1: 3-way segmented bar + hide button
@@ -115,6 +126,13 @@ class FavoritesPanel(Gtk.Box):
         self._songs_tab_btn.set_focus_on_click(False)
         self._songs_tab_btn.connect("clicked", lambda _b: self._set_tab("songs"))
         seg.append(self._songs_tab_btn)
+
+        self._queue_tab_btn = Gtk.Button(label=_("Queue"))
+        self._queue_tab_btn.add_css_class("erm-seg-btn")
+        self._queue_tab_btn.set_hexpand(True)
+        self._queue_tab_btn.set_focus_on_click(False)
+        self._queue_tab_btn.connect("clicked", lambda _b: self._set_tab("queue"))
+        seg.append(self._queue_tab_btn)
         hdr.append(seg)
 
         if on_hide is not None:
@@ -252,6 +270,8 @@ class FavoritesPanel(Gtk.Box):
             self._on_clear_history()
         elif self._tab == "songs" and self._on_clear_songs is not None:
             self._on_clear_songs()
+        elif self._tab == "queue" and self._on_clear_queue is not None:
+            self._on_clear_queue()
 
     def _set_tab(self, tab: str) -> None:
         if tab == self._tab:
@@ -261,6 +281,7 @@ class FavoritesPanel(Gtk.Box):
             ("favorites", self._fav_tab_btn),
             ("recent", self._recent_tab_btn),
             ("songs", self._songs_tab_btn),
+            ("queue", self._queue_tab_btn),
         ):
             if name == tab:
                 btn.add_css_class("active")
@@ -285,6 +306,13 @@ class FavoritesPanel(Gtk.Box):
             self._export_songs_btn.set_visible(False)
             self._clear_btn.set_tooltip_text(_("Clear listening history"))
             self._clear_btn.set_visible(bool(self._history) and self._on_clear_history is not None)
+        elif self._tab == "queue":
+            self._count_lbl.set_text(_("{0} queued").format(len(self._queue)))
+            self._add_btn.set_visible(False)
+            self._fav_io_btn.set_visible(False)
+            self._export_songs_btn.set_visible(False)
+            self._clear_btn.set_tooltip_text(_("Clear queue"))
+            self._clear_btn.set_visible(bool(self._queue) and self._on_clear_queue is not None)
         else:
             self._count_lbl.set_text(_("{0} songs").format(len(self._songs)))
             self._add_btn.set_visible(False)
@@ -361,10 +389,19 @@ class FavoritesPanel(Gtk.Box):
         if self._tab == "songs":
             self._rebuild()
 
-    def set_active_uuid(self, active_uuid: str | None) -> None:
-        if active_uuid == self._active_uuid:
+    def set_queue(self, items: list[AudioContribution], active_contribution_id: str | None) -> None:
+        self._queue = list(items)
+        self._active_contribution_id = active_contribution_id
+        self._sync_header_controls()
+        if self._tab == "queue":
+            self._rebuild()
+
+    def set_active_uuid(self, active_uuid: str | None, *, active_contribution_id: str | None = None) -> None:
+        changed = active_uuid != self._active_uuid or active_contribution_id != self._active_contribution_id
+        if not changed:
             return
         self._active_uuid = active_uuid
+        self._active_contribution_id = active_contribution_id
         if self._tab != "songs":
             self._rebuild()
 
@@ -409,6 +446,14 @@ class FavoritesPanel(Gtk.Box):
                 return
             for entry in self._songs:
                 self._list_box.append(self._build_song_row(entry))
+            return
+
+        if self._tab == "queue":
+            if not self._queue:
+                self._append_empty(_("Save topic episodes to build your listening queue."))
+                return
+            for idx, item in enumerate(self._queue):
+                self._list_box.append(self._build_queue_row(idx, item))
             return
 
         tokens = [t for t in self._query.split() if t]
@@ -638,6 +683,75 @@ class FavoritesPanel(Gtk.Box):
             menu_btn.set_tooltip_text(_("Find song"))
             menu_btn.set_popover(self._build_song_lookup_popover(entry.title))
             row.append(menu_btn)
+        return row
+
+    def _build_queue_row(self, idx: int, item: AudioContribution) -> Gtk.Widget:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.add_css_class("erm-row")
+        if self._active_contribution_id == item.id:
+            row.add_css_class("active")
+
+        click_area = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        click_area.set_hexpand(True)
+        click_area.set_cursor_from_name("pointer")
+
+        num = Gtk.Label(label=str(idx + 1))
+        num.add_css_class("erm-slot-badge")
+        num.set_valign(Gtk.Align.CENTER)
+        click_area.append(num)
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        info.set_hexpand(True)
+        info.set_valign(Gtk.Align.CENTER)
+
+        title_lbl = Gtk.Label(label="")
+        title_lbl.set_text(item.title)
+        title_lbl.add_css_class("erm-station-name")
+        title_lbl.set_xalign(0.0)
+        title_lbl.set_hexpand(True)
+        title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        title_lbl.set_width_chars(6)
+        title_lbl.set_tooltip_text(item.title)
+        info.append(title_lbl)
+
+        meta_parts = [p for p in (item.broadcaster, format_duration(item.duration_sec) if item.duration_sec > 0 else "") if p]
+        if meta_parts:
+            meta_lbl = Gtk.Label(label="")
+            meta_lbl.set_text(" · ".join(meta_parts))
+            meta_lbl.add_css_class("erm-station-meta")
+            meta_lbl.set_xalign(0.0)
+            meta_lbl.set_hexpand(True)
+            meta_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            meta_lbl.set_width_chars(6)
+            info.append(meta_lbl)
+
+        click = Gtk.GestureClick()
+        click.set_button(1)
+        click.connect(
+            "released",
+            lambda _g, _n, _x, _y, c=item: self._on_play_contribution(c) if self._on_play_contribution else None,
+        )
+        click_area.add_controller(click)
+        click_area.append(info)
+        row.append(click_area)
+
+        if self._on_open_contribution_website is not None and is_safe_https_url(item.web_url):
+            web_btn = Gtk.Button(label="↗")
+            web_btn.add_css_class("erm-collapse-btn")
+            web_btn.set_focus_on_click(False)
+            web_btn.set_valign(Gtk.Align.CENTER)
+            web_btn.set_tooltip_text(_("Open website"))
+            web_btn.connect("clicked", lambda _b, u=item.web_url: self._on_open_contribution_website(u))
+            row.append(web_btn)
+
+        if self._on_remove_queue is not None:
+            rem_btn = Gtk.Button(label="✕")
+            rem_btn.add_css_class("erm-collapse-btn")
+            rem_btn.set_focus_on_click(False)
+            rem_btn.set_valign(Gtk.Align.CENTER)
+            rem_btn.set_tooltip_text(_("Remove from queue"))
+            rem_btn.connect("clicked", lambda _b, cid=item.id: self._on_remove_queue(cid))
+            row.append(rem_btn)
         return row
 
     def _build_song_lookup_popover(self, title: str) -> Gtk.Popover:

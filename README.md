@@ -8,6 +8,10 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
 - **Interactive OpenStreetMap World & Continent Tabs (`Ctrl+2`–`Ctrl+8`)**: Dedicated tabs for **World**, **Europe**, **North America**, **South America**, **Asia**, **Africa**, and **Oceania** (wrapping cleanly across the ±180° antimeridian) on a GPU-accelerated GTK 4 slippy-tile engine.
 - **Switchable Map Skins**: Switch instantly between **Dark**, **Light** (Esri dark/light gray canvas with labels), **Standard OSM**, **Satellite**, **Hybrid** (Satellite + labels), and **Terrain**. No API key needed. Skins also adapt the 3D Atlas palette. On HiDPI screens satellite imagery loads one zoom level deeper for sharp pictures.
 - **Country Borders Overlay**: Crisp vector country borders from Natural Earth (public domain) rendered over every map skin with a one-click **Borders** toggle.
+- **Modular Topic Search (`Ctrl+9`) & On-Demand Playback**:
+  - Search national & international public radio stories and podcasts by topic across **ARD Audiothek** (GraphQL), curated official RSS feeds (**Deutschlandfunk, Dlf Kultur, Dlf Nova, ORF Ö1, SRF, BBC World Service, NPR, Radio France, CBC**), and **iTunes Podcast Search** — zero API keys required.
+  - Filter by **Language** (`All`, `DE`, `EN`, `FR`), **Broadcaster**, and **Sort** (`Relevance` / `Newest`), with 10-minute query cache, 15-minute RSS feed cache, partial-error / geo-block banners, and quick-topic suggestion chips.
+  - **On-Demand Seek Bar** (`−15s` / `+15s`, scrubbable timeline, `mm:ss / mm:ss`, `● ON DEMAND` badge) that automatically appears for on-demand episodes and hides for live radio, plus a persistent **Queue** tab (`Favorites | Recent | Songs | Queue`) with automatic playback advance at episode end.
 - **Maprisma Radio Core**:
   - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
   - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`), plus station sorting (**Popular**, **Bitrate**, **A–Z**, **Nearest**) and **HD** (≥128 kbps) / exact **GPS** filters.
@@ -37,9 +41,10 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 | `T` | Cycle Sleep Timer (15 / 30 / 60 / 90m / Off) |
 | `1`–`9` | Play favorite slot 1–9 (including Numpad) |
 | `Ctrl+1`–`Ctrl+8` | Switch Atlas 3D / World / Continent tabs |
+| `Ctrl+9` | Open Topic Search tab |
 | `B` | Toggle country borders (2D map) |
 | `0` / `Home` | Reset map or globe view |
-| `Arrow keys` | Rotate globe or pan map |
+| `Arrow keys` | Rotate globe, pan map, or seek ±15s (on-demand) |
 | `+` / `-` | Zoom in / out |
 | `?` | Show keyboard shortcuts sheet |
 | `Esc` | Clear input / close settings / clear cluster / hide window |
@@ -48,7 +53,11 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 
 ## Network & attribution
 
-- **Radio Browser API** (`*.api.radio-browser.info`): Fetches public station metadata and reports station clicks (`/json/url/<uuid>`) to support the community directory. Cached for 24 hours in `$XDG_CACHE_HOME/omarchy-earth-radio-map/`. Stream URLs are validated to HTTP/HTTPS and literal loopback/LAN IPs are blocked (DNS rebinding at `mpv` connect time remains possible for untrusted third-party streams).
+- **Radio Browser API** (`*.api.radio-browser.info`): Fetches public station metadata and reports station clicks (`/json/url/<uuid>`) to support the community directory (never called for topic/on-demand items). Cached for 24 hours in `$XDG_CACHE_HOME/omarchy-earth-radio-map/`. Stream URLs are validated to HTTP/HTTPS and literal loopback/LAN IPs are blocked (DNS rebinding at `mpv` connect time remains possible for untrusted third-party streams).
+- **Topic Search Providers** (HTTPS-only, 2 MiB response cap, entity-safe XML parsing, 10–15 min local cache in `topic_cache.json`):
+  - **ARD Audiothek** (`api.ardaudiothek.de/graphql`)
+  - **Public Radio RSS Feeds** (official feeds from Deutschlandfunk / Dlf Kultur / Dlf Nova, ORF Ö1, SRF, BBC, NPR, Radio France, and CBC)
+  - **iTunes Podcast Search API** (`itunes.apple.com/search`)
 - **Map Tiles**: Loaded on demand (max 2 concurrent requests per host, cached up to 14 days in `$XDG_CACHE_HOME/omarchy-earth-radio-map/tiles/`) from allowlisted endpoints:
   - OpenStreetMap (`© OpenStreetMap contributors`)
   - Esri Canvas dark/light gray + labels, World Imagery, Boundaries & Places (`© Esri, Maxar, Earthstar Geographics, HERE, Garmin · © OpenStreetMap contributors`)

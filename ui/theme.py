@@ -423,8 +423,8 @@ class ThemeManager:
             color: {text_control};
             border: none;
             border-radius: {r_pill}px;
-            padding: 2px 9px;
-            font-size: 11px;
+            padding: 2px 6px;
+            font-size: 10.5px;
             font-weight: 600;
             min-height: 22px;
         }}
@@ -568,6 +568,48 @@ class ThemeManager:
             font-weight: 700;
             min-width: 30px;
             min-height: 30px;
+        }}
+        .erm-topic-view {{
+            background-color: {bg};
+        }}
+        .erm-topic-card {{
+            background-color: {surface};
+            border: 1px solid {border};
+            border-radius: {r_card}px;
+            padding: 11px 14px;
+        }}
+        .erm-topic-card:hover {{
+            border-color: {border_strong};
+            background-color: {surface_alt};
+        }}
+        .erm-topic-card.active {{
+            border-color: {accent};
+            background-color: {accent_soft};
+        }}
+        .erm-topic-banner {{
+            background-color: {rgba_css(red, 0.14)};
+            border: 1px solid {red};
+            border-radius: {r_ctrl}px;
+            padding: 7px 10px;
+        }}
+        .erm-seek-row {{
+            padding-bottom: 6px;
+            margin-bottom: 6px;
+            border-bottom: 1px solid {border};
+        }}
+        .erm-seek-btn {{
+            background-color: {surface_alt};
+            color: {text_control};
+            border: 1px solid {border_strong};
+            border-radius: {r_small}px;
+            padding: 1px 7px;
+            font-size: 10.5px;
+            font-weight: 700;
+            min-height: 22px;
+        }}
+        .erm-seek-btn:hover {{
+            border-color: {accent};
+            color: {accent_readable};
         }}
         """
         self._provider.load_from_string(css)

@@ -14,6 +14,7 @@ from gi.repository import Gdk, Gtk, Pango
 
 from radio.i18n import _
 from radio.mpv_player import PlaybackSnapshot
+from radio.topic_search import broadcaster_badge_code, format_duration
 from radio.world_data import hex_to_rgb
 
 
@@ -96,8 +97,10 @@ class NowPlayingBar(Gtk.Box):
         on_copy_track: Callable[[], None] | None = None,
         on_toggle_scan: Callable[[], None] | None = None,
         on_set_sleep_timer: Callable[[int], None] | None = None,
+        on_seek: Callable[[float], None] | None = None,
+        on_seek_relative: Callable[[float], None] | None = None,
     ) -> None:
-        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("erm-now-bar")
 
         self._on_volume_changed = on_volume_changed
@@ -105,11 +108,55 @@ class NowPlayingBar(Gtk.Box):
         self._on_toggle_play = on_toggle_play
         self._on_retry = on_retry or on_toggle_play
         self._on_copy_track = on_copy_track
+        self._on_seek = on_seek
+        self._on_seek_relative = on_seek_relative
         self._syncing_volume = False
         self._is_muted = False
         self._current_volume = 75
         self._is_error = False
         self._has_station = False
+        self._seek_duration = 0.0
+        self._last_seek_sent_ts = 0.0
+        self._seek_suppress_until = 0.0
+
+        # Optional top On-Demand seek bar (automatically hidden on live radio)
+        self._seek_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._seek_row.add_css_class("erm-seek-row")
+        self._seek_row.set_visible(False)
+
+        self._seek_back_btn = Gtk.Button(label="−15s")
+        self._seek_back_btn.add_css_class("erm-seek-btn")
+        self._seek_back_btn.set_focus_on_click(False)
+        self._seek_back_btn.set_tooltip_text(_("Seek back 15 seconds"))
+        self._seek_back_btn.connect(
+            "clicked", lambda _b: self._on_seek_relative(-15.0) if self._on_seek_relative else None
+        )
+        self._seek_row.append(self._seek_back_btn)
+
+        self._seek_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 1.0)
+        self._seek_scale.set_draw_value(False)
+        self._seek_scale.set_hexpand(True)
+        self._seek_scale.set_focus_on_click(False)
+        self._seek_scale.connect("change-value", self._on_seek_scale_change_value)
+        self._seek_row.append(self._seek_scale)
+
+        self._seek_fwd_btn = Gtk.Button(label="+15s")
+        self._seek_fwd_btn.add_css_class("erm-seek-btn")
+        self._seek_fwd_btn.set_focus_on_click(False)
+        self._seek_fwd_btn.set_tooltip_text(_("Seek forward 15 seconds"))
+        self._seek_fwd_btn.connect(
+            "clicked", lambda _b: self._on_seek_relative(15.0) if self._on_seek_relative else None
+        )
+        self._seek_row.append(self._seek_fwd_btn)
+
+        self._time_lbl = Gtk.Label(label="00:00 / 00:00")
+        self._time_lbl.add_css_class("erm-station-meta")
+        self._time_lbl.set_valign(Gtk.Align.CENTER)
+        self._seek_row.append(self._time_lbl)
+        self.append(self._seek_row)
+
+        main_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self.append(main_row)
 
         # Left: station info (click station name/badge -> map; click track -> copy)
         info_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -178,7 +225,7 @@ class NowPlayingBar(Gtk.Box):
         text_col.append(track_line)
 
         info_box.append(text_col)
-        self.append(info_box)
+        main_row.append(info_box)
 
         # Center: transport controls
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
@@ -272,7 +319,7 @@ class NowPlayingBar(Gtk.Box):
             self._sleep_btn = sleep_btn
             controls.append(sleep_btn)
 
-        self.append(controls)
+        main_row.append(controls)
 
         # Right: Mute + Volume slider (with mouse-wheel support)
         vol_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -301,7 +348,24 @@ class NowPlayingBar(Gtk.Box):
         vol_scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
         vol_scroll.connect("scroll", self._on_volume_scroll)
         vol_box.add_controller(vol_scroll)
-        self.append(vol_box)
+        main_row.append(vol_box)
+
+    def _on_seek_scale_change_value(self, _scale: Gtk.Scale, _scroll_type, value: float) -> bool:
+        if self._on_seek is None:
+            return False
+        clamped = max(0.0, float(value))
+        if self._seek_duration > 0.0:
+            clamped = min(clamped, self._seek_duration)
+        now = time.monotonic()
+        self._seek_suppress_until = now + 0.45
+        if self._seek_duration > 0.0:
+            self._time_lbl.set_text(f"{format_duration(clamped)} / {format_duration(self._seek_duration)}")
+        else:
+            self._time_lbl.set_text(format_duration(clamped))
+        if (now - self._last_seek_sent_ts) >= 0.14:
+            self._last_seek_sent_ts = now
+            self._on_seek(clamped)
+        return False
 
     def _on_play_btn_clicked(self, _btn: Gtk.Button) -> None:
         if self._is_error:
@@ -404,13 +468,20 @@ class NowPlayingBar(Gtk.Box):
             self._fav_btn.set_sensitive(False)
             self._play_btn.set_sensitive(False)
             self._stop_btn.set_sensitive(False)
+            self._seek_row.set_visible(False)
         else:
-            self._badge.set_text(st.country_code[:2] if st.country_code else "FM")
+            contrib = snap.contribution
+            if snap.is_on_demand:
+                self._badge.set_text(
+                    broadcaster_badge_code(contrib.broadcaster) if contrib is not None else "OD"
+                )
+            else:
+                self._badge.set_text(st.country_code[:2] if st.country_code else "FM")
             self._station_lbl.set_text(st.display_name)
             self._station_lbl.set_tooltip_text(
                 f"{st.display_name} — {_('Show on map')}" if st.has_geo else st.display_name
             )
-            self._fav_btn.set_sensitive(True)
+            self._fav_btn.set_sensitive(not snap.is_on_demand)
             self._play_btn.set_sensitive(True)
             self._stop_btn.set_sensitive(snap.status not in ("stopped", "error"))
 
@@ -424,7 +495,8 @@ class NowPlayingBar(Gtk.Box):
             self._equalizer.set_playing(snap.status == "playing")
             if snap.status == "playing":
                 self._status_lbl.add_css_class("erm-live-dot")
-                self._status_lbl.set_text(f"● {_('LIVE')}" + (f" · {qual}" if qual else ""))
+                mode_lbl = _("ON DEMAND") if snap.is_on_demand else _("LIVE")
+                self._status_lbl.set_text(f"● {mode_lbl}" + (f" · {qual}" if qual else ""))
             elif snap.status == "connecting":
                 self._status_lbl.set_text(_("Connecting…"))
             elif snap.status == "buffering":
@@ -437,7 +509,12 @@ class NowPlayingBar(Gtk.Box):
             else:
                 self._status_lbl.set_text(qual)
 
-            if snap.stream_title:
+            if snap.is_on_demand and contrib is not None:
+                sub = " · ".join(p for p in (contrib.broadcaster, contrib.show_title) if p) or _("On-demand audio")
+                self._track_lbl.set_text(sub)
+                self._track_lbl.set_tooltip_text(f"{contrib.title}\n{sub}")
+                self._copy_btn.set_visible(self._on_copy_track is not None)
+            elif snap.stream_title:
                 self._track_lbl.set_text(snap.stream_title)
                 self._track_lbl.set_tooltip_text(f"{snap.stream_title}\n{_('Click to copy')}")
                 self._copy_btn.set_visible(self._on_copy_track is not None)
@@ -450,6 +527,30 @@ class NowPlayingBar(Gtk.Box):
                 self._track_lbl.set_text(fallback)
                 self._track_lbl.set_tooltip_text(fallback)
                 self._copy_btn.set_visible(self._on_copy_track is not None)
+
+            # On-demand seek bar
+            show_seek = snap.is_on_demand and (
+                snap.duration_sec > 0.0
+                or snap.position_sec > 0.0
+                or snap.status in ("playing", "paused", "buffering")
+            )
+            self._seek_row.set_visible(show_seek)
+            if show_seek:
+                dur = max(0.0, float(snap.duration_sec))
+                pos = max(0.0, float(snap.position_sec))
+                self._seek_duration = dur
+                hi = max(1.0, dur, pos)
+                if time.monotonic() >= self._seek_suppress_until:
+                    self._seek_scale.set_range(0.0, hi)
+                    self._seek_scale.set_value(min(pos, hi))
+                    if dur > 0.0:
+                        self._time_lbl.set_text(f"{format_duration(pos)} / {format_duration(dur)}")
+                    else:
+                        self._time_lbl.set_text(format_duration(pos))
+                can_seek = snap.status in ("playing", "paused", "buffering")
+                self._seek_scale.set_sensitive(can_seek)
+                self._seek_back_btn.set_sensitive(can_seek)
+                self._seek_fwd_btn.set_sensitive(can_seek)
 
         # Play / Pause / Connecting Spinner / Retry button
         self._play_btn.remove_css_class("playing")
