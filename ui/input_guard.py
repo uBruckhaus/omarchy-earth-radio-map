@@ -79,7 +79,12 @@ def guard_text_field(widget: Gtk.Widget, *, max_length: int = 160) -> None:
         if not text:
             return
         cur = editable.get_text() if hasattr(editable, "get_text") else ""
-        room = max(0, max_length - len(cur))
+        sel_len = 0
+        if hasattr(editable, "get_selection_bounds"):
+            bounds = editable.get_selection_bounds()
+            if bounds and bounds[0]:
+                sel_len = max(0, int(bounds[2]) - int(bounds[1]))
+        room = max(0, max_length - max(0, len(cur) - sel_len))
         if room <= 0:
             return
         snippet = text[:room]

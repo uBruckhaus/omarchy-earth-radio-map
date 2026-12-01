@@ -29,7 +29,7 @@ from radio.mpv_player import MpvPlayer, PlaybackSnapshot
 from radio.radio_browser import RadioBrowserClient
 from radio.seed_stations import build_seed_stations
 from radio.station import RadioStation, is_safe_stream_url
-from radio.stores import FavoritesStore, LastStationStore, SettingsStore
+from radio.stores import FavoritesStore, HistoryStore, LastStationStore, SettingsStore
 from radio.tile_cache import TileFetcher
 
 from .earth_globe import EarthGlobeWidget
@@ -57,6 +57,7 @@ class EarthRadioApp(Gtk.Application):
         set_language(self.settings_store.get("language", "auto"))
 
         self.favorites_store = FavoritesStore()
+        self.history_store = HistoryStore()
         self.last_station_store = LastStationStore()
         self.catalog_client = RadioBrowserClient()
         self.theme = ThemeManager(
@@ -77,6 +78,9 @@ class EarthRadioApp(Gtk.Application):
         self._filtered_stations: list[RadioStation] = list(self._all_stations)
         self._catalog_source = _("Built-in starter list")
         self._catalog_loading = False
+        self._catalog_offline = False
+        self._remote_searching = False
+        self._failed_uuids: set[str] = set()
 
         self._active_view_id: str = self.settings_store.get("last_view", "atlas")
         if self._active_view_id not in {v.id for v in VIEW_TABS}:
@@ -89,6 +93,7 @@ class EarthRadioApp(Gtk.Application):
         self._last_removed_fav: tuple[int, RadioStation] | None = None
         self._search_timer_id: int = 0
         self._vol_save_timer_id: int = 0
+        self._toast_timer_id: int = 0
         self._window_visible: bool = False
         self._last_snapshot: PlaybackSnapshot = self.player.snapshot()
         self._starttime = pidfile.process_starttime(os.getpid())
@@ -112,12 +117,16 @@ class EarthRadioApp(Gtk.Application):
         self._skin_menu_btn: Gtk.MenuButton | None = None
         self._hud_right: Gtk.Box | None = None
         self._hud_count_lbl: Gtk.Label | None = None
+        self._offline_btn: Gtk.Button | None = None
         self._scope_btn: Gtk.Button | None = None
         self._borders_btn: Gtk.Button | None = None
         self._rotate_btn: Gtk.Button | None = None
+        self._zoom_lbl: Gtk.Label | None = None
+        self._toast_lbl: Gtk.Label | None = None
         self._attr_lbl: Gtk.Label | None = None
         self._fav_toggle_btn: Gtk.Button | None = None
         self._drawer_toggle_btn: Gtk.Button | None = None
+        self._shortcuts_btn: Gtk.MenuButton | None = None
         self._gear_btn: Gtk.Button | None = None
 
         # Resizable columns: [favorites | map | station list]
@@ -208,6 +217,8 @@ class EarthRadioApp(Gtk.Application):
         if "--quit" in args:
             GLib.idle_add(self._quit_completely)
             return True
+        if "--resume" in args and self._last_snapshot.station is not None:
+            self._play_station(self._last_snapshot.station)
         if "--toggle-play" in args:
             self._toggle_play_pause()
             return from_startup
@@ -271,6 +282,7 @@ class EarthRadioApp(Gtk.Application):
         # Header action buttons
         fav_btn = Gtk.Button(label="★")
         fav_btn.add_css_class("erm-icon-btn")
+        fav_btn.set_focus_on_click(False)
         fav_btn.set_tooltip_text(_("Toggle favorites sidebar"))
         fav_btn.connect("clicked", lambda _b: self._toggle_favorites_panel())
         self._fav_toggle_btn = fav_btn
@@ -278,13 +290,23 @@ class EarthRadioApp(Gtk.Application):
 
         drawer_btn = Gtk.Button(label="☰")
         drawer_btn.add_css_class("erm-icon-btn")
+        drawer_btn.set_focus_on_click(False)
         drawer_btn.set_tooltip_text(_("Toggle station drawer"))
         drawer_btn.connect("clicked", lambda _b: self._toggle_station_drawer())
         self._drawer_toggle_btn = drawer_btn
         topbar.append(drawer_btn)
 
+        shortcuts_btn = Gtk.MenuButton(label="?")
+        shortcuts_btn.add_css_class("erm-icon-btn")
+        shortcuts_btn.set_focus_on_click(False)
+        shortcuts_btn.set_tooltip_text(_("Keyboard shortcuts (?)"))
+        shortcuts_btn.set_popover(self._build_shortcuts_popover())
+        self._shortcuts_btn = shortcuts_btn
+        topbar.append(shortcuts_btn)
+
         gear_btn = Gtk.Button(label="\U000F0493")
         gear_btn.add_css_class("erm-icon-btn")
+        gear_btn.set_focus_on_click(False)
         gear_btn.set_tooltip_text(_("Settings"))
         gear_btn.connect("clicked", lambda _b: self._set_settings_open(not self._settings_open))
         self._gear_btn = gear_btn
@@ -292,6 +314,7 @@ class EarthRadioApp(Gtk.Application):
 
         hide_btn = Gtk.Button(label="✕")
         hide_btn.add_css_class("erm-icon-btn")
+        hide_btn.set_focus_on_click(False)
         hide_btn.set_tooltip_text(_("Hide window (radio keeps playing)"))
         hide_btn.connect("clicked", lambda _b: self._hide_window())
         topbar.append(hide_btn)
@@ -307,6 +330,7 @@ class EarthRadioApp(Gtk.Application):
             icon = "🌐 " if view.is_globe else ("🗺 " if view.id == "world" else "")
             btn = Gtk.Button(label=f"{icon}{_(view.label_key)}")
             btn.add_css_class("erm-tab-btn")
+            btn.set_focus_on_click(False)
             btn.set_tooltip_text(f"{_(view.label_key)} (Ctrl+{view.shortcut_index})")
             btn.connect("clicked", lambda _b, vid=view.id: self._select_view(vid))
             self._tab_buttons[view.id] = btn
@@ -322,6 +346,7 @@ class EarthRadioApp(Gtk.Application):
         for cat in CATEGORIES:
             cbtn = Gtk.Button(label=_(cat.label_key))
             cbtn.add_css_class("erm-chip")
+            cbtn.set_focus_on_click(False)
             cbtn.connect("clicked", lambda _b, cid=cat.id: self._select_category(cid))
             self._cat_buttons[cat.id] = cbtn
             cat_bar.append(cbtn)
@@ -357,13 +382,16 @@ class EarthRadioApp(Gtk.Application):
         self._cols_inner = inner_cols
 
         self._favorites_panel = FavoritesPanel(
-            on_play=self._play_station,
+            on_play=self._play_and_focus_station,
             on_focus=self._focus_station,
             on_remove=self._remove_favorite,
             on_rename=self._rename_favorite,
             on_move=self._move_favorite,
             on_undo=self._undo_remove_favorite,
+            on_toggle_favorite=self._toggle_favorite,
+            on_clear_history=self._clear_history,
             on_open_website=self._open_station_website,
+            on_copy_stream_url=self._copy_stream_url,
             on_hide=self._toggle_favorites_panel,
         )
         self._favorites_panel.set_visible(bool(self.settings_store.get("favorites_open", True)))
@@ -385,6 +413,8 @@ class EarthRadioApp(Gtk.Application):
         self._globe = EarthGlobeWidget(
             on_play_station=self._play_station,
             on_select_cluster=self._on_cluster_selected,
+            on_clear_selection=self._clear_cluster_selection,
+            on_zoom_changed=self._on_zoom_changed,
         )
         self._globe.set_auto_rotate(bool(self.settings_store.get("auto_rotate", True)))
 
@@ -392,6 +422,8 @@ class EarthRadioApp(Gtk.Application):
             tile_fetcher=self.tile_fetcher,
             on_play_station=self._play_station,
             on_select_cluster=self._on_cluster_selected,
+            on_clear_selection=self._clear_cluster_selection,
+            on_zoom_changed=self._on_zoom_changed,
         )
         self._osm_map.set_show_borders(bool(self.settings_store.get("show_borders", True)))
 
@@ -403,11 +435,13 @@ class EarthRadioApp(Gtk.Application):
         inner_cols.set_start_child(overlay)
 
         self._station_drawer = StationDrawer(
-            on_play=self._play_station,
+            on_play=self._play_and_focus_station,
             on_focus=self._focus_station,
             on_toggle_favorite=self._toggle_favorite,
             on_clear_cluster=self._clear_cluster_selection,
+            on_reset_filters=self._reset_filters,
             on_open_website=self._open_station_website,
+            on_copy_stream_url=self._copy_stream_url,
             on_hide=self._toggle_station_drawer,
         )
         self._station_drawer.set_visible(bool(self.settings_store.get("drawer_open", True)))
@@ -440,6 +474,10 @@ class EarthRadioApp(Gtk.Application):
             on_surprise=self._surprise_me,
             on_volume_changed=self._on_volume_changed,
             on_toggle_mute=self._toggle_mute,
+            on_prev=lambda: self._step_station(-1),
+            on_next=lambda: self._step_station(1),
+            on_retry=self._retry_active_station,
+            on_copy_track=self._copy_active_track,
         )
         root.append(self._now_bar)
 
@@ -451,8 +489,9 @@ class EarthRadioApp(Gtk.Application):
         pointer.connect("event", self._on_window_pointer_event)
         win.add_controller(pointer)
 
-        # Keyboard controller
+        # Keyboard controller in CAPTURE phase so focused buttons never hijack Space/shortcuts
         key_ctrl = Gtk.EventControllerKey()
+        key_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         key_ctrl.connect("key-pressed", self._on_key_pressed)
         win.add_controller(key_ctrl)
 
@@ -462,10 +501,55 @@ class EarthRadioApp(Gtk.Application):
         self._select_view(self._active_view_id, animate=False)
         self._select_category("all")
         self._refresh_favorites_ui()
+        self._refresh_history_ui()
         self._update_catalog_info()
 
+    def _build_shortcuts_popover(self) -> Gtk.Popover:
+        pop = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(10)
+        box.set_margin_bottom(10)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+
+        hdr = Gtk.Label(label=_("KEYBOARD SHORTCUTS"))
+        hdr.add_css_class("erm-section-title")
+        hdr.set_xalign(0.0)
+        box.append(hdr)
+
+        pairs = [
+            ("Space", _("Play / Pause")),
+            ("S", _("Stop")),
+            ("M", _("Mute / Unmute")),
+            ("[  /  ]", _("Previous / Next station")),
+            ("R", _("Surprise me")),
+            ("F", _("Favorite")),
+            ("C", _("Copy song title")),
+            ("1–9", _("Play favorite slot")),
+            ("Ctrl+1–8", _("Switch map tab")),
+            ("/  ·  Ctrl+F", _("Search stations")),
+            ("B", _("Toggle borders")),
+            ("0  ·  Home", _("Reset view")),
+            ("+  /  −", _("Zoom in / out")),
+            ("Esc", _("Clear or hide window")),
+        ]
+        for key_txt, desc_txt in pairs:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            k = Gtk.Label(label=key_txt)
+            k.add_css_class("erm-kbd")
+            k.set_xalign(0.5)
+            d = Gtk.Label(label=desc_txt)
+            d.add_css_class("erm-station-meta")
+            d.set_xalign(0.0)
+            d.set_hexpand(True)
+            row.append(k)
+            row.append(d)
+            box.append(row)
+        pop.set_child(box)
+        return pop
+
     def _attach_map_hud(self, overlay: Gtk.Overlay) -> None:
-        # Top-left HUD: station counter + continent scope toggle
+        # Top-left HUD: station counter + offline retry chip + continent scope toggle
         tl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tl.set_halign(Gtk.Align.START)
         tl.set_valign(Gtk.Align.START)
@@ -476,8 +560,18 @@ class EarthRadioApp(Gtk.Application):
         self._hud_count_lbl.add_css_class("erm-hud-pill")
         tl.append(self._hud_count_lbl)
 
+        offline_btn = Gtk.Button(label=_("Offline · Retry"))
+        offline_btn.add_css_class("erm-hud-btn")
+        offline_btn.set_focus_on_click(False)
+        offline_btn.set_tooltip_text(_("Could not reach Radio Browser — click to retry"))
+        offline_btn.set_visible(False)
+        offline_btn.connect("clicked", lambda _b: self._load_catalog_async(force_refresh=True))
+        self._offline_btn = offline_btn
+        tl.append(offline_btn)
+
         scope_btn = Gtk.Button(label=_("Continent only"))
         scope_btn.add_css_class("erm-hud-btn")
+        scope_btn.set_focus_on_click(False)
         scope_btn.set_tooltip_text(_("Toggle between this continent's stations and all global stations"))
         scope_btn.connect("clicked", lambda _b: self._toggle_continent_scope())
         scope_btn.set_visible(False)
@@ -497,6 +591,7 @@ class EarthRadioApp(Gtk.Application):
         for sk in MAP_SKINS:
             sbtn = Gtk.Button(label=_(sk.label_key))
             sbtn.add_css_class("erm-skin-btn")
+            sbtn.set_focus_on_click(False)
             sbtn.set_tooltip_text(sk.attribution)
             sbtn.connect("clicked", lambda _b, sid=sk.id: self._select_skin(sid))
             self._skin_buttons[sk.id] = sbtn
@@ -507,12 +602,14 @@ class EarthRadioApp(Gtk.Application):
 
         skin_menu_btn = Gtk.MenuButton()
         skin_menu_btn.add_css_class("erm-hud-btn")
+        skin_menu_btn.set_focus_on_click(False)
         skin_menu_btn.set_tooltip_text(_("Map skin"))
         skin_pop = Gtk.Popover()
         pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         for sk in MAP_SKINS:
             mbtn = Gtk.Button(label=_(sk.label_key))
             mbtn.add_css_class("erm-btn")
+            mbtn.set_focus_on_click(False)
             mbtn.set_tooltip_text(sk.attribution)
             mbtn.connect(
                 "clicked",
@@ -527,16 +624,26 @@ class EarthRadioApp(Gtk.Application):
 
         borders_btn = Gtk.Button(label=_("Borders"))
         borders_btn.add_css_class("erm-hud-btn")
-        borders_btn.set_tooltip_text(_("Show or hide country border lines"))
+        borders_btn.set_focus_on_click(False)
+        borders_btn.set_tooltip_text(_("Show or hide country border lines (B)"))
         borders_btn.connect("clicked", lambda _b: self._toggle_borders())
         self._borders_btn = borders_btn
         tr.append(borders_btn)
         self._hud_right = tr
         overlay.add_overlay(tr)
 
+        # Bottom-center toast notification (e.g. Copied!, Screenshot saved)
+        toast = Gtk.Label(label="")
+        toast.add_css_class("erm-toast")
+        toast.set_halign(Gtk.Align.CENTER)
+        toast.set_valign(Gtk.Align.END)
+        toast.set_margin_bottom(14)
+        toast.set_can_target(False)
+        toast.set_visible(False)
+        self._toast_lbl = toast
+        overlay.add_overlay(toast)
+
         # Bottom-left HUD: Map attribution
-        # (in a full-width strip that stops left of the zoom buttons, so a long
-        # attribution shortens with "…" instead of running under them)
         attr_strip = Gtk.Box()
         attr_strip.set_halign(Gtk.Align.FILL)
         attr_strip.set_valign(Gtk.Align.END)
@@ -552,33 +659,43 @@ class EarthRadioApp(Gtk.Application):
         self._attr_lbl = attr
         overlay.add_overlay(attr_strip)
 
-        # Bottom-right HUD: Zoom +, Zoom -, Reset View, Auto-Rotate
+        # Bottom-right HUD: Zoom indicator + Zoom +, Zoom -, Reset View, Auto-Rotate
         br = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         br.set_halign(Gtk.Align.END)
         br.set_valign(Gtk.Align.END)
         br.set_margin_bottom(12)
         br.set_margin_end(12)
 
+        zoom_lbl = Gtk.Label(label="1.1×")
+        zoom_lbl.add_css_class("erm-zoom-pill")
+        zoom_lbl.set_halign(Gtk.Align.CENTER)
+        self._zoom_lbl = zoom_lbl
+        br.append(zoom_lbl)
+
         zin = Gtk.Button(label="+")
         zin.add_css_class("erm-hud-btn")
+        zin.set_focus_on_click(False)
         zin.set_tooltip_text(_("Zoom in (+)"))
         zin.connect("clicked", lambda _b: self._zoom_in())
         br.append(zin)
 
         zout = Gtk.Button(label="−")
         zout.add_css_class("erm-hud-btn")
+        zout.set_focus_on_click(False)
         zout.set_tooltip_text(_("Zoom out (-)"))
         zout.connect("clicked", lambda _b: self._zoom_out())
         br.append(zout)
 
         rst = Gtk.Button(label="⌖")
         rst.add_css_class("erm-hud-btn")
-        rst.set_tooltip_text(_("Reset view"))
+        rst.set_focus_on_click(False)
+        rst.set_tooltip_text(_("Reset view (0)"))
         rst.connect("clicked", lambda _b: self._reset_current_view())
         br.append(rst)
 
         rot = Gtk.Button(label="↻")
         rot.add_css_class("erm-hud-btn")
+        rot.set_focus_on_click(False)
         rot.set_tooltip_text(_("Toggle Atlas idle rotation"))
         rot.connect("clicked", lambda _b: self._toggle_auto_rotate())
         self._rotate_btn = rot
@@ -672,6 +789,7 @@ class EarthRadioApp(Gtk.Application):
 
         self.settings_store.set("last_view", view.id)
         self._update_attribution()
+        self._update_zoom_pill()
         self._apply_filters()
         self._sync_view_tickers()
 
@@ -812,12 +930,64 @@ class EarthRadioApp(Gtk.Application):
                 auto_rotate=auto_rotate,
             )
 
+    def _on_zoom_changed(self, _zoom: float) -> None:
+        self._update_zoom_pill()
+
+    def _update_zoom_pill(self) -> None:
+        if self._zoom_lbl is None:
+            return
+        view = view_from_id(self._active_view_id)
+        if view.is_globe and self._globe is not None:
+            self._zoom_lbl.set_text(f"{self._globe.camera.zoom:.1f}×")
+        elif self._osm_map is not None:
+            self._zoom_lbl.set_text(f"z{int(round(self._osm_map.zoom))}")
+
+    def _show_toast(self, message: str, duration_ms: int = 2200) -> None:
+        if self._toast_lbl is None:
+            return
+        if self._toast_timer_id:
+            GLib.source_remove(self._toast_timer_id)
+            self._toast_timer_id = 0
+        self._toast_lbl.set_text(message)
+        self._toast_lbl.set_visible(True)
+        self._toast_timer_id = GLib.timeout_add(duration_ms, self._hide_toast)
+
+    def _hide_toast(self) -> bool:
+        self._toast_timer_id = 0
+        if self._toast_lbl is not None:
+            self._toast_lbl.set_visible(False)
+        return False
+
+    def _copy_to_clipboard(self, text: str, feedback: str) -> None:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        display = Gdk.Display.get_default()
+        if display is not None:
+            try:
+                display.get_clipboard().set(cleaned)
+                self._show_toast(feedback)
+            except Exception:
+                pass
+
+    def _copy_active_track(self) -> None:
+        snap = self._last_snapshot
+        if snap.station is None:
+            return
+        text = snap.stream_title or snap.station.display_name
+        self._copy_to_clipboard(text, _("Copied: {0}").format(text[:48]))
+
+    def _copy_stream_url(self, station: RadioStation) -> None:
+        if is_safe_stream_url(station.stream_url):
+            self._copy_to_clipboard(station.stream_url, _("Stream URL copied"))
+
     def _zoom_in(self) -> None:
         view = view_from_id(self._active_view_id)
         if view.is_globe and self._globe is not None:
             self._globe.zoom_by(1.28)
         elif self._osm_map is not None:
             self._osm_map.zoom_by(1.0)
+        self._update_zoom_pill()
 
     def _zoom_out(self) -> None:
         view = view_from_id(self._active_view_id)
@@ -825,6 +995,7 @@ class EarthRadioApp(Gtk.Application):
             self._globe.zoom_by(1.0 / 1.28)
         elif self._osm_map is not None:
             self._osm_map.zoom_by(-1.0)
+        self._update_zoom_pill()
 
     def _reset_current_view(self) -> None:
         view = view_from_id(self._active_view_id)
@@ -833,6 +1004,7 @@ class EarthRadioApp(Gtk.Application):
             self._globe.reset_view()
         elif self._osm_map is not None:
             self._osm_map.fly_to(view.center_lat, view.center_lon, zoom=view.osm_zoom, duration=0.5)
+        self._update_zoom_pill()
         self._refresh_drawer()
 
     # --- Catalog, Search & Filters ---
@@ -841,45 +1013,62 @@ class EarthRadioApp(Gtk.Application):
         if self._catalog_loading:
             return
         self._catalog_loading = True
+        self._catalog_offline = False
+        if self._offline_btn is not None:
+            self._offline_btn.set_visible(False)
         self._update_catalog_info()
 
         def worker() -> None:
             completed = False
+            got_any_online = False
             try:
                 seeds = build_seed_stations()
                 if not force_refresh:
                     cached, fresh = self.catalog_client.load_cached_catalog(allow_stale=True)
                     if cached:
+                        got_any_online = True
                         merged = merge_stations(cached, seeds)
                         GLib.idle_add(
                             self._on_catalog_loaded,
                             merged,
                             _("Cached directory"),
                             fresh,
+                            False,
                         )
                         if fresh:
                             completed = True
                             return
                 live = self.catalog_client.fetch_world_catalog()
                 if live:
+                    got_any_online = True
                     merged = merge_stations(live, seeds)
-                    GLib.idle_add(self._on_catalog_loaded, merged, _("Live directory"), True)
+                    GLib.idle_add(self._on_catalog_loaded, merged, _("Live directory"), True, False)
                     completed = True
             except Exception:
                 pass
             finally:
                 if not completed:
-                    GLib.idle_add(self._on_catalog_loaded, None, None, True)
+                    GLib.idle_add(self._on_catalog_loaded, None, None, True, not got_any_online)
 
         threading.Thread(target=worker, name="catalog-loader", daemon=True).start()
 
-    def _on_catalog_loaded(self, stations: list[RadioStation] | None, source: str | None, done: bool) -> bool:
+    def _on_catalog_loaded(
+        self,
+        stations: list[RadioStation] | None,
+        source: str | None,
+        done: bool,
+        offline: bool = False,
+    ) -> bool:
+        if done:
+            self._catalog_loading = False
+            self._catalog_offline = bool(offline)
         if stations is not None and source is not None:
             self._all_stations = stations
             self._catalog_source = source
-            self._apply_filters()
-        if done:
-            self._catalog_loading = False
+            self._selected_cluster = None
+        if self._offline_btn is not None:
+            self._offline_btn.set_visible(self._catalog_offline)
+        self._apply_filters()
         self._update_catalog_info()
         return False
 
@@ -899,6 +1088,22 @@ class EarthRadioApp(Gtk.Application):
                 btn.remove_css_class("active")
         self._apply_filters()
 
+    def _reset_filters(self) -> None:
+        self._active_category = "all"
+        self._selected_cluster = None
+        self._remote_hits = []
+        self._remote_searching = False
+        if self._search_entry is not None and self._search_entry.get_text():
+            self._search_entry.set_text("")
+        else:
+            self._search_query = ""
+        for cid, btn in self._cat_buttons.items():
+            if cid == "all":
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+        self._apply_filters()
+
     def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
         self._search_query = entry.get_text().strip()
         self._selected_cluster = None
@@ -907,13 +1112,22 @@ class EarthRadioApp(Gtk.Application):
             self._search_timer_id = 0
         if len(self._search_query) < 3:
             self._remote_hits = []
+            self._remote_searching = False
         else:
+            self._remote_searching = True
             self._search_timer_id = GLib.timeout_add(450, self._trigger_remote_search)
+        if len(self._search_query) >= 2 and self._station_drawer is not None and not self._station_drawer.get_visible():
+            self._station_drawer.set_visible(True)
+            self.settings_store.set("drawer_open", True)
+            self._refresh_toggle_buttons()
+            self._schedule_column_apply()
         self._apply_filters()
 
     def _on_search_submit(self, entry: Gtk.SearchEntry) -> None:
         self._search_query = entry.get_text().strip()
         if len(self._search_query) >= 2:
+            self._remote_searching = True
+            self._refresh_drawer()
             self._trigger_remote_search()
 
     def _trigger_remote_search(self) -> bool:
@@ -921,7 +1135,12 @@ class EarthRadioApp(Gtk.Application):
         q = self._search_query
         cat = self._active_category
         if len(q) < 2:
+            self._remote_searching = False
+            self._refresh_drawer()
             return False
+
+        self._remote_searching = True
+        self._refresh_drawer()
 
         def worker() -> None:
             hits = self.catalog_client.search_remote(q, tag=cat if cat != "all" else None, limit=60)
@@ -933,6 +1152,7 @@ class EarthRadioApp(Gtk.Application):
     def _on_remote_search_done(self, query: str, hits: list[RadioStation]) -> bool:
         if query != self._search_query:
             return False
+        self._remote_searching = False
         self._remote_hits = hits
         self._apply_filters()
         return False
@@ -972,6 +1192,7 @@ class EarthRadioApp(Gtk.Application):
             self._station_drawer.set_visible(True)
             self.settings_store.set("drawer_open", True)
             self._refresh_toggle_buttons()
+            self._schedule_column_apply()
         self._refresh_drawer()
 
     def _clear_cluster_selection(self) -> None:
@@ -996,6 +1217,8 @@ class EarthRadioApp(Gtk.Application):
                 favorite_uuids=fav_ids,
                 active_uuid=active_uuid,
                 is_cluster=True,
+                searching=False,
+                has_filters=False,
             )
             return
 
@@ -1014,22 +1237,59 @@ class EarthRadioApp(Gtk.Application):
             favorite_uuids=fav_ids,
             active_uuid=active_uuid,
             is_cluster=False,
+            searching=self._remote_searching,
+            has_filters=bool(self._search_query or self._active_category != "all"),
         )
 
     # --- Playback & Status ---
 
     def _play_station(self, station: RadioStation) -> None:
         self.last_station_store.save(station)
+        self.history_store.record(station)
+        self._refresh_history_ui()
         self.player.play(station)
         threading.Thread(
             target=self.catalog_client.report_click, args=(station.uuid,), daemon=True
         ).start()
+
+    def _play_and_focus_station(self, station: RadioStation) -> None:
+        self._play_station(station)
+        self._focus_station(station)
+
+    def _retry_active_station(self) -> None:
+        st = self._last_snapshot.station
+        if st is not None:
+            self._failed_uuids.discard(st.uuid)
+            self._play_station(st)
+
+    def _step_station(self, delta: int) -> None:
+        """Surf to Previous (-1) or Next (+1) station in the active list context."""
+        active = self._last_snapshot.station
+        favs = self.favorites_store.items
+        if self._selected_cluster is not None and len(self._selected_cluster.stations) > 1:
+            pool = list(self._selected_cluster.stations)
+        elif active is not None and any(f.uuid == active.uuid for f in favs) and len(favs) > 1:
+            pool = favs
+        else:
+            pool = list(self._filtered_stations) or list(self._all_stations)
+        if not pool:
+            return
+        if active is None:
+            choice = pool[0]
+        else:
+            idx = next((i for i, s in enumerate(pool) if s.uuid == active.uuid), -1)
+            choice = pool[0] if idx < 0 else pool[(idx + delta) % len(pool)]
+        self._play_and_focus_station(choice)
 
     def _toggle_play_pause(self) -> None:
         if self._last_snapshot.is_active:
             self.player.pause()
         elif self._last_snapshot.station is not None:
             self._play_station(self._last_snapshot.station)
+        elif self._filtered_stations:
+            self._play_and_focus_station(self._filtered_stations[0])
+        elif self._all_stations:
+            self._play_and_focus_station(self._all_stations[0])
         else:
             self.player.toggle_play_pause()
 
@@ -1037,12 +1297,17 @@ class EarthRadioApp(Gtk.Application):
         self.player.stop()
 
     def _surprise_me(self) -> None:
-        pool = [s for s in self._filtered_stations if s.has_geo] or self._all_stations
-        if not pool:
+        base_pool = [s for s in self._filtered_stations if s.has_geo] or self._all_stations
+        if not base_pool:
             return
-        choice = random.choice(pool)
-        self._play_station(choice)
-        self._focus_station(choice)
+        active_uuid = self._last_snapshot.station.uuid if self._last_snapshot.station else None
+        candidates = [
+            s for s in base_pool if s.uuid != active_uuid and s.uuid not in self._failed_uuids
+        ]
+        if not candidates:
+            candidates = [s for s in base_pool if s.uuid != active_uuid] or base_pool
+        choice = random.choice(candidates)
+        self._play_and_focus_station(choice)
 
     def _focus_station(self, station: RadioStation) -> None:
         if not station.has_geo or station.lat is None or station.lon is None:
@@ -1085,6 +1350,7 @@ class EarthRadioApp(Gtk.Application):
     def _save_volume_debounced(self, vol: int) -> bool:
         self._vol_save_timer_id = 0
         self.settings_store.set("volume", vol)
+        self._publish_status()
         return False
 
     def _toggle_mute(self) -> None:
@@ -1096,8 +1362,17 @@ class EarthRadioApp(Gtk.Application):
         GLib.idle_add(self._apply_playback_snapshot, snap)
 
     def _apply_playback_snapshot(self, snap: PlaybackSnapshot) -> bool:
+        prev = self._last_snapshot
         self._last_snapshot = snap
         active_st = snap.station
+        if active_st is not None:
+            if snap.status == "error":
+                self._failed_uuids.add(active_st.uuid)
+            elif snap.status == "playing":
+                self._failed_uuids.discard(active_st.uuid)
+                if snap.stream_title and self.history_store.update_track(active_st.uuid, snap.stream_title):
+                    self._refresh_history_ui()
+
         is_fav = bool(active_st and self.favorites_store.is_favorite(active_st.uuid))
         if self._now_bar is not None:
             self._now_bar.update(snap, is_favorite=is_fav)
@@ -1112,7 +1387,16 @@ class EarthRadioApp(Gtk.Application):
                 favorite_uuids={s.uuid for s in self.favorites_store.items},
                 active_uuid=active_st.uuid if active_st else None,
             )
-        self._publish_status()
+        # Skip immediate disk write when only volume moved during a slider drag
+        only_vol = (
+            prev.status == snap.status
+            and prev.station == snap.station
+            and prev.stream_title == snap.stream_title
+            and prev.muted == snap.muted
+            and prev.volume != snap.volume
+        )
+        if not only_vol:
+            self._publish_status()
         return False
 
     def _publish_status(self) -> None:
@@ -1123,8 +1407,11 @@ class EarthRadioApp(Gtk.Application):
         pidfile.write_status(
             {
                 "running": True,
+                "status": snap.status,
                 "playing": snap.status == "playing",
                 "connecting": snap.status in ("connecting", "buffering"),
+                "error": snap.status == "error",
+                "muted": snap.muted,
                 "station": station_name[:120],
                 "title": title[:160],
                 "pid": os.getpid(),
@@ -1132,7 +1419,16 @@ class EarthRadioApp(Gtk.Application):
             }
         )
 
-    # --- Favorites actions ---
+    # --- Favorites & History actions ---
+
+    def _refresh_history_ui(self) -> None:
+        if self._favorites_panel is not None:
+            active_uuid = self._last_snapshot.station.uuid if self._last_snapshot.station else None
+            self._favorites_panel.set_history(self.history_store.items, active_uuid)
+
+    def _clear_history(self) -> None:
+        self.history_store.clear()
+        self._refresh_history_ui()
 
     def _refresh_favorites_ui(self) -> None:
         items = self.favorites_store.items
@@ -1152,8 +1448,11 @@ class EarthRadioApp(Gtk.Application):
             )
 
     def _toggle_favorite(self, station: RadioStation) -> None:
-        self.favorites_store.toggle(station)
-        self._refresh_favorites_ui()
+        if self.favorites_store.is_favorite(station.uuid):
+            self._remove_favorite(station.uuid)
+        else:
+            self.favorites_store.add(station)
+            self._refresh_favorites_ui()
 
     def _toggle_active_favorite(self) -> None:
         if self._last_snapshot.station is not None:
@@ -1179,7 +1478,25 @@ class EarthRadioApp(Gtk.Application):
 
     def _rename_favorite(self, uuid: str, nickname: str) -> None:
         self.favorites_store.rename(uuid, nickname)
+        self.history_store.rename_station(uuid, nickname)
+        updated = self.favorites_store.get(uuid)
+        if updated is not None and self._last_snapshot.station is not None and self._last_snapshot.station.uuid == uuid:
+            self.last_station_store.save(updated)
+            if not self.player.update_station_label(uuid, nickname):
+                snap = self._last_snapshot
+                self._last_snapshot = PlaybackSnapshot(
+                    status=snap.status,
+                    station=updated,
+                    stream_title=snap.stream_title,
+                    live_codec=snap.live_codec,
+                    live_bitrate=snap.live_bitrate,
+                    volume=snap.volume,
+                    muted=snap.muted,
+                    error_message=snap.error_message,
+                )
         self._refresh_favorites_ui()
+        self._refresh_history_ui()
+        self._publish_status()
 
     def _move_favorite(self, from_idx: int, to_idx: int) -> None:
         self.favorites_store.move(from_idx, to_idx)
@@ -1230,9 +1547,9 @@ class EarthRadioApp(Gtk.Application):
 
     def _column_targets(self, total: int, left_vis: bool, right_vis: bool,
                         hl: int, hr: int) -> tuple[int, int]:
-        """Pixel widths for the side columns; unset ones default to a third."""
-        left = self._left_w or total // 3
-        right = self._right_w or total // 3
+        """Pixel widths for the side columns; unset ones give the map generous space."""
+        left = self._left_w or min(256, max(FAVORITES_MIN_WIDTH, total // 5))
+        right = self._right_w or min(310, max(DRAWER_MIN_WIDTH, total // 4))
         left = max(FAVORITES_MIN_WIDTH, left) if left_vis else 0
         right = max(DRAWER_MIN_WIDTH, right) if right_vis else 0
         room = total - (hl if left_vis else 0) - (hr if right_vis else 0) - CENTER_MIN_WIDTH
@@ -1269,6 +1586,8 @@ class EarthRadioApp(Gtk.Application):
             self._cols_applying = False
         center_w = total - (left + hl if left_vis else 0) - (right + hr if right_vis else 0)
         self._update_skin_hud_mode(center_w)
+        if self._now_bar is not None:
+            self._now_bar.set_compact(total < 740)
         return True
 
     def _on_window_pointer_event(self, ctrl: Gtk.EventControllerLegacy, _event) -> bool:
@@ -1343,9 +1662,20 @@ class EarthRadioApp(Gtk.Application):
 
     def _reexec_for_language(self) -> None:
         signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+        if self._window is not None:
+            w, h = self._window.get_width(), self._window.get_height()
+            if w >= 560 and h >= 420:
+                self.settings_store.set("window_size", [w, h])
+        if self._cols_save_id:
+            GLib.source_remove(self._cols_save_id)
+            self._save_column_widths()
+        was_active = self._last_snapshot.is_active
         self.player.dispose()
         self.tile_fetcher.shutdown()
-        os.execv(sys.executable, [sys.executable, sys.argv[0], "--page", "settings"])
+        argv = [sys.executable, sys.argv[0], "--page", "settings"]
+        if was_active:
+            argv.append("--resume")
+        os.execv(sys.executable, argv)
 
     def _on_theme_poll(self) -> bool:
         self.theme.poll_reload()
@@ -1374,9 +1704,17 @@ class EarthRadioApp(Gtk.Application):
 
     def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, state: Gdk.ModifierType) -> bool:
         ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+        alt = bool(state & Gdk.ModifierType.ALT_MASK)
 
         if ctrl and keyval in (Gdk.KEY_q, Gdk.KEY_Q):
             self._quit_completely()
+            return True
+
+        # Ctrl+F focuses search bar from anywhere
+        if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F) and self._search_entry is not None:
+            if self._settings_open:
+                self._set_settings_open(False)
+            self._search_entry.grab_focus()
             return True
 
         # Ctrl+1..8 switch Atlas 3D / World / Continents
@@ -1387,10 +1725,23 @@ class EarthRadioApp(Gtk.Application):
                 return True
 
         if keyval == Gdk.KEY_F12 and bool(self.settings_store.get("screenshots", True)):
-            threading.Thread(target=screenshots.capture_active_window, daemon=True).start()
+            def _snap() -> None:
+                saved = screenshots.capture_active_window()
+                if saved:
+                    GLib.idle_add(self._show_toast, _("Screenshot saved"))
+            threading.Thread(target=_snap, daemon=True).start()
             return True
 
         if keyval == Gdk.KEY_Escape:
+            # First clear/unfocus any active search/text input so Esc never hides the window unexpectedly
+            if self._favorites_panel is not None and self._favorites_panel.clear_search_or_unfocus():
+                return True
+            if self._entry_has_focus():
+                if self._search_entry is not None and self._search_query:
+                    self._search_entry.set_text("")
+                if self._window is not None:
+                    self._window.set_focus(None)
+                return True
             if self._settings_open:
                 self._set_settings_open(False)
                 return True
@@ -1416,6 +1767,15 @@ class EarthRadioApp(Gtk.Application):
             self._search_entry.grab_focus()
             return True
 
+        if keyval == Gdk.KEY_question and self._shortcuts_btn is not None:
+            pop = self._shortcuts_btn.get_popover()
+            if pop is not None:
+                if pop.get_visible():
+                    pop.popdown()
+                else:
+                    pop.popup()
+                return True
+
         if self._settings_open:
             return False
 
@@ -1423,16 +1783,53 @@ class EarthRadioApp(Gtk.Application):
             self._toggle_play_pause()
             return True
 
+        if keyval in (Gdk.KEY_s, Gdk.KEY_S):
+            self._stop_playback()
+            return True
+
+        if keyval in (Gdk.KEY_m, Gdk.KEY_M):
+            self._toggle_mute()
+            return True
+
+        if keyval in (Gdk.KEY_r, Gdk.KEY_R):
+            self._surprise_me()
+            return True
+
         if keyval in (Gdk.KEY_f, Gdk.KEY_F):
             self._toggle_active_favorite()
             return True
 
-        # 1..9 quick-play favorites
+        if keyval in (Gdk.KEY_c, Gdk.KEY_C):
+            self._copy_active_track()
+            return True
+
+        if keyval in (Gdk.KEY_b, Gdk.KEY_B):
+            if not view_from_id(self._active_view_id).is_globe:
+                self._toggle_borders()
+                return True
+
+        if keyval in (Gdk.KEY_0, Gdk.KEY_KP_0, Gdk.KEY_Home):
+            self._reset_current_view()
+            return True
+
+        if keyval in (Gdk.KEY_bracketleft, Gdk.KEY_p, Gdk.KEY_P) or (alt and keyval == Gdk.KEY_Left):
+            self._step_station(-1)
+            return True
+
+        if keyval in (Gdk.KEY_bracketright, Gdk.KEY_n, Gdk.KEY_N) or (alt and keyval == Gdk.KEY_Right):
+            self._step_station(1)
+            return True
+
+        # 1..9 (top row and numpad) quick-play favorites
+        slot_num = 0
         if Gdk.KEY_1 <= keyval <= Gdk.KEY_9:
-            slot_st = self.favorites_store.slot(keyval - Gdk.KEY_0)
+            slot_num = keyval - Gdk.KEY_0
+        elif Gdk.KEY_KP_1 <= keyval <= Gdk.KEY_KP_9:
+            slot_num = keyval - Gdk.KEY_KP_0
+        if 1 <= slot_num <= 9:
+            slot_st = self.favorites_store.slot(slot_num)
             if slot_st is not None:
-                self._play_station(slot_st)
-                self._focus_station(slot_st)
+                self._play_and_focus_station(slot_st)
                 return True
 
         if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):

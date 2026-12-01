@@ -55,6 +55,7 @@ MAP_SKINS: tuple[MapSkin, ...] = (
         globe_halo="#3882f6",
         base_cache="esri_dark",
         overlay_cache="esri_dark_labels",
+        hidpi_base=True,
     ),
     MapSkin(
         id="osm",
@@ -94,6 +95,7 @@ MAP_SKINS: tuple[MapSkin, ...] = (
         globe_halo="#93c5fd",
         base_cache="esri_light",
         overlay_cache="esri_light_labels",
+        hidpi_base=True,
     ),
     MapSkin(
         id="satellite",

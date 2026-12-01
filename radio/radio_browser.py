@@ -15,7 +15,7 @@ from pathlib import Path
 from .paths import MAX_JSON_BYTES, atomic_write_json, cache_dir, read_json_file
 from .station import RadioStation
 
-USER_AGENT = "EarthRadioMap/0.1.1 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.2.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 FALLBACK_MIRRORS = (
     "de1.api.radio-browser.info",
     "fi1.api.radio-browser.info",
@@ -182,24 +182,43 @@ class RadioBrowserClient:
         q = query.strip()
         if not q:
             return []
+        capped_limit = max(1, min(limit, 100))
         params = {
             "hidebroken": "true",
             "order": "votes",
             "reverse": "true",
-            "limit": str(max(1, min(limit, 100))),
+            "limit": str(capped_limit),
             "name": q,
         }
         if tag and tag != "all":
             params["tag"] = tag
         qs = urllib.parse.urlencode(params)
         raw = self._get_json(f"/json/stations/search?{qs}", timeout=10.0)
-        if not isinstance(raw, list):
-            return []
         out: list[RadioStation] = []
-        for entry in raw:
-            st = RadioStation.from_api_dict(entry)
-            if st is not None:
-                out.append(st)
+        seen: set[str] = set()
+        if isinstance(raw, list):
+            for entry in raw:
+                st = RadioStation.from_api_dict(entry)
+                if st is not None and st.uuid not in seen:
+                    seen.add(st.uuid)
+                    out.append(st)
+
+        # Fallback tag search when name lookup returns few hits (finds genres, cities, styles)
+        if len(out) < 10 and (not tag or tag == "all"):
+            tag_params = {
+                "hidebroken": "true",
+                "order": "votes",
+                "reverse": "true",
+                "limit": str(max(10, capped_limit - len(out))),
+                "tag": q.lower(),
+            }
+            tag_raw = self._get_json(f"/json/stations/search?{urllib.parse.urlencode(tag_params)}", timeout=8.0)
+            if isinstance(tag_raw, list):
+                for entry in tag_raw:
+                    st = RadioStation.from_api_dict(entry)
+                    if st is not None and st.uuid not in seen:
+                        seen.add(st.uuid)
+                        out.append(st)
         return out
 
     def report_click(self, uuid: str) -> None:

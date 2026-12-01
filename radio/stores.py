@@ -1,13 +1,16 @@
-"""Persistent user stores: Favorites, Settings, and Last Station."""
+"""Persistent user stores: Favorites, Recently Played History, Settings, and Last Station."""
 
 from __future__ import annotations
 
+import math
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from .map_skins import VALID_SKIN_IDS
 from .paths import atomic_write_json, config_dir, read_json_file
-from .station import RadioStation
+from .station import RadioStation, sanitize_text
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "language": "auto",
@@ -161,11 +164,130 @@ class FavoritesStore:
         self.save()
         return True
 
+    def get(self, uuid: str) -> RadioStation | None:
+        for st in self._items:
+            if st.uuid == uuid:
+                return st
+        return None
+
     def slot(self, number_1_to_9: int) -> RadioStation | None:
         idx = number_1_to_9 - 1
         if 0 <= idx < len(self._items):
             return self._items[idx]
         return None
+
+
+@dataclass(frozen=True)
+class HistoryEntry:
+    station: RadioStation
+    last_title: str = ""
+    played_at: int = 0
+
+
+MAX_HISTORY_ITEMS = 25
+
+
+class HistoryStore:
+    """Persisted Recently Played station history (newest first, max 25 items)."""
+
+    def __init__(self, path: Path | None = None, *, max_items: int = MAX_HISTORY_ITEMS) -> None:
+        self._path = path or (config_dir() / "history.json")
+        self._max_items = max(1, int(max_items))
+        self._items: list[HistoryEntry] = []
+        self.load()
+
+    @property
+    def items(self) -> list[HistoryEntry]:
+        return list(self._items)
+
+    def load(self) -> list[HistoryEntry]:
+        raw = read_json_file(self._path)
+        out: list[HistoryEntry] = []
+        seen: set[str] = set()
+        if isinstance(raw, list):
+            for entry in raw:
+                if not isinstance(entry, dict):
+                    continue
+                st_dict = entry.get("station") if isinstance(entry.get("station"), dict) else entry
+                st = RadioStation.from_api_dict(st_dict)
+                if st is None or st.uuid in seen:
+                    continue
+                seen.add(st.uuid)
+                last_title = sanitize_text(entry.get("last_title") or "", 180)
+                raw_ts = entry.get("played_at")
+                if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(raw_ts):
+                    played_at = max(0, int(raw_ts))
+                else:
+                    played_at = 0
+                out.append(HistoryEntry(station=st, last_title=last_title, played_at=played_at))
+                if len(out) >= self._max_items:
+                    break
+        self._items = out
+        return list(self._items)
+
+    def save(self) -> None:
+        payload = [
+            {
+                "station": e.station.to_dict(),
+                "last_title": e.last_title,
+                "played_at": e.played_at,
+            }
+            for e in self._items
+        ]
+        try:
+            atomic_write_json(self._path, payload, mode=0o600)
+        except OSError:
+            pass
+
+    def record(self, station: RadioStation, *, last_title: str = "") -> None:
+        prev_title = ""
+        for idx, existing in enumerate(self._items):
+            if existing.station.uuid == station.uuid:
+                prev_title = existing.last_title
+                self._items.pop(idx)
+                break
+        entry = HistoryEntry(
+            station=station,
+            last_title=sanitize_text(last_title, 180) or prev_title,
+            played_at=int(time.time()),
+        )
+        self._items.insert(0, entry)
+        if len(self._items) > self._max_items:
+            self._items = self._items[: self._max_items]
+        self.save()
+
+    def update_track(self, uuid: str, title: str) -> bool:
+        cleaned = sanitize_text(title, 180)
+        if not cleaned:
+            return False
+        for idx, existing in enumerate(self._items):
+            if existing.station.uuid == uuid:
+                if existing.last_title == cleaned:
+                    return False
+                self._items[idx] = HistoryEntry(
+                    station=existing.station,
+                    last_title=cleaned,
+                    played_at=existing.played_at,
+                )
+                self.save()
+                return True
+        return False
+
+    def rename_station(self, uuid: str, nickname: str) -> bool:
+        for idx, existing in enumerate(self._items):
+            if existing.station.uuid == uuid:
+                self._items[idx] = HistoryEntry(
+                    station=existing.station.with_custom_name(nickname),
+                    last_title=existing.last_title,
+                    played_at=existing.played_at,
+                )
+                self.save()
+                return True
+        return False
+
+    def clear(self) -> None:
+        self._items = []
+        self.save()
 
 
 class LastStationStore:

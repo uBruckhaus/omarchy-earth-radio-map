@@ -406,6 +406,65 @@ class ThemeManager:
             border-color: {green};
             font-weight: 700;
         }}
+        .erm-btn.retry {{
+            background-color: {rgba_css(red, 0.18)};
+            color: {red_readable};
+            border-color: {red};
+            font-weight: 700;
+        }}
+        .erm-seg-bar {{
+            background-color: {bg};
+            border: 1px solid {border_strong};
+            border-radius: {r_pill}px;
+            padding: 2px;
+        }}
+        .erm-seg-btn {{
+            background: transparent;
+            color: {text_control};
+            border: none;
+            border-radius: {r_pill}px;
+            padding: 2px 9px;
+            font-size: 11px;
+            font-weight: 600;
+            min-height: 22px;
+        }}
+        .erm-seg-btn:hover {{
+            color: {fg};
+        }}
+        .erm-seg-btn.active {{
+            background-color: {accent};
+            color: {accent_fg};
+        }}
+        .erm-toast {{
+            background-color: {surface_alt};
+            color: {fg};
+            border: 1px solid {accent};
+            border-radius: {r_pill}px;
+            padding: 6px 14px;
+            font-size: 12px;
+            font-weight: 600;
+        }}
+        .erm-zoom-pill {{
+            background-color: {hud_bg};
+            color: {text_control};
+            border: 1px solid {border_strong};
+            border-radius: {r_small}px;
+            padding: 2px 6px;
+            font-size: 10.5px;
+            font-weight: 700;
+        }}
+        .erm-kbd {{
+            background-color: {surface_alt};
+            color: {fg};
+            border: 1px solid {border_strong};
+            border-radius: {r_small}px;
+            padding: 2px 7px;
+            font-size: 11px;
+            font-weight: 700;
+        }}
+        .erm-clickable-lbl:hover {{
+            color: {accent_readable};
+        }}
         .erm-icon-btn {{
             background: transparent;
             color: {text_control};
@@ -427,6 +486,7 @@ class ThemeManager:
         }}
         .erm-row {{
             padding: 8px 10px;
+            border: 1px solid transparent;
             border-radius: {r_ctrl}px;
             margin: 1px 6px;
         }}

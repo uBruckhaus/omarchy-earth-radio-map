@@ -67,6 +67,8 @@ class OsmMapWidget(Gtk.Widget):
         on_play_station: Callable[[RadioStation], None],
         on_select_cluster: Callable[[StationCluster], None],
         on_viewport_changed: Callable[[], None] | None = None,
+        on_clear_selection: Callable[[], None] | None = None,
+        on_zoom_changed: Callable[[float], None] | None = None,
     ) -> None:
         super().__init__()
         self.set_hexpand(True)
@@ -78,11 +80,14 @@ class OsmMapWidget(Gtk.Widget):
         self._on_play_station = on_play_station
         self._on_select_cluster = on_select_cluster
         self._on_viewport_changed = on_viewport_changed
+        self._on_clear_selection = on_clear_selection
+        self._on_zoom_changed = on_zoom_changed
 
         # Camera in geographic coordinates + fractional zoom
         self.center_lat: float = 20.0
         self.center_lon: float = 10.0
         self.zoom: float = 2.4
+        self._last_reported_zoom: float = 2.4
 
         self._skin: MapSkin = skin_from_id("dark")
         self._accent_hex: str = "#89b4fa"
@@ -95,8 +100,9 @@ class OsmMapWidget(Gtk.Widget):
         self._active_station: RadioStation | None = None
         self._is_playing: bool = False
         self._selected_cluster: StationCluster | None = None
+        self._selected_uuids: frozenset[str] = frozenset()
         self._hovered_cluster: StationCluster | None = None
-        self._hover_pos: tuple[float, float] = (0.0, 0.0)
+        self._hover_pos: tuple[float, float] | None = None
 
         # In-memory Gdk.Texture LRU: (skin_id, layer, z, x, y) -> Gdk.Texture
         self._textures: collections.OrderedDict[tuple[str, str, int, int, int], Gdk.Texture] = collections.OrderedDict()
@@ -180,6 +186,7 @@ class OsmMapWidget(Gtk.Widget):
     def set_stations(self, stations: list[RadioStation]) -> None:
         self._stations = list(stations)
         self._selected_cluster = None
+        self._selected_uuids = frozenset()
         self._hovered_cluster = None
         self._cluster_zoom_int = -1
         self._rebuild_clusters()
@@ -194,7 +201,20 @@ class OsmMapWidget(Gtk.Widget):
 
     def set_selected_cluster(self, cluster: StationCluster | None) -> None:
         self._selected_cluster = cluster
+        self._selected_uuids = frozenset(s.uuid for s in cluster.stations) if cluster is not None else frozenset()
         self.queue_draw()
+
+    def _notify_zoom(self) -> None:
+        if self._on_zoom_changed is not None and abs(self.zoom - self._last_reported_zoom) >= 0.08:
+            self._last_reported_zoom = self.zoom
+            self._on_zoom_changed(self.zoom)
+
+    def _is_cluster_selected(self, cl: StationCluster) -> bool:
+        if not self._selected_uuids:
+            return False
+        if cl is self._selected_cluster:
+            return True
+        return any(s.uuid in self._selected_uuids for s in cl.stations)
 
     def on_tile_downloaded(self, skin_id: str, layer: str, z: int, x: int, y: int, data: bytes) -> None:
         """Decode Gdk.Texture on TileFetcher worker thread and hand ready texture to main loop."""
@@ -231,6 +251,15 @@ class OsmMapWidget(Gtk.Widget):
         if zi != self._cluster_zoom_int:
             self._cluster_zoom_int = zi
             self._clusters = cluster_for_osm(self._stations, self.zoom)
+            if self._selected_uuids:
+                best = None
+                best_overlap = 0
+                for cl in self._clusters:
+                    overlap = sum(1 for s in cl.stations if s.uuid in self._selected_uuids)
+                    if overlap > best_overlap:
+                        best_overlap = overlap
+                        best = cl
+                self._selected_cluster = best
 
     def _world_size(self) -> float:
         return TILE_SIZE * (2.0 ** self.zoom)
@@ -293,6 +322,7 @@ class OsmMapWidget(Gtk.Widget):
             self.zoom = new_z
         self._fetcher.bump_generation()
         self._rebuild_clusters()
+        self._notify_zoom()
         self.queue_draw()
 
     def nudge(self, dpx_x: float, dpx_y: float) -> None:
@@ -322,6 +352,7 @@ class OsmMapWidget(Gtk.Widget):
         self._vel_y = 0.0
         self._fly_from = None
         self._fly_to = None
+        self.set_cursor_from_name("grabbing")
 
     def _on_drag_update(self, _gesture, ox: float, oy: float) -> None:
         dx = ox - self._drag_last[0]
@@ -339,6 +370,7 @@ class OsmMapWidget(Gtk.Widget):
 
     def _on_drag_end(self, _gesture, _ox: float, _oy: float) -> None:
         self._dragging = False
+        self.set_cursor_from_name("pointer" if self._hovered_cluster is not None else "grab")
         if not self._drag_moved:
             self._vel_x = 0.0
             self._vel_y = 0.0
@@ -355,20 +387,23 @@ class OsmMapWidget(Gtk.Widget):
         unit = ctrl.get_unit()
         scale = 0.015 if unit == Gdk.ScrollUnit.SURFACE else 0.55
         step = max(-1.5, min(1.5, -dy * scale))
-        self.zoom_by(step, anchor=self._hover_pos)
+        anchor = self._hover_pos
+        if anchor is None:
+            anchor = (float(self.get_width()) * 0.5, float(self.get_height()) * 0.5)
+        self.zoom_by(step, anchor=anchor)
         return True
 
     def _hit_cluster(self, sx: float, sy: float) -> StationCluster | None:
         w = float(self.get_width())
         h = float(self.get_height())
         best: StationCluster | None = None
-        best_dist = 18.0
+        best_dist = float("inf")
         for cl in reversed(self._clusters):
             px, py = self.geo_to_screen(cl.lat, cl.lon, w, h)
-            if px < -24 or px > w + 24 or py < -24 or py > h + 24:
+            if px < -28 or px > w + 28 or py < -28 or py > h + 28:
                 continue
             d = math.hypot(px - sx, py - sy)
-            hit_r = max(12.0, 4.5 + math.log1p(cl.count) * 2.4)
+            hit_r = max(13.0, 6.0 + math.log1p(cl.count) * 2.5)
             if d <= hit_r and d < best_dist:
                 best_dist = d
                 best = cl
@@ -384,6 +419,7 @@ class OsmMapWidget(Gtk.Widget):
         hit = self._hit_cluster(x, y)
         if hit is not None:
             self._selected_cluster = hit
+            self._selected_uuids = frozenset(s.uuid for s in hit.stations)
             if hit.count == 1:
                 self._on_play_station(hit.primary)
                 self._on_select_cluster(hit)
@@ -392,6 +428,12 @@ class OsmMapWidget(Gtk.Widget):
             else:
                 self._on_select_cluster(hit)
                 self.fly_to(hit.lat, hit.lon, zoom=min(float(self._skin.max_zoom), max(self.zoom + 1.4, 5.5)), duration=0.45)
+            self.queue_draw()
+        elif self._selected_cluster is not None or self._selected_uuids:
+            self._selected_cluster = None
+            self._selected_uuids = frozenset()
+            if self._on_clear_selection is not None:
+                self._on_clear_selection()
             self.queue_draw()
 
     def _on_motion(self, _ctrl, x: float, y: float) -> None:
@@ -405,6 +447,7 @@ class OsmMapWidget(Gtk.Widget):
             self.queue_draw()
 
     def _on_leave(self, _ctrl) -> None:
+        self._hover_pos = None
         if self._hovered_cluster is not None:
             self._hovered_cluster = None
             self.set_cursor_from_name(None)
@@ -443,6 +486,7 @@ class OsmMapWidget(Gtk.Widget):
                 self.center_lon = wrap_lon(f_lon + shortest_lon_delta(f_lon, t_lon) * eased)
                 self.zoom = f_z + (t_z - f_z) * eased
             self._rebuild_clusters()
+            self._notify_zoom()
             needs_draw = True
         elif not self._dragging and (abs(self._vel_x) > 8.0 or abs(self._vel_y) > 8.0):
             self._pan_by(self._vel_x * dt, self._vel_y * dt)
@@ -643,7 +687,7 @@ class OsmMapWidget(Gtk.Widget):
             if sx < -28 or sx > w + 28 or sy < -28 or sy > h + 28:
                 continue
             is_hov = cl is self._hovered_cluster
-            is_sel = cl is self._selected_cluster
+            is_sel = self._is_cluster_selected(cl)
             has_active = active_uuid is not None and any(s.uuid == active_uuid for s in cl.stations)
             color = accent_rgb if (is_sel or has_active) else beacon_rgb
 
@@ -717,7 +761,7 @@ class OsmMapWidget(Gtk.Widget):
                 cr.arc(ax, ay, 2.8, 0, 2 * math.pi)
                 cr.fill()
 
-        if self._hovered_cluster is not None:
+        if self._hovered_cluster is not None and self._hover_pos is not None:
             self._draw_tooltip(cr, w, h, self._hovered_cluster, self._hover_pos)
 
     def _draw_tooltip(

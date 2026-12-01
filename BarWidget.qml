@@ -28,12 +28,14 @@ BarWidget {
 
   property bool playing: false
   property bool connecting: false
+  property bool errored: false
   property string station: ""
   property string title: ""
   property string statusPid: ""
   property string statusStart: ""
   property bool processAlive: true
   property string green: "#66c98b"
+  property string red: "#e06c75"
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -49,6 +51,7 @@ BarWidget {
       const on = data.running === true
       root.playing = on && data.playing === true
       root.connecting = on && data.connecting === true
+      root.errored = on && data.error === true
       root.station = cleanText(data.station, 120)
       root.title = cleanText(data.title, 160)
       const pid = on && Number.isInteger(data.pid) && data.pid > 0 ? String(data.pid) : ""
@@ -61,6 +64,7 @@ BarWidget {
     } catch (e) {
       root.playing = false
       root.connecting = false
+      root.errored = false
       root.station = ""
       root.title = ""
       root.statusPid = ""
@@ -118,8 +122,11 @@ BarWidget {
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
-      const match = /^\s*green\s*=\s*"(#[0-9a-fA-F]{6})"/m.exec(text() || "")
-      root.green = match ? match[1] : "#66c98b"
+      const txt = text() || ""
+      const gMatch = /^\s*green\s*=\s*"(#[0-9a-fA-F]{6})"/m.exec(txt)
+      root.green = gMatch ? gMatch[1] : "#66c98b"
+      const rMatch = /^\s*red\s*=\s*"(#[0-9a-fA-F]{6})"/m.exec(txt)
+      root.red = rMatch ? rMatch[1] : "#e06c75"
     }
   }
 
@@ -144,11 +151,12 @@ BarWidget {
     bar: root.bar
     // U+F01E7: md-earth
     text: "\u{F01E7}"
-    active: root.live && (root.playing || root.connecting)
-    activeColor: root.playing ? root.green : Commons.Color.accent
+    active: root.live && (root.playing || root.connecting || root.errored)
+    activeColor: root.playing ? root.green : root.errored ? root.red : Commons.Color.accent
     tooltipText: !root.live ? root.t("tip")
                  : root.playing ? root.t("playing", [root.playingSummary])
                  : root.connecting ? root.t("connecting", [root.station])
+                 : root.errored ? root.t("error", [root.station])
                  : root.t("tip")
 
     onPressed: function(mouseButton) {

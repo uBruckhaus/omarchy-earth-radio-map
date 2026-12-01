@@ -127,6 +127,8 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         *,
         on_play_station: Callable[[RadioStation], None],
         on_select_cluster: Callable[[StationCluster], None],
+        on_clear_selection: Callable[[], None] | None = None,
+        on_zoom_changed: Callable[[float], None] | None = None,
     ) -> None:
         super().__init__()
         self.set_hexpand(True)
@@ -136,8 +138,11 @@ class EarthGlobeWidget(Gtk.DrawingArea):
 
         self._on_play_station = on_play_station
         self._on_select_cluster = on_select_cluster
+        self._on_clear_selection = on_clear_selection
+        self._on_zoom_changed = on_zoom_changed
 
         self.camera = GlobeCamera(center_lat=30.0, center_lon=10.0, zoom=1.05)
+        self._last_reported_zoom = 1.05
         self._auto_rotate = True
         self._skin: MapSkin = skin_from_id("dark")
         self._accent_hex = "#89b4fa"
@@ -149,6 +154,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         self._active_station: RadioStation | None = None
         self._is_playing = False
         self._selected_cluster: StationCluster | None = None
+        self._selected_uuids: frozenset[str] = frozenset()
         self._hovered_cluster: StationCluster | None = None
         self._hover_pos: tuple[float, float] = (0.0, 0.0)
 
@@ -246,6 +252,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
     def set_stations(self, stations: list[RadioStation]) -> None:
         self._stations = list(stations)
         self._selected_cluster = None
+        self._selected_uuids = frozenset()
         self._hovered_cluster = None
         self._cluster_tier = -1
         self._rebuild_clusters()
@@ -262,15 +269,37 @@ class EarthGlobeWidget(Gtk.DrawingArea):
 
     def set_selected_cluster(self, cluster: StationCluster | None) -> None:
         self._selected_cluster = cluster
+        self._selected_uuids = frozenset(s.uuid for s in cluster.stations) if cluster is not None else frozenset()
         if cluster is None and self._auto_rotate:
             self._ensure_ticker()
         self.queue_draw()
+
+    def _notify_zoom(self) -> None:
+        if self._on_zoom_changed is not None and abs(self.camera.zoom - self._last_reported_zoom) >= 0.04:
+            self._last_reported_zoom = self.camera.zoom
+            self._on_zoom_changed(self.camera.zoom)
+
+    def _is_cluster_selected(self, cl: StationCluster) -> bool:
+        if not self._selected_uuids:
+            return False
+        if cl is self._selected_cluster:
+            return True
+        return any(s.uuid in self._selected_uuids for s in cl.stations)
 
     def _rebuild_clusters(self) -> None:
         tier = globe_zoom_tier(self.camera.zoom)
         if tier != self._cluster_tier:
             self._cluster_tier = tier
             self._clusters = cluster_for_globe(self._stations, self.camera.zoom)
+            if self._selected_uuids:
+                best = None
+                best_overlap = 0
+                for cl in self._clusters:
+                    overlap = sum(1 for s in cl.stations if s.uuid in self._selected_uuids)
+                    if overlap > best_overlap:
+                        best_overlap = overlap
+                        best = cl
+                self._selected_cluster = best
 
     def fly_to(self, lat: float, lon: float, zoom: float | None = None, duration: float = 0.68) -> None:
         self._vel_lon = 0.0
@@ -285,6 +314,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
 
     def reset_view(self) -> None:
         self._selected_cluster = None
+        self._selected_uuids = frozenset()
         self.fly_to(30.0, 10.0, zoom=1.05, duration=0.55)
 
     def zoom_by(self, factor: float) -> None:
@@ -315,6 +345,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         self._vel_lat = 0.0
         self._fly_start = None
         self._fly_end = None
+        self.set_cursor_from_name("grabbing")
 
     def _on_drag_update(self, _gesture, ox: float, oy: float) -> None:
         dx = ox - self._drag_last[0]
@@ -346,6 +377,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
 
     def _on_drag_end(self, _gesture, _ox: float, _oy: float) -> None:
         self._dragging = False
+        self.set_cursor_from_name("pointer" if self._hovered_cluster is not None else "grab")
         if not self._drag_moved:
             self._vel_lon = 0.0
             self._vel_lat = 0.0
@@ -367,6 +399,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
             max(0.85, min(6.0, self.camera.zoom * factor)),
         )
         self._rebuild_clusters()
+        self._notify_zoom()
         self.queue_draw()
         return True
 
@@ -376,13 +409,13 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         cx, cy = w * 0.5, h * 0.5
         r = self.camera.radius(w, h)
         best: StationCluster | None = None
-        best_dist = 18.0
+        best_dist = float("inf")
         for cl in reversed(self._clusters):
             pt = self.camera.project(cl.lat, cl.lon, cx, cy, r)
             if pt is None:
                 continue
             d = math.hypot(pt[0] - sx, pt[1] - sy)
-            hit_r = max(12.0, 4.0 + math.log1p(cl.count) * 2.2)
+            hit_r = max(13.0, 5.5 + math.log1p(cl.count) * 2.4)
             if d <= hit_r and d < best_dist:
                 best_dist = d
                 best = cl
@@ -400,14 +433,25 @@ class EarthGlobeWidget(Gtk.DrawingArea):
             return
         hit = self._hit_cluster(x, y)
         if hit is not None:
-            self._selected_cluster = hit
             if hit.count == 1:
+                self._selected_cluster = None
+                self._selected_uuids = frozenset()
                 self._on_play_station(hit.primary)
                 self._on_select_cluster(hit)
                 self.fly_to(hit.lat, hit.lon, zoom=max(self.camera.zoom, 1.9), duration=0.55)
             else:
+                self._selected_cluster = hit
+                self._selected_uuids = frozenset(s.uuid for s in hit.stations)
                 self._on_select_cluster(hit)
                 self.fly_to(hit.lat, hit.lon, zoom=max(self.camera.zoom, 2.2), duration=0.55)
+            self.queue_draw()
+        elif self._selected_cluster is not None or self._selected_uuids:
+            self._selected_cluster = None
+            self._selected_uuids = frozenset()
+            if self._on_clear_selection is not None:
+                self._on_clear_selection()
+            if self._auto_rotate:
+                self._ensure_ticker()
             self.queue_draw()
 
     def _on_motion(self, _ctrl, x: float, y: float) -> None:
@@ -464,6 +508,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
                 eased = 1.0 - (1.0 - raw_t) ** 3
                 self.camera = GlobeCamera.lerp(self._fly_start, self._fly_end, eased)
             self._rebuild_clusters()
+            self._notify_zoom()
             needs_draw = True
         elif not self._dragging and (abs(self._vel_lon) > 0.15 or abs(self._vel_lat) > 0.15):
             self.camera = GlobeCamera(
@@ -509,18 +554,28 @@ class EarthGlobeWidget(Gtk.DrawingArea):
     def _render_sphere_numpy(self, box_size: int, radius: float) -> cairo.ImageSurface | None:
         if np is None or self._tex_rgb is None:
             return None
-        moving = self._dragging or self._fly_start is not None or self._is_idle_rotating()
+        fast_moving = (
+            self._dragging
+            or self._fly_start is not None
+            or abs(self._vel_lon) > 0.15
+            or abs(self._vel_lat) > 0.15
+        )
+        idle_spin = self._is_idle_rotating()
         hi_dpi = max(1, min(2, int(self.get_scale_factor())))
-        if moving:
+        if fast_moving:
             render_size = max(64, box_size // 2)
             render_r = radius * 0.5
+        elif idle_spin:
+            # Crisp native-density render during slow idle spin without heavy HiDPI cost
+            render_size = max(64, min(880, box_size))
+            render_r = radius * (render_size / float(box_size))
         else:
             render_size = max(64, min(1400, box_size * hi_dpi))
             render_r = radius * (render_size / float(box_size))
 
         cache_key = (
-            round(self.camera.center_lat, 1 if moving else 2),
-            round(self.camera.center_lon, 1 if moving else 2),
+            round(self.camera.center_lat, 1 if fast_moving else 2),
+            round(self.camera.center_lon, 1 if fast_moving else 2),
             round(render_r, 1),
             render_size,
             self._skin.id,
@@ -538,7 +593,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
             halo_rgb[2] * 0.55 + acc_rgb[2] * 0.45,
         )
 
-        slot = "_lookup_drag" if moving else "_lookup_full"
+        slot = "_lookup_drag" if fast_moving else "_lookup_full"
         lut: _SphereLookup | None = getattr(self, slot)
         if lut is None or lut.size != render_size or abs(lut.radius - render_r) > 0.6 or lut.is_dark != self._is_dark:
             lut = _SphereLookup(render_size, render_r, self._is_dark, mixed_halo)
@@ -702,7 +757,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
                 continue
             sx, sy, depth = pt
             is_hov = cl is self._hovered_cluster
-            is_sel = cl is self._selected_cluster
+            is_sel = self._is_cluster_selected(cl)
             has_active = active_uuid is not None and any(s.uuid == active_uuid for s in cl.stations)
             color = accent_rgb if (is_sel or has_active) else beacon_rgb
 

@@ -12,7 +12,7 @@ from gi.repository import Gtk, Pango
 from radio.i18n import _
 from radio.station import RadioStation, is_safe_stream_url
 
-MAX_VISIBLE_ROWS = 120
+PAGE_SIZE = 120
 
 
 def _monogram(st: RadioStation) -> str:
@@ -37,7 +37,9 @@ class StationDrawer(Gtk.Box):
         on_focus: Callable[[RadioStation], None],
         on_toggle_favorite: Callable[[RadioStation], None],
         on_clear_cluster: Callable[[], None],
+        on_reset_filters: Callable[[], None] | None = None,
         on_open_website: Callable[[RadioStation], None] | None = None,
+        on_copy_stream_url: Callable[[RadioStation], None] | None = None,
         on_hide: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -48,12 +50,17 @@ class StationDrawer(Gtk.Box):
         self._on_focus = on_focus
         self._on_toggle_favorite = on_toggle_favorite
         self._on_clear_cluster = on_clear_cluster
+        self._on_reset_filters = on_reset_filters
         self._on_open_website = on_open_website
+        self._on_copy_stream_url = on_copy_stream_url
 
         self._stations: list[RadioStation] = []
         self._fav_uuids: set[str] = set()
         self._active_uuid: str | None = None
         self._is_cluster_mode = False
+        self._searching = False
+        self._has_filters = False
+        self._visible_limit = PAGE_SIZE
 
         # Header
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -68,12 +75,17 @@ class StationDrawer(Gtk.Box):
         self._title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         hdr.append(self._title_lbl)
 
+        self._search_spinner = Gtk.Spinner()
+        self._search_spinner.set_visible(False)
+        hdr.append(self._search_spinner)
+
         self._count_lbl = Gtk.Label(label="0")
         self._count_lbl.add_css_class("erm-station-meta")
         hdr.append(self._count_lbl)
 
         self._clear_btn = Gtk.Button(label=_("All"))
         self._clear_btn.add_css_class("erm-chip")
+        self._clear_btn.set_focus_on_click(False)
         self._clear_btn.set_tooltip_text(_("Clear selected cluster"))
         self._clear_btn.set_visible(False)
         self._clear_btn.connect("clicked", lambda _b: self._on_clear_cluster())
@@ -82,6 +94,7 @@ class StationDrawer(Gtk.Box):
         if on_hide is not None:
             hide_btn = Gtk.Button(label="›")
             hide_btn.add_css_class("erm-collapse-btn")
+            hide_btn.set_focus_on_click(False)
             hide_btn.set_tooltip_text(_("Hide station list"))
             hide_btn.connect("clicked", lambda _b: on_hide())
             hdr.append(hide_btn)
@@ -104,14 +117,24 @@ class StationDrawer(Gtk.Box):
         favorite_uuids: set[str],
         active_uuid: str | None,
         is_cluster: bool = False,
+        searching: bool = False,
+        has_filters: bool = False,
     ) -> None:
         self._title_lbl.set_text(title.upper())
         self._stations = list(stations)
         self._fav_uuids = set(favorite_uuids)
         self._active_uuid = active_uuid
         self._is_cluster_mode = is_cluster
+        self._searching = searching
+        self._has_filters = has_filters
+        self._visible_limit = PAGE_SIZE
         self._count_lbl.set_text(str(len(self._stations)))
         self._clear_btn.set_visible(is_cluster)
+        self._search_spinner.set_visible(searching)
+        if searching:
+            self._search_spinner.start()
+        else:
+            self._search_spinner.stop()
         self._rebuild()
 
     def update_state(self, *, favorite_uuids: set[str], active_uuid: str | None) -> None:
@@ -122,6 +145,10 @@ class StationDrawer(Gtk.Box):
         self._active_uuid = active_uuid
         self._rebuild()
 
+    def _load_more(self) -> None:
+        self._visible_limit += PAGE_SIZE
+        self._rebuild()
+
     def _rebuild(self) -> None:
         child = self._list_box.get_first_child()
         while child is not None:
@@ -130,29 +157,52 @@ class StationDrawer(Gtk.Box):
             child = nxt
 
         if not self._stations:
-            empty = Gtk.Label(label=_("No stations match the current filter."))
-            empty.add_css_class("erm-station-meta")
-            empty.set_wrap(True)
-            empty.set_margin_top(28)
-            empty.set_margin_start(14)
-            empty.set_margin_end(14)
-            self._list_box.append(empty)
+            empty_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            empty_box.set_halign(Gtk.Align.CENTER)
+            empty_box.set_margin_top(28)
+            empty_box.set_margin_start(14)
+            empty_box.set_margin_end(14)
+
+            if self._searching:
+                sp = Gtk.Spinner()
+                sp.set_size_request(20, 20)
+                sp.start()
+                empty_box.append(sp)
+                lbl = Gtk.Label(label=_("Searching Radio Browser…"))
+            else:
+                lbl = Gtk.Label(label=_("No stations match the current filter."))
+            lbl.add_css_class("erm-station-meta")
+            lbl.set_wrap(True)
+            lbl.set_justify(Gtk.Justification.CENTER)
+            empty_box.append(lbl)
+
+            if not self._searching and self._has_filters and self._on_reset_filters is not None:
+                reset_btn = Gtk.Button(label=_("Reset filters"))
+                reset_btn.add_css_class("erm-btn")
+                reset_btn.set_focus_on_click(False)
+                reset_btn.set_halign(Gtk.Align.CENTER)
+                reset_btn.connect("clicked", lambda _b: self._on_reset_filters())
+                empty_box.append(reset_btn)
+
+            self._list_box.append(empty_box)
             return
 
-        shown = self._stations[:MAX_VISIBLE_ROWS]
+        shown = self._stations[: self._visible_limit]
         for st in shown:
             self._list_box.append(self._build_row(st))
 
         remaining = len(self._stations) - len(shown)
         if remaining > 0:
-            more = Gtk.Label(label=_("+{0} more stations — zoom in or filter to narrow").format(remaining))
-            more.add_css_class("erm-station-meta")
-            more.set_wrap(True)
-            more.set_margin_top(8)
-            more.set_margin_bottom(10)
-            more.set_margin_start(12)
-            more.set_margin_end(12)
-            self._list_box.append(more)
+            batch = min(PAGE_SIZE, remaining)
+            more_btn = Gtk.Button(label=_("Show {0} more ({1} left)").format(batch, remaining))
+            more_btn.add_css_class("erm-btn")
+            more_btn.set_focus_on_click(False)
+            more_btn.set_margin_top(8)
+            more_btn.set_margin_bottom(10)
+            more_btn.set_margin_start(12)
+            more_btn.set_margin_end(12)
+            more_btn.connect("clicked", lambda _b: self._load_more())
+            self._list_box.append(more_btn)
 
     def _build_row(self, st: RadioStation) -> Gtk.Widget:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -160,14 +210,17 @@ class StationDrawer(Gtk.Box):
         if self._active_uuid == st.uuid:
             row.add_css_class("active")
 
-        # Monogram / country code badge (zero remote favicon SSRF!)
+        # Clickable region covering monogram badge + station details
+        click_area = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        click_area.set_hexpand(True)
+        click_area.set_cursor_from_name("pointer")
+
         badge = Gtk.Label(label="")
         badge.set_text(_monogram(st))
         badge.add_css_class("erm-monogram")
         badge.set_valign(Gtk.Align.CENTER)
-        row.append(badge)
+        click_area.append(badge)
 
-        # Station details
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         info.set_hexpand(True)
 
@@ -197,7 +250,6 @@ class StationDrawer(Gtk.Box):
                 t_lbl = Gtk.Label(label="")
                 t_lbl.set_text(tag[:18])
                 t_lbl.add_css_class("erm-tag-badge")
-                # Shrinks to a few letters when the column is dragged narrow
                 t_lbl.set_ellipsize(Pango.EllipsizeMode.END)
                 t_lbl.set_width_chars(min(len(tag), 4))
                 tags_box.append(t_lbl)
@@ -206,8 +258,9 @@ class StationDrawer(Gtk.Box):
         click = Gtk.GestureClick()
         click.set_button(1)
         click.connect("released", lambda _g, _n, _x, _y, s=st: self._on_play(s))
-        info.add_controller(click)
-        row.append(info)
+        click_area.add_controller(click)
+        click_area.append(info)
+        row.append(click_area)
 
         # Star button
         is_fav = st.uuid in self._fav_uuids
@@ -215,24 +268,27 @@ class StationDrawer(Gtk.Box):
         star_btn.add_css_class("erm-icon-btn")
         if is_fav:
             star_btn.add_css_class("active")
+        star_btn.set_focus_on_click(False)
         star_btn.set_valign(Gtk.Align.CENTER)
         star_btn.set_tooltip_text(_("Remove favorite") if is_fav else _("Add to favorites"))
         star_btn.connect("clicked", lambda _b, s=st: self._on_toggle_favorite(s))
         row.append(star_btn)
 
-        # Station options menu (Show on map, Open website when available)
+        # Station options menu (Show on map, Open website, Copy stream URL)
         has_site = self._on_open_website is not None and is_safe_stream_url(st.homepage)
-        if st.has_geo or has_site:
+        has_copy = self._on_copy_stream_url is not None and is_safe_stream_url(st.stream_url)
+        if st.has_geo or has_site or has_copy:
             menu_btn = Gtk.MenuButton()
             menu_btn.set_icon_name("view-more-symbolic")
             menu_btn.add_css_class("erm-icon-btn")
+            menu_btn.set_focus_on_click(False)
             menu_btn.set_valign(Gtk.Align.CENTER)
             menu_btn.set_tooltip_text(_("Station options"))
-            menu_btn.set_popover(self._build_station_popover(st, has_site=has_site))
+            menu_btn.set_popover(self._build_station_popover(st, has_site=has_site, has_copy=has_copy))
             row.append(menu_btn)
         return row
 
-    def _build_station_popover(self, st: RadioStation, *, has_site: bool) -> Gtk.Popover:
+    def _build_station_popover(self, st: RadioStation, *, has_site: bool, has_copy: bool) -> Gtk.Popover:
         pop = Gtk.Popover()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_margin_top(6)
@@ -243,6 +299,7 @@ class StationDrawer(Gtk.Box):
         def add_action(label: str, cb: Callable[[], None]) -> None:
             btn = Gtk.Button(label=label)
             btn.add_css_class("erm-btn")
+            btn.set_focus_on_click(False)
             btn.connect("clicked", lambda _b: (pop.popdown(), cb()))
             box.append(btn)
 
@@ -250,5 +307,7 @@ class StationDrawer(Gtk.Box):
             add_action(_("Show on map"), lambda: self._on_focus(st))
         if has_site and self._on_open_website is not None:
             add_action(_("Open website"), lambda: self._on_open_website(st))
+        if has_copy and self._on_copy_stream_url is not None:
+            add_action(_("Copy stream URL"), lambda: self._on_copy_stream_url(st))
         pop.set_child(box)
         return pop

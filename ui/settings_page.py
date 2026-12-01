@@ -35,10 +35,10 @@ class SettingsPage(Gtk.ScrolledWindow):
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         outer.set_margin_top(16)
         outer.set_margin_bottom(24)
-        outer.set_margin_start(28)
-        outer.set_margin_end(28)
-        outer.set_halign(Gtk.Align.CENTER)
-        outer.set_size_request(620, -1)
+        outer.set_margin_start(20)
+        outer.set_margin_end(20)
+        outer.set_halign(Gtk.Align.FILL)
+        outer.set_hexpand(True)
 
         # Header row: [← Back · ⌫]  SETTINGS
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)

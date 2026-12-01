@@ -12,9 +12,10 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
   - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`).
   - Hardened `mpv` JSON IPC audio player with ICY song titles, live codec/bitrate display, automatic reconnect with exponential backoff, and background playback when the window is hidden.
-  - Favorites sidebar with search, quick-play slots `1`–`9`, custom nicknames, reordering, and undo.
-  - Three resizable columns (favorites · map · station list): the map starts at a third of the window, drag the dividers to resize, widths are remembered. Hide or show the side columns with `‹` / `›` in their headers or `★` / `☰` in the top bar.
-  - Live Omarchy bar widget: turns theme green while playing and accent while connecting; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
+  - Favorites & **Recently Played** sidebar (`Favorites | Recent`) with search, quick-play slots `1`–`9` (top row & numpad), custom nicknames, reordering, auto-dismissing undo, last heard song titles, `Open website`, and `Copy stream URL`.
+  - Transport bar with **Previous / Next** station surfing, connecting spinner, explicit **Retry** on stream error, click-to-copy active song title (`C`), mouse-wheel volume adjustment, and smart **Surprise me** (`R`) skipping current and failed streams.
+  - Three resizable columns (favorites · map · station list): drag the dividers to resize, widths are remembered. Hide or show the side columns with `‹` / `›` in their headers or `★` / `☰` in the top bar.
+  - Live Omarchy bar widget: turns theme green while playing, accent while connecting, and red on error; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
 
 ## Languages and settings
 
@@ -24,14 +25,22 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 
 | Key | Action |
 | :--- | :--- |
-| `/` | Focus global search |
+| `/` or `Ctrl+F` | Focus global search |
 | `Space` | Play / Pause |
+| `S` | Stop playback |
+| `M` | Mute / Unmute |
+| `[` / `P` and `]` / `N` | Previous / Next station |
+| `R` | Surprise me (random station) |
 | `F` | Favorite active station |
-| `1`–`9` | Play favorite slot 1–9 |
+| `C` | Copy current song title / station |
+| `1`–`9` | Play favorite slot 1–9 (including Numpad) |
 | `Ctrl+1`–`Ctrl+8` | Switch Atlas 3D / World / Continent tabs |
+| `B` | Toggle country borders (2D map) |
+| `0` / `Home` | Reset map or globe view |
 | `Arrow keys` | Rotate globe or pan map |
 | `+` / `-` | Zoom in / out |
-| `Esc` | Close settings / clear cluster / clear search / hide window |
+| `?` | Show keyboard shortcuts sheet |
+| `Esc` | Clear input / close settings / clear cluster / hide window |
 | `F12` | Save window screenshot to `~/Pictures/Earth Radio Map` |
 | `Ctrl+Q` | Stop playback and quit |
 

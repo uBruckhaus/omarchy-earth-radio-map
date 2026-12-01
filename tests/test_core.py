@@ -517,6 +517,97 @@ class TestStores(unittest.TestCase):
             path.write_text(json.dumps({"uuid": "bad", "name": "Bad", "url": "file:///etc/passwd"}), encoding="utf-8")
             self.assertIsNone(store.load())
 
+    def test_history_store_records_updates_and_caps(self) -> None:
+        from radio.stores import HistoryStore
+
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "history.json"
+            store = HistoryStore(path=path, max_items=3)
+            self.assertEqual(store.items, [])
+
+            s1 = _make_station(uuid="h-1", name="Station One", country_code="DE", lat=52.5, lon=13.4)
+            s2 = _make_station(uuid="h-2", name="Station Two", country_code="FR", lat=48.8, lon=2.3)
+            s3 = _make_station(uuid="h-3", name="Station Three", country_code="JP", lat=35.6, lon=139.7)
+            s4 = _make_station(uuid="h-4", name="Station Four", country_code="US", lat=40.7, lon=-74.0)
+
+            store.record(s1)
+            store.update_track("h-1", "Artist A – Song 1")
+            store.record(s2)
+            store.record(s3)
+            # Re-playing s1 bumps it to top and keeps its last_title
+            store.record(s1)
+            self.assertEqual([e.station.uuid for e in store.items], ["h-1", "h-3", "h-2"])
+            self.assertEqual(store.items[0].last_title, "Artist A – Song 1")
+
+            # Adding 4th trims oldest (h-2)
+            store.record(s4)
+            self.assertEqual([e.station.uuid for e in store.items], ["h-4", "h-1", "h-3"])
+
+            # Rename propagates and persists
+            self.assertTrue(store.rename_station("h-1", "My One"))
+            reloaded = HistoryStore(path=path, max_items=3)
+            self.assertEqual([e.station.uuid for e in reloaded.items], ["h-4", "h-1", "h-3"])
+            self.assertEqual(reloaded.items[1].station.display_name, "My One")
+
+            reloaded.clear()
+            self.assertEqual(reloaded.items, [])
+
+    def test_mpv_player_stops_on_unsafe_url_and_max_reconnects(self) -> None:
+        from radio.mpv_player import MpvPlayer
+
+        player = MpvPlayer()
+        sent: list[list] = []
+        player._send_cmd_locked = lambda cmd: (sent.append(cmd), True)[1]  # type: ignore[method-assign]
+
+        # B2: Unsafe URL stops previous playback instead of leaving old audio running
+        player._want_playing = True
+        player._status = "playing"
+        bad = RadioStation(
+            uuid="bad-1",
+            name="Bad",
+            stream_url="http://127.0.0.1:8000/stream",
+            homepage="",
+            country="Test",
+            country_code="DE",
+            state="",
+            tags=(),
+            codec="MP3",
+            bitrate=128,
+            votes=1,
+            click_count=1,
+            lat=52.5,
+            lon=13.4,
+            continent="europe",
+            estimated_geo=False,
+        )
+        player.play(bad)
+        self.assertIn(["stop"], sent)
+        self.assertEqual(player.snapshot().status, "error")
+        self.assertFalse(player._want_playing)
+
+        # B3: Exhausting reconnects sends stop so a slow stream cannot wake up behind error
+        sent.clear()
+        player._want_playing = True
+        player._station = _make_station(uuid="ok-1", name="OK", country_code="DE", lat=52.5, lon=13.4)
+        player._reconnect_attempts = 3
+        player._schedule_reconnect_locked(player._generation, reason="Connection timed out")
+        self.assertIn(["stop"], sent)
+        self.assertEqual(player.snapshot().status, "error")
+        self.assertEqual(player.snapshot().error_message, "Connection timed out")
+
+        # media-title updates on subsequent songs when no ICY metadata arrived
+        player._has_icy_metadata = False
+        player._stream_title = ""
+        player._handle_ipc_line(json.dumps({"event": "property-change", "name": "media-title", "data": "Song One"}).encode())
+        self.assertEqual(player.snapshot().stream_title, "Song One")
+        player._handle_ipc_line(json.dumps({"event": "property-change", "name": "media-title", "data": "Song Two"}).encode())
+        self.assertEqual(player.snapshot().stream_title, "Song Two")
+
+        # HiDPI base enabled on dark and light skins
+        from radio.map_skins import SKIN_BY_ID
+        self.assertTrue(SKIN_BY_ID["dark"].hidpi_base)
+        self.assertTrue(SKIN_BY_ID["light"].hidpi_base)
+
 
 class TestI18n(unittest.TestCase):
     PLACEHOLDER_RE = re.compile(r"\{[0-9]+\}")

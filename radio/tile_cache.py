@@ -28,7 +28,7 @@ from typing import Callable
 from .map_skins import SKIN_BY_ID, format_tile_url
 from .paths import atomic_write_bytes, read_regular_nofollow, tiles_cache_dir
 
-USER_AGENT = "EarthRadioMap/0.1.1 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.2.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 MAX_TILE_BYTES = 1024 * 1024  # 1 MiB
 MAX_TILE_DIM = 512
 TILE_TTL_SECONDS = 14 * 24 * 3600

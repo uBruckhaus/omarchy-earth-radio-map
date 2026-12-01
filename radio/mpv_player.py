@@ -25,7 +25,7 @@ from typing import Callable
 from .paths import runtime_dir
 from .station import RadioStation, is_safe_stream_url, sanitize_text
 
-USER_AGENT = "EarthRadioMap/0.1.1"
+USER_AGENT = "EarthRadioMap/0.2.0"
 CONNECT_TIMEOUT_SECS = 16.0
 MAX_RECONNECTS = 3
 
@@ -78,6 +78,7 @@ class MpvPlayer:
         self._want_playing = False
         self._generation = 0
         self._reconnect_attempts = 0
+        self._has_icy_metadata = False
         self._disposed = False
 
         self._proc: subprocess.Popen | None = None
@@ -249,10 +250,17 @@ class MpvPlayer:
     def play(self, station: RadioStation) -> None:
         if not is_safe_stream_url(station.stream_url):
             with self._lock:
+                self._cancel_timers_locked()
+                self._generation += 1
+                self._want_playing = False
+                self._send_cmd_locked(["stop"])
                 self._station = station
+                self._stream_title = ""
+                self._live_codec = ""
+                self._live_bitrate = 0
+                self._has_icy_metadata = False
                 self._status = "error"
                 self._error_message = "Blocked unsafe stream URL"
-                self._want_playing = False
             self._emit()
             return
 
@@ -264,6 +272,7 @@ class MpvPlayer:
             self._stream_title = ""
             self._live_codec = ""
             self._live_bitrate = 0
+            self._has_icy_metadata = False
             self._error_message = ""
             self._want_playing = True
             self._reconnect_attempts = 0
@@ -349,7 +358,8 @@ class MpvPlayer:
             if self._disposed or gen != self._generation or not self._want_playing:
                 return
             if self._status in ("connecting", "buffering"):
-                self._schedule_reconnect_locked(gen)
+                self._send_cmd_locked(["stop"])
+                self._schedule_reconnect_locked(gen, reason="Connection timed out")
         self._emit()
 
     def pause(self) -> None:
@@ -389,8 +399,20 @@ class MpvPlayer:
             self._stream_title = ""
             self._live_codec = ""
             self._live_bitrate = 0
+            self._has_icy_metadata = False
             self._error_message = ""
         self._emit()
+
+    def update_station_label(self, uuid: str, nickname: str) -> bool:
+        """Update the custom display name of the active station in place (e.g. after favorite rename)."""
+        changed = False
+        with self._lock:
+            if self._station is not None and self._station.uuid == uuid:
+                self._station = self._station.with_custom_name(nickname)
+                changed = True
+        if changed:
+            self._emit()
+        return changed
 
     def set_volume(self, volume: int) -> None:
         vol = max(0, min(100, int(volume)))
@@ -405,14 +427,16 @@ class MpvPlayer:
             self._send_cmd_locked(["set_property", "mute", self._muted])
         self._emit()
 
-    def _schedule_reconnect_locked(self, gen: int) -> None:
+    def _schedule_reconnect_locked(self, gen: int, *, reason: str = "Stream unavailable") -> None:
         if self._disposed or not self._want_playing or self._station is None:
             return
         self._cancel_timers_locked()
         if self._reconnect_attempts >= MAX_RECONNECTS:
             self._want_playing = False
+            self._generation += 1
+            self._send_cmd_locked(["stop"])
             self._status = "error"
-            self._error_message = "Stream unavailable"
+            self._error_message = reason
             return
         self._reconnect_attempts += 1
         delay = float(1 << self._reconnect_attempts)  # 2s, 4s, 8s
@@ -471,10 +495,13 @@ class MpvPlayer:
                 data = msg.get("data")
                 if name == "metadata" and isinstance(data, dict):
                     title = ""
+                    saw_icy_key = False
                     for key in ("icy-title", "ICY-TITLE", "StreamTitle", "streamtitle"):
-                        if isinstance(data.get(key), str) and data[key].strip():
-                            title = sanitize_text(data[key], 180)
-                            break
+                        if key in data:
+                            saw_icy_key = True
+                            if isinstance(data.get(key), str) and data[key].strip():
+                                title = sanitize_text(data[key], 180)
+                                break
                     if not title:
                         artist = sanitize_text(data.get("artist") or "", 90)
                         song = sanitize_text(data.get("title") or "", 90)
@@ -482,12 +509,22 @@ class MpvPlayer:
                             title = f"{artist} – {song}"
                         elif song:
                             title = song
-                    if title and title != self._stream_title:
-                        self._stream_title = title
+                    if title:
+                        self._has_icy_metadata = True
+                        if title != self._stream_title:
+                            self._stream_title = title
+                            changed = True
+                    elif saw_icy_key and self._stream_title:
+                        self._stream_title = ""
                         changed = True
                 elif name == "media-title" and isinstance(data, str):
                     cleaned = sanitize_text(data, 180)
-                    if not self._stream_title and cleaned and not looks_like_stream_filename(cleaned):
+                    if (
+                        not self._has_icy_metadata
+                        and cleaned
+                        and not looks_like_stream_filename(cleaned)
+                        and cleaned != self._stream_title
+                    ):
                         self._stream_title = cleaned
                         changed = True
                 elif name == "audio-codec-name" and isinstance(data, str):
