@@ -99,6 +99,7 @@ class NowPlayingBar(Gtk.Box):
         on_set_sleep_timer: Callable[[int], None] | None = None,
         on_seek: Callable[[float], None] | None = None,
         on_seek_relative: Callable[[float], None] | None = None,
+        on_ask_ai: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("erm-now-bar")
@@ -110,6 +111,8 @@ class NowPlayingBar(Gtk.Box):
         self._on_copy_track = on_copy_track
         self._on_seek = on_seek
         self._on_seek_relative = on_seek_relative
+        self._on_ask_ai = on_ask_ai
+        self._ai_enabled = False
         self._syncing_volume = False
         self._is_muted = False
         self._current_volume = 75
@@ -237,6 +240,17 @@ class NowPlayingBar(Gtk.Box):
         self._fav_btn.set_tooltip_text(_("Favorite (F)"))
         self._fav_btn.connect("clicked", lambda _b: on_toggle_favorite())
         controls.append(self._fav_btn)
+
+        self._ask_ai_btn: Gtk.Button | None = None
+        if on_ask_ai is not None:
+            ai_btn = Gtk.Button(label="✨")
+            ai_btn.add_css_class("erm-icon-btn")
+            ai_btn.set_focus_on_click(False)
+            ai_btn.set_tooltip_text(_("Ask AI about what's playing"))
+            ai_btn.set_visible(False)
+            ai_btn.connect("clicked", lambda _b: on_ask_ai())
+            self._ask_ai_btn = ai_btn
+            controls.append(ai_btn)
 
         self._prev_btn: Gtk.Button | None = None
         if on_prev is not None:
@@ -419,6 +433,11 @@ class NowPlayingBar(Gtk.Box):
     def set_window_visible(self, visible: bool) -> None:
         self._equalizer.set_window_visible(visible)
 
+    def set_ai_enabled(self, enabled: bool) -> None:
+        self._ai_enabled = bool(enabled)
+        if self._ask_ai_btn is not None:
+            self._ask_ai_btn.set_visible(self._ai_enabled and self._has_station)
+
     def set_sleep_remaining(self, seconds: int) -> None:
         if self._sleep_btn is None:
             return
@@ -452,6 +471,8 @@ class NowPlayingBar(Gtk.Box):
     def update(self, snap: PlaybackSnapshot, *, is_favorite: bool) -> None:
         st = snap.station
         self._has_station = st is not None
+        if self._ask_ai_btn is not None:
+            self._ask_ai_btn.set_visible(self._ai_enabled and self._has_station)
         self._is_error = snap.status == "error"
         self._is_muted = snap.muted
         self._current_volume = snap.volume

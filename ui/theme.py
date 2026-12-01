@@ -611,6 +611,65 @@ class ThemeManager:
             border-color: {accent};
             color: {accent_readable};
         }}
+        .erm-ask-view {{
+            background-color: {bg};
+        }}
+        .erm-ask-card {{
+            background-color: {surface};
+            border: 1px solid {border};
+            border-radius: {r_card}px;
+            padding: 12px 14px;
+        }}
+        .erm-ask-card-accent {{
+            background-color: {accent_soft};
+            border: 1px solid {accent};
+            border-radius: {r_card}px;
+            padding: 10px 14px;
+        }}
+        .erm-ask-answer {{
+            background-color: {surface};
+            border: 1px solid {border_strong};
+            border-radius: {r_card}px;
+            padding: 14px 16px;
+        }}
+        .erm-ask-pill {{
+            background-color: {surface_alt};
+            color: {accent_readable};
+            border: 1px solid {border_strong};
+            border-radius: {r_pill}px;
+            padding: 3px 10px;
+            font-size: 11.5px;
+            font-weight: 600;
+        }}
+        .erm-ask-pill.warn {{
+            background-color: {rgba_css(red, 0.14)};
+            color: {red_readable};
+            border-color: {red};
+        }}
+        .erm-ask-action-chip {{
+            background-color: {accent_soft};
+            color: {accent_readable};
+            border: 1px solid {accent};
+            border-radius: {r_pill}px;
+            padding: 4px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            min-height: 28px;
+        }}
+        .erm-ask-action-chip:hover {{
+            background-color: {accent};
+            color: {accent_fg};
+        }}
+        progressbar.erm-ask-progress > trough {{
+            min-height: 3px;
+            background-color: {surface_alt};
+            border-radius: {r_small}px;
+        }}
+        progressbar.erm-ask-progress > trough > progress {{
+            min-height: 3px;
+            background-color: {accent};
+            border-radius: {r_small}px;
+        }}
         """
         self._provider.load_from_string(css)
         if not self._installed:

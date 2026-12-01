@@ -20,11 +20,25 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 import pidfile
 import screenshots
+from radio.ask_ai import (
+    AskError,
+    AskRunner,
+    RadioAiAnswer,
+    StationFilterAction,
+    TopicSearchAction,
+    ai_effective,
+    ask_radio_ai,
+    build_radio_context,
+    choose_helper,
+    helper_states,
+    is_local_helper,
+    run_in_background,
+)
 from radio.categories import CATEGORIES, category_from_id
 from radio.continents import CONTINENT_IDS, VIEW_TABS, view_from_id
 from radio.filter_engine import filter_stations, merge_stations, sort_stations
 from radio.globe_math import StationCluster
-from radio.i18n import _, set_language
+from radio.i18n import _, current_language, set_language
 from radio.map_skins import MAP_SKINS, MapSkin, skin_from_id
 from radio.mpris import MprisService
 from radio.mpv_player import MpvPlayer, PlaybackSnapshot
@@ -57,6 +71,7 @@ from radio.topic_search import (
     is_safe_https_url,
 )
 
+from .ask_ai_view import AskAiView
 from .earth_globe import EarthGlobeWidget
 from .favorites_panel import MIN_WIDTH as FAVORITES_MIN_WIDTH
 from .favorites_panel import FavoritesPanel
@@ -89,6 +104,12 @@ class EarthRadioApp(Gtk.Application):
         self.topic_queue_store = TopicQueueStore()
         self.catalog_client = RadioBrowserClient()
         self.topic_aggregator = TopicSearchAggregator()
+        self._ask_runner = AskRunner()
+        self._ai_helpers: list[dict[str, Any]] = []
+        self._ai_helpers_loading: bool = False
+        self._ask_ai_gen: int = 0
+        self._ask_worker_thread: threading.Thread | None = None
+        self._ask_cancelling: bool = False
         self.mpris: MprisService | None = None
         self.theme = ThemeManager(
             appearance=self.settings_store.get("appearance", "system"),
@@ -114,7 +135,10 @@ class EarthRadioApp(Gtk.Application):
         self._failed_uuids: set[str] = set()
 
         self._active_view_id: str = self.settings_store.get("last_view", "atlas")
-        if self._active_view_id != "topics" and self._active_view_id not in {v.id for v in VIEW_TABS}:
+        valid_views = {v.id for v in VIEW_TABS} | {"topics"}
+        if self.settings_store.get("ai_enabled") is True:
+            valid_views.add("ask_ai")
+        if self._active_view_id not in valid_views:
             self._active_view_id = "atlas"
         self._topic_search_gen: int = 0
         self._continent_filter_only: bool = True
@@ -144,6 +168,7 @@ class EarthRadioApp(Gtk.Application):
         self._map_stack: Gtk.Stack | None = None
         self._cat_scroll: Gtk.ScrolledWindow | None = None
         self._topic_view: TopicSearchView | None = None
+        self._ask_ai_view: AskAiView | None = None
         self._globe: EarthGlobeWidget | None = None
         self._osm_map: OsmMapWidget | None = None
         self._favorites_panel: FavoritesPanel | None = None
@@ -237,6 +262,7 @@ class EarthRadioApp(Gtk.Application):
                 muted=bool(self.settings_store.get("muted", False)),
             )
             self._now_bar.update(self._last_snapshot, is_favorite=self.favorites_store.is_favorite(last.uuid))
+            self._sync_ai_context()
 
         # Apply initial CLI args (e.g., --toggle-play or --page settings)
         silent_action = self._handle_args(self._initial_args, from_startup=True)
@@ -245,6 +271,7 @@ class EarthRadioApp(Gtk.Application):
 
         # Load cached/live catalog in background
         self._load_catalog_async(force_refresh=False)
+        self._refresh_ai_helpers_async()
 
         # Periodic theme reload (5s)
         GLib.timeout_add_seconds(5, self._on_theme_poll)
@@ -401,6 +428,15 @@ class EarthRadioApp(Gtk.Application):
         self._tab_buttons["topics"] = topics_btn
         tabs_bar.append(topics_btn)
 
+        ask_ai_btn = Gtk.Button(label=f"✨ {_('Ask AI')}")
+        ask_ai_btn.add_css_class("erm-tab-btn")
+        ask_ai_btn.set_focus_on_click(False)
+        ask_ai_btn.set_tooltip_text(f"{_('Ask AI')} (Ctrl+0)")
+        ask_ai_btn.connect("clicked", lambda _b: self._select_view("ask_ai"))
+        ask_ai_btn.set_visible(self._ai_enabled_effective())
+        self._tab_buttons["ask_ai"] = ask_ai_btn
+        tabs_bar.append(ask_ai_btn)
+
         tabs_scroll.set_child(tabs_bar)
         root.append(tabs_scroll)
 
@@ -533,8 +569,22 @@ class EarthRadioApp(Gtk.Application):
             on_toggle_queue=self._toggle_queue_item,
             on_open_website=self._open_safe_https_url,
             on_cancel=self._cancel_topic_search,
+            on_ask_ai=self._open_ask_ai_from_topics,
         )
         center_stack.add_named(self._topic_view, "topics")
+
+        self._ask_ai_view = AskAiView(
+            on_ask=self._on_ask_ai_submit,
+            on_cancel=self._on_ask_ai_cancel,
+            on_open_settings=lambda: self._set_settings_open(True),
+            on_select_helper=lambda hid: self._on_setting_changed("ai_helper", hid),
+            on_refresh_helpers=self._refresh_ai_helpers_async,
+            on_dismiss_token_hint=self._on_ask_ai_dismiss_token_hint,
+            on_copy_answer=lambda text: self._copy_to_clipboard(text, _("Answer copied")),
+            on_run_topic_search=self._run_ai_topic_search,
+            on_apply_station_filter=self._apply_ai_station_filter,
+        )
+        center_stack.add_named(self._ask_ai_view, "ask_ai")
         center_overlay.set_child(center_stack)
 
         # Shared bottom-center toast notification (visible over both Map and Topics)
@@ -581,6 +631,7 @@ class EarthRadioApp(Gtk.Application):
             on_change=self._on_setting_changed,
             on_refresh_catalog=lambda: self._load_catalog_async(force_refresh=True),
             on_sync_maprisma=self._sync_from_maprisma,
+            on_refresh_ai_helpers=self._refresh_ai_helpers_async,
         )
         main_stack.add_named(self._settings_page, "settings")
         root.append(main_stack)
@@ -602,6 +653,7 @@ class EarthRadioApp(Gtk.Application):
             on_set_sleep_timer=self._set_sleep_timer,
             on_seek=self._seek_to,
             on_seek_relative=self._seek_relative,
+            on_ask_ai=self._open_ask_ai_now_playing,
         )
         root.append(self._now_bar)
 
@@ -629,6 +681,8 @@ class EarthRadioApp(Gtk.Application):
         self._refresh_songs_ui()
         self._refresh_queue_ui()
         self._update_catalog_info()
+        self._sync_ai_ui()
+        self._sync_ai_context()
 
     def _build_shortcuts_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
@@ -656,6 +710,7 @@ class EarthRadioApp(Gtk.Application):
             ("1–9", _("Play favorite slot")),
             ("Ctrl+1–8", _("Switch map tab")),
             ("Ctrl+9", _("Topics")),
+            ("Ctrl+0", _("Ask AI")),
             ("/  ·  Ctrl+F", _("Search stations")),
             ("B", _("Toggle borders")),
             ("0  ·  Home", _("Reset view")),
@@ -863,6 +918,7 @@ class EarthRadioApp(Gtk.Application):
         self._window_visible = False
         self._cancel_sleep_timer(restore_volume=False)
         self._stop_scan_mode()
+        self._shutdown_ask_ai()
         self._sync_view_tickers()
         if self.mpris is not None:
             self.mpris.dispose()
@@ -876,9 +932,9 @@ class EarthRadioApp(Gtk.Application):
     def _sync_view_tickers(self) -> None:
         if self._globe is None or self._osm_map is None:
             return
-        is_topics = self._active_view_id == "topics"
+        is_non_geo = self._active_view_id in ("topics", "ask_ai")
         view = view_from_id(self._active_view_id)
-        active_explore = self._window_visible and not self._settings_open and not is_topics
+        active_explore = self._window_visible and not self._settings_open and not is_non_geo
         self._globe.set_active_visible(active_explore and view.is_globe)
         self._osm_map.set_active_visible(active_explore and not view.is_globe)
         if self._now_bar is not None:
@@ -886,25 +942,29 @@ class EarthRadioApp(Gtk.Application):
 
     # --- Views, Continent Tabs, Skins, Borders ---
 
-    def _select_view(self, view_id: str, *, animate: bool = True) -> None:
-        if self._settings_open:
+    def _select_view(self, view_id: str, *, animate: bool = True, keep_settings: bool = False) -> None:
+        if self._settings_open and not keep_settings:
             self._set_settings_open(False)
 
-        if view_id == "topics":
-            self._active_view_id = "topics"
+        if view_id in ("topics", "ask_ai"):
+            if view_id == "ask_ai" and not self._ai_enabled_effective():
+                return
+            self._active_view_id = view_id
             self._selected_cluster = None
             for vid, btn in self._tab_buttons.items():
-                if vid == "topics":
+                if vid == view_id:
                     btn.add_css_class("active")
                 else:
                     btn.remove_css_class("active")
             if self._center_stack is not None:
-                self._center_stack.set_visible_child_name("topics")
+                self._center_stack.set_visible_child_name(view_id)
             if self._cat_scroll is not None:
                 self._cat_scroll.set_visible(False)
             if self._station_drawer is not None:
                 self._station_drawer.set_visible(False)
-            self.settings_store.set("last_view", "topics")
+            if view_id == "ask_ai":
+                self._sync_ai_context()
+            self.settings_store.set("last_view", view_id)
             self._refresh_toggle_buttons()
             self._schedule_column_apply()
             self._sync_view_tickers()
@@ -1327,7 +1387,7 @@ class EarthRadioApp(Gtk.Application):
         else:
             self._remote_searching = True
             self._search_timer_id = GLib.timeout_add(450, self._trigger_remote_search)
-        if len(self._search_query) >= 2 and self._active_view_id == "topics":
+        if len(self._search_query) >= 2 and self._active_view_id in ("topics", "ask_ai"):
             self._select_view("atlas", animate=False)
         if len(self._search_query) >= 2 and self._station_drawer is not None and not self._station_drawer.get_visible():
             self._station_drawer.set_visible(True)
@@ -1737,7 +1797,7 @@ class EarthRadioApp(Gtk.Application):
             return
         if self._settings_open:
             self._set_settings_open(False)
-        if self._active_view_id == "topics":
+        if self._active_view_id in ("topics", "ask_ai"):
             self._select_view("atlas", animate=False)
         view = view_from_id(self._active_view_id)
         if view.is_globe and self._globe is not None:
@@ -1841,6 +1901,7 @@ class EarthRadioApp(Gtk.Application):
         )
         if not same_core:
             self._publish_status()
+            self._sync_ai_context()
         return False
 
     def _publish_status(self) -> None:
@@ -2263,12 +2324,265 @@ class EarthRadioApp(Gtk.Application):
         self.settings_store.update({"left_width": int(self._left_w), "right_width": int(self._right_w)})
         return GLib.SOURCE_REMOVE
 
+    # --- Ask AI ---
+
+    def _ready_ai_helpers(self) -> list[dict[str, Any]]:
+        return [h for h in self._ai_helpers if h.get("ready", h.get("signed_in")) is True]
+
+    def _ai_enabled_effective(self) -> bool:
+        return ai_effective(self.settings_store.get("ai_enabled"), self._ready_ai_helpers())
+
+    def _active_ai_helper(self) -> dict[str, Any] | None:
+        preferred = str(self.settings_store.get("ai_helper") or "").strip()
+        hid = choose_helper(preferred, self._ai_helpers)
+        if not hid:
+            return None
+        for h in self._ai_helpers:
+            if h.get("id") == hid:
+                return h
+        return None
+
+    def _refresh_ai_helpers_async(self) -> None:
+        if self._ai_helpers_loading:
+            return
+        self._ai_helpers_loading = True
+        self._sync_ai_ui()
+
+        def worker() -> list[dict[str, Any]]:
+            return helper_states()
+
+        def done(result: Any, error: BaseException | None) -> None:
+            helpers = result if (error is None and isinstance(result, list)) else []
+            GLib.idle_add(self._on_ai_helpers_loaded, helpers)
+
+        run_in_background(worker, done)
+
+    def _on_ai_helpers_loaded(self, helpers: list[dict[str, Any]]) -> bool:
+        self._ai_helpers_loading = False
+        self._ai_helpers = helpers
+        self._sync_ai_ui()
+        return False
+
+    def _sync_ai_ui(self) -> None:
+        enabled = self._ai_enabled_effective()
+        active_helper = self._active_ai_helper()
+        token_hint = self.settings_store.get("ai_token_hint") is not False
+
+        ask_tab = self._tab_buttons.get("ask_ai")
+        if ask_tab is not None:
+            ask_tab.set_visible(enabled)
+        if self._now_bar is not None:
+            self._now_bar.set_ai_enabled(enabled)
+        if self._topic_view is not None:
+            self._topic_view.set_ai_enabled(enabled)
+        if self._ask_ai_view is not None:
+            self._ask_ai_view.set_helper_state(
+                active_helper,
+                helpers=self._ai_helpers,
+                selected_helper_id=str(self.settings_store.get("ai_helper") or ""),
+                token_hint_enabled=token_hint,
+                helpers_loading=self._ai_helpers_loading,
+            )
+        if self._settings_page is not None:
+            self._settings_page.set_ai_state(
+                helpers=self._ai_helpers,
+                loading=self._ai_helpers_loading,
+                ai_enabled=self.settings_store.get("ai_enabled"),
+                current_helper=str(self.settings_store.get("ai_helper") or ""),
+                token_hint=token_hint,
+            )
+        if not enabled:
+            if self._ask_runner.busy:
+                self._on_ask_ai_cancel()
+            if self._active_view_id == "ask_ai":
+                self._select_view("atlas", animate=False, keep_settings=True)
+
+    def _current_ai_context(self) -> dict[str, Any]:
+        topic_q = self._topic_view.current_query().query if self._topic_view is not None else ""
+        return build_radio_context(
+            self._last_snapshot,
+            recent_songs=self.song_log_store.items[:6],
+            current_topic_query=topic_q,
+            language=current_language(),
+        )
+
+    def _sync_ai_context(self) -> None:
+        if self._ask_ai_view is not None:
+            self._ask_ai_view.set_context(self._current_ai_context())
+
+    def _open_ask_ai_now_playing(self) -> None:
+        if not self._ai_enabled_effective():
+            return
+        self._select_view("ask_ai")
+        if self._ask_ai_view is not None:
+            self._sync_ai_context()
+            self._ask_ai_view.open_with("now_playing")
+
+    def _open_ask_ai_from_topics(self, current_query: str) -> None:
+        if not self._ai_enabled_effective():
+            return
+        self._select_view("ask_ai")
+        if self._ask_ai_view is not None:
+            self._sync_ai_context()
+            self._ask_ai_view.open_with("topics", prompt=current_query)
+
+    def _on_ask_ai_dismiss_token_hint(self, forever: bool) -> None:
+        if forever:
+            self.settings_store.set("ai_token_hint", False)
+            self._sync_ai_ui()
+
+    def _on_ask_ai_submit(self, category: str, prompt: str) -> None:
+        if self._ask_ai_view is None or self._ask_runner.busy or self._ask_cancelling:
+            return
+        helper = self._active_ai_helper()
+        if helper is None:
+            if self._ai_helpers_loading:
+                self._ask_ai_view.set_error(_("Scanning installed AI agents and local LLMs…"))
+                return
+            preferred = str(self.settings_store.get("ai_helper") or "").strip()
+            if preferred and is_local_helper(preferred):
+                self._ask_ai_view.set_error(
+                    _("Selected local LLM is offline. Start it or choose another helper above."),
+                    show_settings_link=True,
+                )
+                return
+            self._ask_ai_view.set_error(
+                _("No AI helper is ready. Sign in to an agent or start a local LLM in Settings › AI."),
+                show_settings_link=True,
+            )
+            return
+
+        helper_id = str(helper.get("id") or "")
+        ctx = self._current_ai_context()
+        lang = current_language()
+        catalog_hint = [
+            f"{st.display_name} ({st.country})" if st.country else st.display_name
+            for st in self._all_stations[:15]
+        ]
+
+        self._ask_ai_gen += 1
+        gen = self._ask_ai_gen
+        self._ask_cancelling = False
+        self._ask_ai_view.set_error(None)
+        self._ask_ai_view.set_running(True)
+
+        def worker() -> RadioAiAnswer:
+            return ask_radio_ai(
+                self._ask_runner,
+                helper_id=helper_id,
+                category=category,
+                user_prompt=prompt,
+                context=ctx,
+                language=lang,
+                catalog_hint=catalog_hint,
+                web=False,
+            )
+
+        def done(result: Any, error: BaseException | None) -> None:
+            GLib.idle_add(self._on_ask_ai_done, gen, prompt, result, error)
+
+        self._ask_worker_thread = run_in_background(worker, done)
+
+    def _on_ask_ai_cancel(self) -> None:
+        self._ask_ai_gen += 1
+        self._ask_runner.cancel()
+        if self._ask_runner.busy:
+            self._ask_cancelling = True
+            if self._ask_ai_view is not None:
+                self._ask_ai_view.set_running(True, cancelling=True)
+        else:
+            self._ask_cancelling = False
+            if self._ask_ai_view is not None:
+                self._ask_ai_view.set_running(False)
+
+    def _on_ask_ai_done(
+        self,
+        gen: int,
+        prompt: str,
+        result: RadioAiAnswer | None,
+        error: BaseException | None,
+    ) -> bool:
+        self._ask_worker_thread = None
+        self._ask_cancelling = False
+        if self._ask_ai_view is not None and not self._ask_runner.busy:
+            self._ask_ai_view.set_running(False)
+        if gen != self._ask_ai_gen:
+            return False
+        if self._ask_ai_view is None:
+            return False
+        if error is not None:
+            msg = str(error).strip() or _("Ask AI request failed.")
+            if msg.lower() == "cancelled":
+                return False
+            self._ask_ai_view.set_error(msg, show_settings_link=isinstance(error, AskError))
+            return False
+        if isinstance(result, RadioAiAnswer):
+            self._ask_ai_view.set_answer(prompt, result)
+        return False
+
+    def _shutdown_ask_ai(self) -> None:
+        """Cancel any active Ask, wait briefly for worker cleanup, then release loaded local models."""
+        self._ask_ai_gen += 1
+        self._ask_runner.cancel()
+        if self._ask_ai_view is not None:
+            self._ask_ai_view.dispose_timers()
+        worker = self._ask_worker_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=1.5)
+        self._ask_worker_thread = None
+        self._ask_cancelling = False
+        self._ask_runner.release()
+
+    def _run_ai_topic_search(self, action: TopicSearchAction) -> None:
+        self._select_view("topics")
+        if self._topic_view is not None:
+            self._topic_view.run_search(
+                action.query,
+                language=action.language,
+                broadcaster=action.broadcaster,
+            )
+
+    def _apply_ai_station_filter(self, action: StationFilterAction) -> None:
+        self._select_view("atlas", animate=False)
+        if self._station_drawer is not None and not self._station_drawer.get_visible():
+            self._station_drawer.set_visible(True)
+            self.settings_store.set("drawer_open", True)
+            self._refresh_toggle_buttons()
+            self._schedule_column_apply()
+
+        self._active_category = category_from_id(action.category).id
+        self._hd_only = bool(action.hd_only)
+        self._selected_cluster = None
+        for cid, btn in self._cat_buttons.items():
+            if cid == self._active_category:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+        if self._station_drawer is not None:
+            self._station_drawer.sync_quality_filters(
+                sort_by=self._sort_by,
+                hd_only=self._hd_only,
+                exact_geo_only=self._exact_geo_only,
+            )
+        if self._search_entry is not None:
+            if self._search_entry.get_text() != action.query:
+                self._search_entry.set_text(action.query)
+            else:
+                self._search_query = action.query
+                self._apply_filters()
+        else:
+            self._search_query = action.query
+            self._apply_filters()
+        self._show_toast(_("Applied filter: {0}").format(action.label[:48]))
+
     # --- Settings & Theme ---
 
     def _set_settings_open(self, opened: bool) -> None:
         self._settings_open = bool(opened)
         if self._main_stack is not None:
             self._main_stack.set_visible_child_name("settings" if self._settings_open else "explore")
+        if self._settings_open:
+            self._refresh_ai_helpers_async()
         self._refresh_toggle_buttons()
         self._sync_view_tickers()
 
@@ -2296,6 +2610,10 @@ class EarthRadioApp(Gtk.Application):
             if self._globe is not None:
                 self._globe.set_day_night(bool(value))
             self._refresh_toggle_buttons()
+        elif key in ("ai_enabled", "ai_helper", "ai_token_hint"):
+            if key == "ai_token_hint" and value is True and self._ask_ai_view is not None:
+                self._ask_ai_view.reset_session_token_hint()
+            self._sync_ai_ui()
 
     def _reexec_for_language(self) -> None:
         signal.signal(signal.SIGUSR1, signal.SIG_IGN)
@@ -2307,6 +2625,7 @@ class EarthRadioApp(Gtk.Application):
             GLib.source_remove(self._cols_save_id)
             self._save_column_widths()
         was_active = self._last_snapshot.is_active
+        self._shutdown_ask_ai()
         if self.mpris is not None:
             self.mpris.dispose()
         self.player.dispose()
@@ -2335,11 +2654,13 @@ class EarthRadioApp(Gtk.Application):
         focus = self._window.get_focus()
         if focus is None:
             return False
-        if isinstance(focus, (Gtk.Editable, Gtk.Text, Gtk.Entry, Gtk.SearchEntry)):
+        if isinstance(focus, (Gtk.Editable, Gtk.Text, Gtk.Entry, Gtk.SearchEntry, Gtk.TextView)):
             return True
         if self._favorites_panel is not None and self._favorites_panel.has_search_focus():
             return True
         if self._topic_view is not None and self._topic_view.has_search_focus():
+            return True
+        if self._ask_ai_view is not None and self._ask_ai_view.has_input_focus():
             return True
         return False
 
@@ -2351,18 +2672,21 @@ class EarthRadioApp(Gtk.Application):
             self._quit_completely()
             return True
 
-        # Ctrl+F focuses Topic Search when on Topics tab, otherwise global station search
+        # Ctrl+F focuses Topic Search / Ask AI prompt when active, otherwise global station search
         if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
             if self._settings_open:
                 self._set_settings_open(False)
             if self._active_view_id == "topics" and self._topic_view is not None:
                 self._topic_view.focus_search()
                 return True
+            if self._active_view_id == "ask_ai" and self._ask_ai_view is not None:
+                self._ask_ai_view.focus_prompt()
+                return True
             if self._search_entry is not None:
                 self._search_entry.grab_focus()
                 return True
 
-        # Ctrl+1..8 switch Atlas 3D / World / Continents; Ctrl+9 switches to Topics
+        # Ctrl+1..8 switch Atlas 3D / World / Continents; Ctrl+9 Topics; Ctrl+0 Ask AI
         if ctrl and Gdk.KEY_1 <= keyval <= Gdk.KEY_8:
             idx = keyval - Gdk.KEY_1
             if 0 <= idx < len(VIEW_TABS):
@@ -2371,6 +2695,10 @@ class EarthRadioApp(Gtk.Application):
         if ctrl and keyval == Gdk.KEY_9:
             self._select_view("topics")
             return True
+        if ctrl and keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
+            if self._ai_enabled_effective():
+                self._select_view("ask_ai")
+                return True
 
         if keyval == Gdk.KEY_F12 and bool(self.settings_store.get("screenshots", True)):
             def _snap() -> None:
@@ -2385,6 +2713,8 @@ class EarthRadioApp(Gtk.Application):
             if self._favorites_panel is not None and self._favorites_panel.clear_search_or_unfocus():
                 return True
             if self._topic_view is not None and self._topic_view.clear_search_or_unfocus():
+                return True
+            if self._ask_ai_view is not None and self._ask_ai_view.clear_input_or_unfocus():
                 return True
             if self._entry_has_focus():
                 if self._search_entry is not None and self._search_query:
@@ -2416,6 +2746,9 @@ class EarthRadioApp(Gtk.Application):
                 self._set_settings_open(False)
             if self._active_view_id == "topics" and self._topic_view is not None:
                 self._topic_view.focus_search()
+                return True
+            if self._active_view_id == "ask_ai" and self._ask_ai_view is not None:
+                self._ask_ai_view.focus_prompt()
                 return True
             if self._search_entry is not None:
                 self._search_entry.grab_focus()
@@ -2467,12 +2800,12 @@ class EarthRadioApp(Gtk.Application):
             return True
 
         if keyval in (Gdk.KEY_b, Gdk.KEY_B):
-            if self._active_view_id != "topics" and not view_from_id(self._active_view_id).is_globe:
+            if self._active_view_id not in ("topics", "ask_ai") and not view_from_id(self._active_view_id).is_globe:
                 self._toggle_borders()
                 return True
 
         if keyval in (Gdk.KEY_0, Gdk.KEY_KP_0, Gdk.KEY_Home):
-            if self._active_view_id != "topics":
+            if self._active_view_id not in ("topics", "ask_ai"):
                 self._reset_current_view()
                 return True
 
@@ -2496,7 +2829,7 @@ class EarthRadioApp(Gtk.Application):
                 self._play_and_focus_station(slot_st)
                 return True
 
-        if self._active_view_id == "topics":
+        if self._active_view_id in ("topics", "ask_ai"):
             if self._last_snapshot.is_on_demand:
                 if keyval == Gdk.KEY_Left:
                     self._seek_relative(-15.0)

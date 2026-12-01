@@ -44,6 +44,7 @@ class TopicSearchView(Gtk.Box):
         on_toggle_queue: Callable[[AudioContribution], None],
         on_open_website: Callable[[str], None],
         on_cancel: Callable[[], None] | None = None,
+        on_ask_ai: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("erm-topic-view")
@@ -59,6 +60,7 @@ class TopicSearchView(Gtk.Box):
         self._on_toggle_queue = on_toggle_queue
         self._on_open_website = on_open_website
         self._on_cancel = on_cancel
+        self._on_ask_ai = on_ask_ai
 
         self._language = ""
         self._broadcaster = ""
@@ -101,6 +103,17 @@ class TopicSearchView(Gtk.Box):
         self._clear_btn.set_focus_on_click(False)
         self._clear_btn.connect("clicked", lambda _b: self._clear_all())
         search_row.append(self._clear_btn)
+
+        self._ask_ai_btn: Gtk.Button | None = None
+        if on_ask_ai is not None:
+            ai_btn = Gtk.Button(label=f"✨ {_('Ask AI')}")
+            ai_btn.add_css_class("erm-btn")
+            ai_btn.set_focus_on_click(False)
+            ai_btn.set_tooltip_text(_("Ask AI for themes"))
+            ai_btn.set_visible(False)
+            ai_btn.connect("clicked", lambda _b: on_ask_ai(self._entry.get_text().strip()))
+            self._ask_ai_btn = ai_btn
+            search_row.append(ai_btn)
         self.append(search_row)
 
         # 2. Compact filter bar: Language chips + Sort segmented bar (horizontally scrollable on narrow panes)
@@ -224,6 +237,27 @@ class TopicSearchView(Gtk.Box):
         self._rebuild_results()
 
     # --- Public API ---
+
+    def set_ai_enabled(self, enabled: bool) -> None:
+        if self._ask_ai_btn is not None:
+            self._ask_ai_btn.set_visible(bool(enabled))
+
+    def run_search(self, query: str, *, language: str = "", broadcaster: str = "") -> None:
+        """Apply filters and trigger a real Topic Search (used by Ask AI action chips)."""
+        clean_q = (query or "").strip()[:160]
+        if not clean_q:
+            return
+        if self._debounce_id:
+            GLib.source_remove(self._debounce_id)
+            self._debounce_id = 0
+        self._language = language if language in self._lang_btns else ""
+        self._broadcaster = broadcaster if broadcaster in self._bc_btns else ""
+        self._sync_filter_chips()
+        self._suppress_change = True
+        self._entry.set_text(clean_q)
+        self._entry.set_position(-1)
+        self._suppress_change = False
+        self._submit_search(bypass_cache=False)
 
     def current_query(self) -> TopicSearchQuery:
         return TopicSearchQuery(

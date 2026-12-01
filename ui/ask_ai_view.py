@@ -1,0 +1,856 @@
+"""GTK 4 Ask AI workspace: Topics scout, Station finder, Now playing context & Listening briefing."""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk, Pango
+
+from radio.ask_ai import (
+    ASK_CATEGORIES,
+    MAX_ANSWER_CHARS,
+    MAX_PROMPT_CHARS,
+    RadioAiAnswer,
+    StationFilterAction,
+    TopicSearchAction,
+    format_context_summary,
+    is_local_helper,
+    selectable_helpers,
+)
+from radio.categories import CATEGORY_BY_ID
+from radio.i18n import N_, _
+
+from .input_guard import guard_text_field
+
+CATEGORY_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("topics", "🎙", N_("Topics scout")),
+    ("stations", "🌍", N_("Station finder")),
+    ("now_playing", "🎵", N_("Now playing")),
+    ("briefing", "📋", N_("Listening briefing")),
+)
+
+
+def _category_description(cat: str) -> str:
+    if cat == "topics":
+        return _(
+            "Find out which public broadcasters and shows cover a topic, with clickable Topic Search suggestions."
+        )
+    if cat == "stations":
+        return _(
+            "Describe a mood, genre, or region to discover matching radio categories and station filters."
+        )
+    if cat == "now_playing":
+        return _(
+            "Get concise background on the active station, current song, or on-demand episode (never song lyrics)."
+        )
+    return _(
+        "Build a structured multi-angle listening briefing with clickable Topic Search queries across broadcasters."
+    )
+
+
+def _category_placeholder(cat: str) -> str:
+    if cat == "topics":
+        return _("Ask which broadcasters or shows cover a topic…")
+    if cat == "stations":
+        return _("Describe a mood, genre, city, or vibe (e.g. late-night Tokyo jazz)…")
+    if cat == "now_playing":
+        return _("Ask about the current station, artist, or episode…")
+    return _("Enter a topic for a multi-angle listening briefing…")
+
+
+def _category_examples(cat: str, ctx: dict[str, Any] | None) -> list[str]:
+    if cat == "topics":
+        return [
+            _("Which public radio shows cover European energy transition in German or English?"),
+            _("Good science and AI audio reports on Dlf, ARD, BBC, or NPR"),
+            _("Investigative journalism podcasts on climate and oceans"),
+        ]
+    if cat == "stations":
+        return [
+            _("Late-night mellow jazz and lo-fi radio stations in HD"),
+            _("Public news and culture stations in France and Switzerland"),
+            _("Upbeat indie rock and electronic stations from Europe"),
+        ]
+    if cat == "now_playing":
+        if isinstance(ctx, dict) and ctx.get("mode") == "on_demand" and isinstance(ctx.get("contribution"), dict):
+            title = (ctx["contribution"].get("title") or "").strip()
+            if title:
+                return [
+                    _("Give me background context and related topics for this episode"),
+                    _("What other public broadcasters cover this theme?"),
+                    _("Suggest follow-up listening angles on this topic"),
+                ]
+        if isinstance(ctx, dict) and ctx.get("mode") == "live" and ctx.get("stream_title"):
+            return [
+                _("Tell me about the currently playing track and artist"),
+                _("What makes this station's musical style distinctive?"),
+                _("Recommend similar radio genres and stations to explore next"),
+            ]
+        return [
+            _("Tell me about the currently playing station and its style"),
+            _("Tell me about the currently playing track and artist"),
+            _("Suggest related radio topics and stations based on what is playing"),
+        ]
+    return [
+        _("Create a 3-angle listening briefing on artificial intelligence regulation"),
+        _("Build a weekend listening briefing on space exploration across BBC, NPR, and Dlf"),
+        _("Give me a multi-perspective briefing on the global clean-energy shift"),
+    ]
+
+
+class AskAiView(Gtk.Box):
+    """Modular Ask AI workspace shown under the Ask AI tab (Ctrl+0)."""
+
+    def __init__(
+        self,
+        *,
+        on_ask: Callable[[str, str], None],
+        on_cancel: Callable[[], None],
+        on_open_settings: Callable[[], None],
+        on_select_helper: Callable[[str], None],
+        on_refresh_helpers: Callable[[], None],
+        on_dismiss_token_hint: Callable[[bool], None],
+        on_copy_answer: Callable[[str], None],
+        on_run_topic_search: Callable[[TopicSearchAction], None],
+        on_apply_station_filter: Callable[[StationFilterAction], None],
+    ) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.add_css_class("erm-ask-view")
+        self.set_hexpand(True)
+        self.set_vexpand(True)
+        self.set_margin_top(12)
+        self.set_margin_bottom(10)
+        self.set_margin_start(14)
+        self.set_margin_end(14)
+
+        self._on_ask = on_ask
+        self._on_cancel = on_cancel
+        self._on_open_settings = on_open_settings
+        self._on_select_helper = on_select_helper
+        self._on_refresh_helpers = on_refresh_helpers
+        self._on_dismiss_token_hint = on_dismiss_token_hint
+        self._on_copy_answer = on_copy_answer
+        self._on_run_topic_search = on_run_topic_search
+        self._on_apply_station_filter = on_apply_station_filter
+
+        self._category: str = "topics"
+        self._running: bool = False
+        self._cancelling: bool = False
+        self._pulse_id: int = 0
+        self._all_helpers: list[dict[str, Any]] = []
+        self._selected_helper_id: str = ""
+        self._helper_dd_ids: list[str] = [""]
+        self._helper_dd_sig: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+        self._syncing_helper_dd: bool = False
+        self._active_helper: dict[str, Any] | None = None
+        self._helpers_loading: bool = False
+        self._token_hint_enabled: bool = True
+        self._token_hint_closed_session: bool = False
+        self._context: dict[str, Any] = {}
+        self._last_question: str = ""
+        self._last_answer: RadioAiAnswer | None = None
+        self._last_error: str | None = None
+
+        self._cat_btns: dict[str, Gtk.Button] = {}
+        self._example_btns: list[Gtk.Button] = []
+
+        # 1. Slim top progress bar (visible while running)
+        self._progress = Gtk.ProgressBar()
+        self._progress.add_css_class("erm-ask-progress")
+        self._progress.set_visible(False)
+        self.append(self._progress)
+
+        # 2. Scrollable content area
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_vexpand(True)
+        scroller.set_hexpand(True)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        body.set_margin_bottom(14)
+        scroller.set_child(body)
+        self.append(scroller)
+
+        # Header strip: Title + Status pill + AI agent / Local LLM selector + Refresh + Settings › AI
+        hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        title_box.set_hexpand(True)
+        title_lbl = Gtk.Label(label=f"✨ {_('Ask AI')}")
+        title_lbl.add_css_class("erm-title")
+        title_lbl.set_xalign(0.0)
+        title_box.append(title_lbl)
+
+        self._helper_pill = Gtk.Label(label="")
+        self._helper_pill.set_use_markup(False)
+        self._helper_pill.add_css_class("erm-ask-pill")
+        self._helper_pill.set_ellipsize(Pango.EllipsizeMode.END)
+        self._helper_pill.set_max_width_chars(28)
+        title_box.append(self._helper_pill)
+        hdr.append(title_box)
+
+        self._helper_dd = Gtk.DropDown.new_from_strings([_("Automatic")])
+        self._helper_dd.set_selected(0)
+        self._helper_dd.set_tooltip_text(_("Choose AI agent or local LLM"))
+        self._helper_dd.connect("notify::selected", self._on_helper_dd_selected)
+        hdr.append(self._helper_dd)
+
+        self._refresh_helpers_btn = Gtk.Button(label="↻")
+        self._refresh_helpers_btn.add_css_class("erm-icon-btn")
+        self._refresh_helpers_btn.set_focus_on_click(False)
+        self._refresh_helpers_btn.set_tooltip_text(_("Rescan installed AI agents and local LLMs"))
+        self._refresh_helpers_btn.connect("clicked", lambda _b: self._on_refresh_helpers())
+        hdr.append(self._refresh_helpers_btn)
+
+        settings_btn = Gtk.Button(label=_("Settings › AI"))
+        settings_btn.add_css_class("erm-btn")
+        settings_btn.set_focus_on_click(False)
+        settings_btn.connect("clicked", lambda _b: self._on_open_settings())
+        hdr.append(settings_btn)
+        body.append(hdr)
+
+        # 3. Closable Token Hint banner (hidden when ai_token_hint == False or active helper is local/free)
+        self._token_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._token_banner.add_css_class("erm-ask-card-accent")
+        self._token_banner.set_visible(False)
+
+        hint_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        hint_col.set_hexpand(True)
+        self._token_title = Gtk.Label(label="")
+        self._token_title.set_use_markup(False)
+        self._token_title.add_css_class("erm-station-name")
+        self._token_title.set_xalign(0.0)
+        self._token_title.set_wrap(True)
+        hint_col.append(self._token_title)
+
+        token_sub = Gtk.Label(
+            label=_(
+                "Each question counts against this agent's plan limits or API tokens. "
+                "A local LLM (Ollama, llama-server, LM Studio) answers for free — choose it in Settings › AI."
+            )
+        )
+        token_sub.set_use_markup(False)
+        token_sub.add_css_class("erm-station-meta")
+        token_sub.set_xalign(0.0)
+        token_sub.set_wrap(True)
+        hint_col.append(token_sub)
+
+        never_btn = Gtk.Button(label=_("Don't show again"))
+        never_btn.add_css_class("erm-btn")
+        never_btn.set_focus_on_click(False)
+        never_btn.set_halign(Gtk.Align.START)
+        never_btn.set_margin_top(3)
+        never_btn.connect("clicked", lambda _b: self._close_token_hint(forever=True))
+        hint_col.append(never_btn)
+        self._token_banner.append(hint_col)
+
+        close_hint_btn = Gtk.Button(label="✕")
+        close_hint_btn.add_css_class("erm-collapse-btn")
+        close_hint_btn.set_valign(Gtk.Align.START)
+        close_hint_btn.set_focus_on_click(False)
+        close_hint_btn.set_tooltip_text(_("Dismiss"))
+        close_hint_btn.connect("clicked", lambda _b: self._close_token_hint(forever=False))
+        self._token_banner.append(close_hint_btn)
+        body.append(self._token_banner)
+
+        # 4. Category toggle chips
+        cat_scroll = Gtk.ScrolledWindow()
+        cat_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        cat_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for cid, emoji, label_key in CATEGORY_SPECS:
+            btn = Gtk.Button(label=f"{emoji} {_(label_key)}")
+            btn.add_css_class("erm-chip")
+            btn.set_focus_on_click(False)
+            btn.connect("clicked", lambda _b, c=cid: self._set_category(c))
+            self._cat_btns[cid] = btn
+            cat_row.append(btn)
+        cat_scroll.set_child(cat_row)
+        body.append(cat_scroll)
+
+        # 5. Category description + clickable example prompt chips card
+        desc_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        desc_card.add_css_class("erm-ask-card")
+        self._cat_title_lbl = Gtk.Label(label="")
+        self._cat_title_lbl.set_use_markup(False)
+        self._cat_title_lbl.add_css_class("erm-station-name")
+        self._cat_title_lbl.set_xalign(0.0)
+        desc_card.append(self._cat_title_lbl)
+
+        self._cat_desc_lbl = Gtk.Label(label="")
+        self._cat_desc_lbl.set_use_markup(False)
+        self._cat_desc_lbl.add_css_class("erm-station-meta")
+        self._cat_desc_lbl.set_xalign(0.0)
+        self._cat_desc_lbl.set_wrap(True)
+        desc_card.append(self._cat_desc_lbl)
+
+        self._examples_flow = Gtk.FlowBox()
+        self._examples_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._examples_flow.set_homogeneous(False)
+        self._examples_flow.set_row_spacing(5)
+        self._examples_flow.set_column_spacing(5)
+        self._examples_flow.set_max_children_per_line(3)
+        desc_card.append(self._examples_flow)
+        body.append(desc_card)
+
+        # 6. Active Context Card (auto-shown when station/song/episode is active)
+        self._context_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._context_card.add_css_class("erm-ask-card-accent")
+        self._context_card.set_visible(False)
+
+        ctx_badge = Gtk.Label(label=_("CONTEXT"))
+        ctx_badge.add_css_class("erm-slot-badge")
+        ctx_badge.set_valign(Gtk.Align.CENTER)
+        self._context_card.append(ctx_badge)
+
+        self._context_lbl = Gtk.Label(label="")
+        self._context_lbl.set_use_markup(False)
+        self._context_lbl.add_css_class("erm-station-meta")
+        self._context_lbl.set_xalign(0.0)
+        self._context_lbl.set_hexpand(True)
+        self._context_lbl.set_wrap(True)
+        self._context_card.append(self._context_lbl)
+        body.append(self._context_card)
+
+        # 7. Prompt composer card
+        composer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        composer.add_css_class("erm-ask-card")
+
+        self._entry = Gtk.Entry()
+        self._entry.add_css_class("erm-search")
+        self._entry.set_hexpand(True)
+        guard_text_field(self._entry, max_length=MAX_PROMPT_CHARS)
+        self._entry.connect("activate", lambda _e: self._submit())
+        composer.append(self._entry)
+
+        action_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._status_spinner = Gtk.Spinner()
+        self._status_spinner.set_size_request(15, 15)
+        self._status_spinner.set_visible(False)
+        action_row.append(self._status_spinner)
+
+        self._composer_hint = Gtk.Label(label="")
+        self._composer_hint.set_use_markup(False)
+        self._composer_hint.add_css_class("erm-station-meta")
+        self._composer_hint.set_xalign(0.0)
+        self._composer_hint.set_hexpand(True)
+        self._composer_hint.set_wrap(True)
+        action_row.append(self._composer_hint)
+
+        self._clear_btn = Gtk.Button(label=_("Clear"))
+        self._clear_btn.add_css_class("erm-btn")
+        self._clear_btn.set_focus_on_click(False)
+        self._clear_btn.connect("clicked", lambda _b: self._clear_all())
+        action_row.append(self._clear_btn)
+
+        self._ask_btn = Gtk.Button(label=f"✨ {_('Ask')}")
+        self._ask_btn.add_css_class("erm-btn")
+        self._ask_btn.add_css_class("accent")
+        self._ask_btn.set_focus_on_click(False)
+        self._ask_btn.connect("clicked", lambda _b: self._on_ask_or_cancel())
+        action_row.append(self._ask_btn)
+        composer.append(action_row)
+        body.append(composer)
+
+        # 8. Error banner
+        self._error_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._error_banner.add_css_class("erm-topic-banner")
+        self._error_banner.set_visible(False)
+
+        self._error_lbl = Gtk.Label(label="")
+        self._error_lbl.set_use_markup(False)
+        self._error_lbl.add_css_class("erm-err-text")
+        self._error_lbl.set_xalign(0.0)
+        self._error_lbl.set_hexpand(True)
+        self._error_lbl.set_wrap(True)
+        self._error_lbl.set_selectable(True)
+        self._error_banner.append(self._error_lbl)
+
+        self._error_settings_btn = Gtk.Button(label=_("Settings › AI"))
+        self._error_settings_btn.add_css_class("erm-btn")
+        self._error_settings_btn.set_focus_on_click(False)
+        self._error_settings_btn.set_visible(False)
+        self._error_settings_btn.connect("clicked", lambda _b: self._on_open_settings())
+        self._error_banner.append(self._error_settings_btn)
+
+        err_close = Gtk.Button(label="✕")
+        err_close.add_css_class("erm-collapse-btn")
+        err_close.set_focus_on_click(False)
+        err_close.set_tooltip_text(_("Dismiss"))
+        err_close.connect("clicked", lambda _b: self.set_error(None))
+        self._error_banner.append(err_close)
+        body.append(self._error_banner)
+
+        # 9. Plain-text Answer card container
+        self._answer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._answer_box.set_visible(False)
+        body.append(self._answer_box)
+
+        self._sync_category_ui()
+        self._sync_helper_ui()
+        self._sync_running_ui()
+
+    # --- Public API ---
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    @property
+    def active_category(self) -> str:
+        return self._category
+
+    def open_with(self, category: str, prompt: str = "") -> None:
+        if not self._running:
+            if category in ASK_CATEGORIES:
+                self._category = category
+                self._sync_category_ui()
+            if prompt:
+                self._entry.set_text(prompt[:MAX_PROMPT_CHARS])
+                self._entry.set_position(-1)
+        GLib.idle_add(self._grab_entry_focus)
+
+    def focus_prompt(self) -> None:
+        self._entry.grab_focus()
+
+    def has_input_focus(self) -> bool:
+        return self._entry.has_focus() or (self._entry.get_focus_child() is not None)
+
+    def clear_input_or_unfocus(self) -> bool:
+        if not self.has_input_focus():
+            return False
+        if self._entry.get_text():
+            self._entry.set_text("")
+        root = self.get_root()
+        if isinstance(root, Gtk.Window):
+            root.set_focus(None)
+        return True
+
+    def set_helper_state(
+        self,
+        active_helper: dict[str, Any] | None,
+        *,
+        helpers: list[dict[str, Any]] | None = None,
+        selected_helper_id: str = "",
+        token_hint_enabled: bool,
+        helpers_loading: bool = False,
+    ) -> None:
+        self._active_helper = dict(active_helper) if isinstance(active_helper, dict) else None
+        if helpers is not None:
+            self._all_helpers = list(helpers)
+        self._selected_helper_id = (selected_helper_id or "").strip()
+        self._token_hint_enabled = bool(token_hint_enabled)
+        self._helpers_loading = bool(helpers_loading)
+        self._sync_helper_dropdown()
+        self._sync_helper_ui()
+
+    def reset_session_token_hint(self) -> None:
+        self._token_hint_closed_session = False
+        self._sync_helper_ui()
+
+    def set_context(self, context: dict[str, Any]) -> None:
+        prev_mode = self._context.get("mode")
+        prev_title = self._context.get("stream_title")
+        prev_contrib = (self._context.get("contribution") or {}).get("title") if isinstance(self._context.get("contribution"), dict) else ""
+        self._context = dict(context or {})
+        summary = format_context_summary(self._context)
+        if summary:
+            self._context_lbl.set_text(summary)
+            self._context_card.set_visible(True)
+        else:
+            self._context_card.set_visible(False)
+
+        new_contrib = (self._context.get("contribution") or {}).get("title") if isinstance(self._context.get("contribution"), dict) else ""
+        if self._category == "now_playing" and (
+            prev_mode != self._context.get("mode")
+            or prev_title != self._context.get("stream_title")
+            or prev_contrib != new_contrib
+        ):
+            self._rebuild_examples()
+
+    def set_running(self, running: bool, *, cancelling: bool = False) -> None:
+        self._running = bool(running)
+        self._cancelling = bool(cancelling) if self._running else False
+        self._sync_running_ui()
+
+    def set_error(self, message: str | None, *, show_settings_link: bool = False) -> None:
+        self._last_error = message
+        if message:
+            self._error_lbl.set_text(message)
+            self._error_settings_btn.set_visible(bool(show_settings_link))
+            self._error_banner.set_visible(True)
+        else:
+            self._error_banner.set_visible(False)
+
+    def set_answer(self, question: str, answer: RadioAiAnswer) -> None:
+        self._last_question = (question or "").strip()
+        self._last_answer = answer
+        self.set_error(None)
+        self._rebuild_answer()
+
+    def dispose_timers(self) -> None:
+        if self._pulse_id:
+            GLib.source_remove(self._pulse_id)
+            self._pulse_id = 0
+
+    # --- Internal UI builders & handlers ---
+
+    def _grab_entry_focus(self) -> bool:
+        self._entry.grab_focus()
+        return False
+
+    def _close_token_hint(self, *, forever: bool) -> None:
+        self._token_hint_closed_session = True
+        if forever:
+            self._token_hint_enabled = False
+        self._on_dismiss_token_hint(forever)
+        self._sync_helper_ui()
+
+    def _set_category(self, cat: str) -> None:
+        if cat not in ASK_CATEGORIES:
+            return
+        self._category = cat
+        self._sync_category_ui()
+        self._entry.grab_focus()
+
+    def _sync_category_ui(self) -> None:
+        for cid, btn in self._cat_btns.items():
+            if cid == self._category:
+                btn.add_css_class("active")
+            else:
+                btn.remove_css_class("active")
+        spec = next((s for s in CATEGORY_SPECS if s[0] == self._category), CATEGORY_SPECS[0])
+        self._cat_title_lbl.set_text(f"{spec[1]} {_(spec[2])}")
+        self._cat_desc_lbl.set_text(
+            f"{_category_description(self._category)} {_('Only Ask or Enter sends the question.')}"
+        )
+        self._entry.set_placeholder_text(_category_placeholder(self._category))
+        self._rebuild_examples()
+
+    def _rebuild_examples(self) -> None:
+        child = self._examples_flow.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._examples_flow.remove(child)
+            child = nxt
+        self._example_btns.clear()
+
+        for ex_text in _category_examples(self._category, self._context):
+            btn = Gtk.Button()
+            lbl = Gtk.Label(label=ex_text)
+            lbl.set_use_markup(False)
+            lbl.set_xalign(0.0)
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl.set_max_width_chars(44)
+            btn.set_child(lbl)
+            btn.add_css_class("erm-chip")
+            btn.set_focus_on_click(False)
+            btn.set_tooltip_text(ex_text)
+            btn.set_sensitive(not self._running)
+            btn.connect("clicked", lambda _b, t=ex_text: self._fill_example(t))
+            self._example_btns.append(btn)
+            self._examples_flow.append(btn)
+
+    def _fill_example(self, text: str) -> None:
+        if self._running:
+            return
+        self._entry.set_text(text)
+        self._entry.set_position(-1)
+        self._entry.grab_focus()
+
+    def _on_helper_dd_selected(self, dd: Gtk.DropDown, _pspec) -> None:
+        if self._syncing_helper_dd:
+            return
+        idx = dd.get_selected()
+        if 0 <= idx < len(self._helper_dd_ids):
+            chosen = self._helper_dd_ids[idx]
+            if chosen != self._selected_helper_id:
+                self._selected_helper_id = chosen
+                GLib.idle_add(self._emit_select_helper, chosen)
+
+    def _emit_select_helper(self, helper_id: str) -> bool:
+        self._on_select_helper(helper_id)
+        return False
+
+    def _sync_helper_dropdown(self) -> None:
+        self._syncing_helper_dd = True
+        try:
+            ids: list[str] = [""]
+            auto_lbl = _("Automatic")
+            if self._active_helper is not None and not self._selected_helper_id:
+                aname = str(self._active_helper.get("name") or self._active_helper.get("id") or "")
+                if aname:
+                    auto_lbl = f"{_('Automatic')} ({aname})"
+            labels: list[str] = [auto_lbl]
+
+            for h in selectable_helpers(self._all_helpers):
+                hid = str(h.get("id") or "").strip()
+                name = str(h.get("name") or hid)
+                is_ready = h.get("ready", h.get("signed_in")) is True
+                if is_local_helper(h):
+                    tag = _("Local · Free") if is_ready else _("Local · Offline")
+                else:
+                    tag = _("Ready") if is_ready else _("Not signed in")
+                ids.append(hid)
+                labels.append(f"{name} ({tag})")
+
+            saved = self._selected_helper_id
+            if saved and saved not in ids:
+                ids.append(saved)
+                labels.append(f"{saved} ({_('Not found')})")
+
+            self._helper_dd_ids = ids
+            sig = (tuple(ids), tuple(labels))
+            if sig != self._helper_dd_sig:
+                self._helper_dd_sig = sig
+                self._helper_dd.set_model(Gtk.StringList.new(labels))
+            target_idx = ids.index(saved) if saved in ids else 0
+            if self._helper_dd.get_selected() != target_idx:
+                self._helper_dd.set_selected(target_idx)
+            self._helper_dd.set_sensitive(not self._running)
+            self._refresh_helpers_btn.set_sensitive(not self._running and not self._helpers_loading)
+        finally:
+            self._syncing_helper_dd = False
+
+    def _sync_helper_ui(self) -> None:
+        helper = self._active_helper
+        if self._helpers_loading and helper is None:
+            self._helper_pill.set_text(_("Checking AI helpers…"))
+            self._helper_pill.remove_css_class("warn")
+            self._token_banner.set_visible(False)
+            if not self._running:
+                self._composer_hint.set_text(_("Scanning installed AI agents and local LLMs…"))
+            return
+
+        if helper is None:
+            if self._selected_helper_id and is_local_helper(self._selected_helper_id):
+                self._helper_pill.set_text(f"⚠ {_('Local LLM offline')}")
+                self._helper_pill.add_css_class("warn")
+                self._token_banner.set_visible(False)
+                if not self._running:
+                    self._composer_hint.set_text(
+                        _("Selected local LLM is offline. Start it or choose another helper above.")
+                    )
+                return
+            self._helper_pill.set_text(f"⚠ {_('No AI helper ready')}")
+            self._helper_pill.add_css_class("warn")
+            self._token_banner.set_visible(False)
+            if not self._running:
+                self._composer_hint.set_text(
+                    _("Sign in to an AI agent or start a local LLM in Settings › AI.")
+                )
+            return
+
+        name = str(helper.get("name") or helper.get("id") or "AI")
+        local = is_local_helper(helper)
+        self._helper_pill.remove_css_class("warn")
+        if local:
+            self._helper_pill.set_text(f"🖥 {name} · {_('Local')}")
+        else:
+            self._helper_pill.set_text(f"✨ {name}")
+
+        # Token hint banner: hidden when ai_token_hint == False OR active helper is a local free LLM
+        show_hint = (
+            self._token_hint_enabled
+            and not self._token_hint_closed_session
+            and not local
+        )
+        if show_hint:
+            self._token_title.set_text(_("Uses the tokens of {0}").format(name))
+        self._token_banner.set_visible(show_hint)
+
+        if not self._running:
+            if local:
+                self._composer_hint.set_text(
+                    _("Runs locally with {0} · Never fabricates audio URLs.").format(name)
+                )
+            else:
+                self._composer_hint.set_text(
+                    _("Using {0} · Never fabricates audio URLs.").format(name)
+                )
+
+    def _sync_running_ui(self) -> None:
+        running = self._running
+        self._progress.set_visible(running)
+        self._status_spinner.set_visible(running)
+        if running:
+            self._status_spinner.start()
+            if not self._pulse_id:
+                self._pulse_id = GLib.timeout_add(120, self._on_pulse_tick)
+            if self._cancelling:
+                self._ask_btn.set_label(_("Cancelling…"))
+                self._ask_btn.set_sensitive(False)
+                self._composer_hint.set_text(_("Cancelling…"))
+            else:
+                self._ask_btn.set_label(f"✕ {_('Cancel')}")
+                self._ask_btn.set_sensitive(True)
+                self._composer_hint.set_text(_("Asking the AI…"))
+            self._ask_btn.remove_css_class("accent")
+            self._ask_btn.add_css_class("retry")
+        else:
+            self._status_spinner.stop()
+            if self._pulse_id:
+                GLib.source_remove(self._pulse_id)
+                self._pulse_id = 0
+            self._ask_btn.set_label(f"✨ {_('Ask')}")
+            self._ask_btn.set_sensitive(True)
+            self._ask_btn.remove_css_class("retry")
+            self._ask_btn.add_css_class("accent")
+            self._sync_helper_ui()
+
+        self._entry.set_sensitive(not running)
+        self._clear_btn.set_sensitive(not running)
+        self._helper_dd.set_sensitive(not running)
+        self._refresh_helpers_btn.set_sensitive(not running and not self._helpers_loading)
+        for btn in self._example_btns:
+            btn.set_sensitive(not running)
+
+    def _on_pulse_tick(self) -> bool:
+        if not self._running:
+            self._pulse_id = 0
+            self._progress.set_visible(False)
+            return False
+        self._progress.pulse()
+        return True
+
+    def _on_ask_or_cancel(self) -> None:
+        if self._running:
+            self._on_cancel()
+        else:
+            self._submit()
+
+    def _submit(self) -> None:
+        if self._running:
+            return
+        prompt = self._entry.get_text().strip()
+        if not prompt:
+            return
+        self._on_ask(self._category, prompt)
+
+    def _clear_all(self) -> None:
+        if self._running:
+            return
+        self._entry.set_text("")
+        self._last_question = ""
+        self._last_answer = None
+        self.set_error(None)
+        self._rebuild_answer()
+        self._entry.grab_focus()
+
+    def _rebuild_answer(self) -> None:
+        child = self._answer_box.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self._answer_box.remove(child)
+            child = nxt
+
+        ans = self._last_answer
+        if ans is None:
+            self._answer_box.set_visible(False)
+            return
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.add_css_class("erm-ask-answer")
+
+        # Card header: question + Copy answer + Clear
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        q_lbl = Gtk.Label(label="")
+        q_lbl.set_use_markup(False)
+        q_lbl.set_text(f"✨ {self._last_question or _('Ask AI')}")
+        q_lbl.add_css_class("erm-station-name")
+        q_lbl.set_xalign(0.0)
+        q_lbl.set_hexpand(True)
+        q_lbl.set_wrap(True)
+        head.append(q_lbl)
+
+        display_text = (ans.text or "")[:MAX_ANSWER_CHARS]
+        if display_text:
+            copy_btn = Gtk.Button(label=_("Copy answer"))
+            copy_btn.add_css_class("erm-btn")
+            copy_btn.set_focus_on_click(False)
+            copy_btn.connect("clicked", lambda _b, t=display_text: self._on_copy_answer(t))
+            head.append(copy_btn)
+
+        clr_btn = Gtk.Button(label="✕")
+        clr_btn.add_css_class("erm-collapse-btn")
+        clr_btn.set_focus_on_click(False)
+        clr_btn.set_tooltip_text(_("Clear"))
+        clr_btn.connect("clicked", lambda _b: self._clear_answer_only())
+        head.append(clr_btn)
+        card.append(head)
+
+        # Plain-text answer body (strictly use_markup=False, selectable, wrapped)
+        body_lbl = Gtk.Label(label="")
+        body_lbl.set_use_markup(False)
+        body_lbl.set_text(display_text or _("Suggested actions:"))
+        body_lbl.set_selectable(True)
+        body_lbl.set_wrap(True)
+        body_lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        body_lbl.set_xalign(0.0)
+        card.append(body_lbl)
+
+        # Clickable Action Chips (Topic Searches + Station Filters)
+        if ans.topic_searches or ans.station_filters:
+            act_hdr = Gtk.Label(label=_("QUICK ACTIONS"))
+            act_hdr.add_css_class("erm-section-title")
+            act_hdr.set_xalign(0.0)
+            act_hdr.set_margin_top(4)
+            card.append(act_hdr)
+
+            chips = Gtk.FlowBox()
+            chips.set_selection_mode(Gtk.SelectionMode.NONE)
+            chips.set_homogeneous(False)
+            chips.set_row_spacing(6)
+            chips.set_column_spacing(6)
+            chips.set_max_children_per_line(4)
+
+            for ts in ans.topic_searches:
+                tip_parts = [ts.query]
+                if ts.language:
+                    tip_parts.append(ts.language.upper())
+                if ts.broadcaster:
+                    tip_parts.append(ts.broadcaster)
+                btn = Gtk.Button()
+                lbl = Gtk.Label(label="")
+                lbl.set_use_markup(False)
+                lbl.set_text(f"🔍 {ts.label}")
+                lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                lbl.set_max_width_chars(36)
+                btn.set_child(lbl)
+                btn.add_css_class("erm-ask-action-chip")
+                btn.set_focus_on_click(False)
+                btn.set_tooltip_text(f"{_('Run Topic Search')}: {' · '.join(tip_parts)}")
+                btn.connect("clicked", lambda _b, a=ts: self._on_run_topic_search(a))
+                chips.append(btn)
+
+            for sf in ans.station_filters:
+                tip_parts: list[str] = []
+                if sf.query:
+                    tip_parts.append(sf.query)
+                if sf.category != "all" and sf.category in CATEGORY_BY_ID:
+                    tip_parts.append(_(CATEGORY_BY_ID[sf.category].label_key))
+                if sf.hd_only:
+                    tip_parts.append("HD")
+                btn = Gtk.Button()
+                lbl = Gtk.Label(label="")
+                lbl.set_use_markup(False)
+                lbl.set_text(f"🌍 {sf.label}")
+                lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                lbl.set_max_width_chars(36)
+                btn.set_child(lbl)
+                btn.add_css_class("erm-ask-action-chip")
+                btn.set_focus_on_click(False)
+                btn.set_tooltip_text(f"{_('Filter stations')}: {' · '.join(tip_parts)}")
+                btn.connect("clicked", lambda _b, a=sf: self._on_apply_station_filter(a))
+                chips.append(btn)
+
+            card.append(chips)
+
+        self._answer_box.append(card)
+        self._answer_box.set_visible(True)
+
+    def _clear_answer_only(self) -> None:
+        self._last_answer = None
+        self._last_question = ""
+        self._rebuild_answer()

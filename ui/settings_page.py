@@ -7,10 +7,27 @@ from typing import Any, Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
 
+from radio.ask_ai import is_local_helper, selectable_helpers
 from radio.i18n import SUPPORTED_LANGUAGES, _, language_name, system_language
 from radio.map_skins import MAP_SKINS
+
+
+def _ai_mode_from_setting(val: Any) -> str:
+    if val is True:
+        return "on"
+    if val is False:
+        return "off"
+    return "auto"
+
+
+def _setting_from_ai_mode(mode: str) -> bool | None:
+    if mode == "on":
+        return True
+    if mode == "off":
+        return False
+    return None
 
 
 class SettingsPage(Gtk.ScrolledWindow):
@@ -22,6 +39,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         on_change: Callable[[str, Any], None],
         on_refresh_catalog: Callable[[], None],
         on_sync_maprisma: Callable[[], None] | None = None,
+        on_refresh_ai_helpers: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
         self.set_vexpand(True)
@@ -31,7 +49,10 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._on_back = on_back
         self._on_change = on_change
         self._on_refresh_catalog = on_refresh_catalog
+        self._on_refresh_ai_helpers = on_refresh_ai_helpers
         self._ready = False
+        self._ai_helper_ids: list[str] = [""]
+        self._ai_helper_sig: tuple[tuple[str, ...], tuple[str, ...]] | None = None
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         outer.set_margin_top(16)
@@ -173,12 +194,151 @@ class SettingsPage(Gtk.ScrolledWindow):
         card_dir.append(note)
         outer.append(card_dir)
 
+        # Card 4: AI
+        card_ai = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_ai.add_css_class("erm-card")
+        card_ai.append(self._heading(_("AI")))
+
+        self._ai_mode_ids = ["auto", "on", "off"]
+        ai_mode_labels = [_("Automatic"), _("Always on"), _("Off")]
+        self._ai_mode_dd = Gtk.DropDown.new_from_strings(ai_mode_labels)
+        cur_mode = _ai_mode_from_setting(settings.get("ai_enabled"))
+        self._ai_mode_dd.set_selected(self._ai_mode_ids.index(cur_mode))
+        self._ai_mode_dd.connect(
+            "notify::selected",
+            lambda d, _p: self._emit("ai_enabled", _setting_from_ai_mode(self._ai_mode_ids[d.get_selected()]))
+            if 0 <= d.get_selected() < len(self._ai_mode_ids)
+            else None,
+        )
+        card_ai.append(
+            self._row(
+                _("Ask AI"),
+                self._ai_mode_dd,
+                _("Automatic turns Ask AI on whenever a signed-in AI agent or local LLM is ready"),
+            )
+        )
+
+        helper_ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._ai_helper_dd = Gtk.DropDown.new_from_strings([_("Automatic")])
+        self._ai_helper_dd.set_selected(0)
+        self._ai_helper_dd.connect("notify::selected", self._on_ai_helper_selected)
+        helper_ctrl.append(self._ai_helper_dd)
+
+        self._ai_refresh_btn = Gtk.Button(label="↻")
+        self._ai_refresh_btn.add_css_class("erm-icon-btn")
+        self._ai_refresh_btn.set_focus_on_click(False)
+        self._ai_refresh_btn.set_tooltip_text(_("Rescan installed AI agents and local LLMs"))
+        self._ai_refresh_btn.connect(
+            "clicked",
+            lambda _b: self._on_refresh_ai_helpers() if self._on_refresh_ai_helpers is not None else None,
+        )
+        helper_ctrl.append(self._ai_refresh_btn)
+        card_ai.append(
+            self._row(
+                _("AI helper"),
+                helper_ctrl,
+                _("Installed AI coding agent or local LLM used for Ask AI"),
+            )
+        )
+
+        self._ai_token_hint_sw = self._switch(settings.get("ai_token_hint") is not False, "ai_token_hint")
+        card_ai.append(
+            self._row(
+                _("Show token usage hint"),
+                self._ai_token_hint_sw,
+                _("Show a reminder in Ask AI when using a cloud agent's tokens or plan limits"),
+            )
+        )
+
+        self._ai_status_lbl = Gtk.Label(label="")
+        self._ai_status_lbl.add_css_class("erm-station-meta")
+        self._ai_status_lbl.set_wrap(True)
+        self._ai_status_lbl.set_xalign(0.0)
+        card_ai.append(self._ai_status_lbl)
+        outer.append(card_ai)
+
         self.set_child(outer)
         self._ready = True
 
     def set_catalog_info(self, count: int, source_label: str, loading: bool) -> None:
         self._catalog_lbl.set_text(_("{0} stations · {1}").format(count, source_label))
         self._refresh_btn.set_sensitive(not loading)
+
+    def _on_ai_helper_selected(self, dd: Gtk.DropDown, _pspec) -> None:
+        if not self._ready:
+            return
+        idx = dd.get_selected()
+        if 0 <= idx < len(self._ai_helper_ids):
+            chosen = self._ai_helper_ids[idx]
+            GLib.idle_add(self._emit_deferred, "ai_helper", chosen)
+
+    def _emit_deferred(self, key: str, value: Any) -> bool:
+        self._on_change(key, value)
+        return False
+
+    def set_ai_state(
+        self,
+        *,
+        helpers: list[dict[str, Any]],
+        loading: bool,
+        ai_enabled: Any,
+        current_helper: str,
+        token_hint: bool,
+    ) -> None:
+        self._ready = False
+        try:
+            mode = _ai_mode_from_setting(ai_enabled)
+            if mode in self._ai_mode_ids:
+                self._ai_mode_dd.set_selected(self._ai_mode_ids.index(mode))
+
+            ids: list[str] = [""]
+            labels: list[str] = [_("Automatic")]
+            ready_count = 0
+            for h in selectable_helpers(helpers):
+                hid = str(h.get("id") or "").strip()
+                if not hid or hid in ids:
+                    continue
+                name = str(h.get("name") or hid)
+                is_ready = h.get("ready", h.get("signed_in")) is True
+                if is_ready:
+                    ready_count += 1
+                if is_local_helper(h):
+                    tag = _("Local · Free") if is_ready else _("Local · Offline")
+                else:
+                    tag = _("Ready") if is_ready else _("Not signed in")
+                ids.append(hid)
+                labels.append(f"{name} ({tag})")
+
+            saved = (current_helper or "").strip()
+            if saved and saved not in ids:
+                ids.append(saved)
+                labels.append(f"{saved} ({_('Not found')})")
+
+            self._ai_helper_ids = ids
+            sig = (tuple(ids), tuple(labels))
+            if sig != self._ai_helper_sig:
+                self._ai_helper_sig = sig
+                self._ai_helper_dd.set_model(Gtk.StringList.new(labels))
+            target_idx = ids.index(saved) if saved in ids else 0
+            if self._ai_helper_dd.get_selected() != target_idx:
+                self._ai_helper_dd.set_selected(target_idx)
+            self._ai_token_hint_sw.set_active(bool(token_hint))
+            self._ai_refresh_btn.set_sensitive(not loading)
+
+            if loading:
+                self._ai_status_lbl.set_text(_("Scanning installed AI agents and local LLMs…"))
+            elif ready_count > 0:
+                self._ai_status_lbl.set_text(
+                    _("{0} AI helper(s) ready. Ask AI runs without tools and never invents stream URLs.").format(
+                        ready_count
+                    )
+                )
+            else:
+                self._ai_status_lbl.set_text(
+                    _("No ready AI agent or local LLM detected. Sign in to an agent or start Ollama, llama-server, or LM Studio.")
+                )
+        finally:
+            self._ready = True
 
     def sync_toggles(
         self,

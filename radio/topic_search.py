@@ -38,7 +38,7 @@ from .i18n import _
 from .paths import atomic_write_json, cache_dir, read_json_file
 from .station import RadioStation, is_safe_stream_url, sanitize_text
 
-USER_AGENT = "EarthRadioMap/0.4.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.5.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap per HTTP response
 QUERY_CACHE_TTL_SECONDS = 10 * 60     # 10 min query cache TTL
 RSS_FEED_CACHE_TTL_SECONDS = 15 * 60  # 15 min per-feed cache TTL

@@ -12,6 +12,11 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - Search national & international public radio stories and podcasts by topic across **ARD Audiothek** (GraphQL), curated official RSS feeds (**Deutschlandfunk, Dlf Kultur, Dlf Nova, ORF Ö1, SRF, BBC World Service, NPR, Radio France, CBC**), and **iTunes Podcast Search** — zero API keys required.
   - Filter by **Language** (`All`, `DE`, `EN`, `FR`), **Broadcaster**, and **Sort** (`Relevance` / `Newest`), with 10-minute query cache, 15-minute RSS feed cache, partial-error / geo-block banners, and quick-topic suggestion chips.
   - **On-Demand Seek Bar** (`−15s` / `+15s`, scrubbable timeline, `mm:ss / mm:ss`, `● ON DEMAND` badge) that automatically appears for on-demand episodes and hides for live radio, plus a persistent **Queue** tab (`Favorites | Recent | Songs | Queue`) with automatic playback advance at episode end.
+- **Ask AI (`Ctrl+0`)**:
+  - Built on Uwe's shared `plugin_ai.py` runner supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and free local LLMs (**Ollama**, **llama-server**, **LM Studio**).
+  - Four radio modes: **Topics scout**, **Station finder**, **Now playing** (automatically attaches sanitized active station, ICY song, or on-demand episode context), and **Listening briefing**.
+  - Strictly plain-text answers with clickable **Topic Search** and **Station Filter** action chips validated against allowlists — zero URLs are ever accepted from AI output.
+  - Switch directly between **Automatic**, installed CLI agents, and free local LLMs right in the Ask AI header (synced with **Settings › AI**), with quick entry points from the bottom transport bar (`✨` when playing) and Topic Search (`✨ Ask AI`), plus a closable token usage hint (hidden automatically for local LLMs).
 - **Maprisma Radio Core**:
   - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
   - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`), plus station sorting (**Popular**, **Bitrate**, **A–Z**, **Nearest**) and **HD** (≥128 kbps) / exact **GPS** filters.
@@ -23,7 +28,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
 
 ## Languages and settings
 
-Built-in support for 8 languages (**English, Deutsch, Français, Español, Italiano, Português, Nederlands, Polski**) selectable in Settings (`⚙`) alongside Appearance, Corners, Default Map Skin, Country Borders, Atlas Auto-Rotation, F12 Screenshots, and Radio Directory refresh.
+Built-in support for 8 languages (**English, Deutsch, Français, Español, Italiano, Português, Nederlands, Polski**) selectable in Settings (`⚙`) alongside Appearance, Corners, Default Map Skin, Country Borders, Atlas Auto-Rotation, F12 Screenshots, Radio Directory refresh, and **AI** settings (`Ask AI` mode, `AI helper`, and token usage hint).
 
 ## Keyboard shortcuts
 
@@ -42,6 +47,7 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 | `1`–`9` | Play favorite slot 1–9 (including Numpad) |
 | `Ctrl+1`–`Ctrl+8` | Switch Atlas 3D / World / Continent tabs |
 | `Ctrl+9` | Open Topic Search tab |
+| `Ctrl+0` | Open Ask AI tab (when enabled) |
 | `B` | Toggle country borders (2D map) |
 | `0` / `Home` | Reset map or globe view |
 | `Arrow keys` | Rotate globe, pan map, or seek ±15s (on-demand) |
@@ -62,6 +68,7 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
   - OpenStreetMap (`© OpenStreetMap contributors`)
   - Esri Canvas dark/light gray + labels, World Imagery, Boundaries & Places (`© Esri, Maxar, Earthstar Geographics, HERE, Garmin · © OpenStreetMap contributors`)
   - OpenTopoMap (`© OpenTopoMap (CC-BY-SA) · © OpenStreetMap contributors`)
+- **Ask AI (`plugin_ai.py`)**: Runs your chosen installed AI agent without tools (no shell, no files, minimal environment) or talks to your local LLM server (`Ollama`, `llama-server`, `LM Studio`) over loopback HTTP only after verifying socket ownership. No URLs returned by AI are ever parsed or executed; action chips only run real Topic Searches or station filters.
 - **Vector Borders & Coastlines**: Bundled Natural Earth 50m/110m geometry (`assets/world_map.json`, Public Domain).
 
 ## Requirements

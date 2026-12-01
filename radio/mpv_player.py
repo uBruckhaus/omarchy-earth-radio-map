@@ -27,7 +27,7 @@ from .paths import runtime_dir
 from .station import RadioStation, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
-USER_AGENT = "EarthRadioMap/0.4.0"
+USER_AGENT = "EarthRadioMap/0.5.0"
 CONNECT_TIMEOUT_SECS = 16.0
 MAX_RECONNECTS = 3
 

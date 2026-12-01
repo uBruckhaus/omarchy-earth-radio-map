@@ -31,6 +31,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Side column widths in pixels; 0 = default (each column a third of the window)
     "left_width": 0,
     "right_width": 0,
+    # Ask AI settings (ai_enabled: None = automatic, True = always on, False = off)
+    "ai_enabled": None,
+    "ai_helper": "",
+    "ai_token_hint": True,
 }
 
 COLUMN_WIDTH_KEYS = ("left_width", "right_width")
@@ -62,6 +66,12 @@ class SettingsStore:
                 elif key in COLUMN_WIDTH_KEYS:
                     if isinstance(val, int) and not isinstance(val, bool):
                         merged[key] = max(0, min(3840, val))
+                elif key == "ai_enabled":
+                    if isinstance(val, bool):
+                        merged[key] = val
+                elif key == "ai_helper":
+                    if isinstance(val, str):
+                        merged[key] = sanitize_text(val, 160)
                 elif isinstance(default, bool):
                     if isinstance(val, bool):
                         merged[key] = val
