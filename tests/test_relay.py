@@ -960,6 +960,19 @@ class RoundOneHardeningTests(RelayCase):
             _, (status, _, out) = self._entry(f"/mid{first.hex()}", body)
             self.assertEqual((status, out), (200, body), first)
 
+    def test_stacked_id3_tags_are_refused_quickly(self):
+        cp = self.canary.port
+        tiny = b"ID3\x04\x00\x00\x00\x00\x00\x06" + b"\x00" * 6           # a 16-byte tag
+        body = b"ID3\x04\x00\x00\x00\x00\x00\x02\x00\x00" + tiny * 131072
+        start = time.monotonic()
+        _, (status, _, out) = self._entry("/stacked", body)
+        self.assertEqual((status, out, self.errors), (502, b"", ["unsupported"]))
+        self.assertLess(time.monotonic() - start, 2.0)
+        # an invalid ID3 header (version 0xFF) is not skipped, as FFmpeg does not skip it either
+        fake = b"ID3\xff\xff\x00\x7f\x7f\x7f\x7f" + f"#EXTM3U\nhttp://127.0.0.1:{cp}/\n".encode()
+        _, (status, _, out) = self._entry("/fakeid3", fake)
+        self.assertEqual((status, out), (200, fake))   # binary start: raw, and FFmpeg sees "ID3\xff" at 0
+
     def test_id3_tagged_audio_still_plays(self):
         audio = b"ID3\x04\x00\x00\x00\x00\x01\x00" + b"\x00" * 128 + MP3ISH
         _, (status, _, out) = self._entry("/tagged.mp3", audio)
@@ -986,7 +999,10 @@ class RoundOneHardeningTests(RelayCase):
                      '#EXT-X-KEY:METHOD=AES-128',                             # key without URI
                      '#EXT-X-TARGETDURATION:4,CANARY',                        # value tag with junk
                      '#EXT-X-KEY:METHOD=AES-128,URI="a\x01b"',
-                     '#EXT-X-KEY:METHOD=AES-128,URI="CANARY",'):              # trailing comma
+                     '#EXT-X-KEY:METHOD=AES-128,URI="CANARY",',               # trailing comma
+                     # FFmpeg treats \" as an escaped quote: the X-A value would turn into a URI attribute
+                     '#EXT-X-KEY:METHOD=AES-128,URI="k.bin",KEYFORMAT="\\",X-A="a=b,URI=//127.0.0.1:9/x,Z=1"',
+                     '#EXT-X-MAP:URI="m.mp4",BYTERANGE="1@0",X-B="//evil.example/x"'):
             self._hls_refused(line)
 
     def test_rewritten_hls_is_rebuilt_from_checked_parts_only(self):
@@ -1046,6 +1062,38 @@ class RoundOneHardeningTests(RelayCase):
         later = [q.split(b"\r\n", 1)[0] for q in self.up.requests[before:]]
         self.assertEqual(later, [b"GET /ep.mp3 HTTP/1.1"])
 
+    def test_seek_while_first_answer_still_streams_uses_resolved_entry(self):
+        big = MP3ISH * 2000                                   # ~12 MB: the first answer blocks on backpressure
+
+        def ranged(conn, req):
+            m = re.search(rb"Range: bytes=(\d+)-", req)
+            start = int(m.group(1)) if m else 0
+            data = big[start:]
+            try:
+                conn.sendall(f"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\n"
+                             f"Content-Range: bytes {start}-{len(big) - 1}/{len(big)}\r\n"
+                             f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
+            except OSError:
+                pass
+        self.up.routes["/ep.mp3"] = ranged
+        self.up.routes["/ep.pls"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/x-scpls"},
+                                          b"[playlist]\nFile1=/ep.mp3\n")
+        r, entry = self.start(self.url("/ep.pls"))
+        first = socket.create_connection(("127.0.0.1", r.port), timeout=5)
+        self.addCleanup(first.close)
+        first.sendall(f"GET {self.target(entry)} HTTP/1.1\r\nRange: bytes=0-\r\n\r\n".encode())
+        self.assertTrue(first.recv(4096))                     # streaming, not read further
+        before = len(self.up.requests)
+        s = socket.create_connection(("127.0.0.1", r.port), timeout=5)
+        self.addCleanup(s.close)
+        s.sendall(f"GET {self.target(entry)} HTTP/1.1\r\nRange: bytes=3000000-\r\n\r\n".encode())
+        head = s.recv(4096)
+        self.assertTrue(head.startswith(b"HTTP/1.1 206"), head[:40])
+        self.assertIn(f"Content-Range: bytes 3000000-{len(big) - 1}/{len(big)}".encode(), head)
+        later = [q.split(b"\r\n", 1)[0] for q in self.up.requests[before:]]
+        self.assertEqual(later, [b"GET /ep.mp3 HTTP/1.1"])
+        r.stop()
+
     def test_nested_playlists_share_one_attempt_budget(self):
         cp = self.canary.port
         inner = "".join(f"http://evil.example:{cp}/{i}\n" for i in range(20)).encode()
@@ -1082,6 +1130,18 @@ class PlayerLifecycleTests(PlayerRelayTests):
         self.assertTrue(r.stopped)
         self.assertIsNone(player._relay)
         self.assertEqual(player.snapshot().status, "stopped")
+
+    def test_relay_dropped_when_a_paused_episode_ends(self):
+        player = self._player()
+        player.play(_station("https://stream.example/ep.mp3"))
+        self.assertTrue(self._wait(lambda: player._relay is not None))
+        r = player._relay
+        with player._lock:
+            player._want_playing = False
+            player._status = "paused"
+        player._handle_ipc_line(b'{"event":"end-file","reason":"eof"}')
+        self.assertTrue(r.stopped)
+        self.assertIsNone(player._relay)
 
     def test_late_report_of_a_replaced_relay_changes_nothing(self):
         player = self._player()

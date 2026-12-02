@@ -57,6 +57,7 @@ DOWNSTREAM_SEND_TIMEOUT = 300.0
 CHUNK = 64 * 1024
 SNIFF_BYTES = 512
 ID3_SKIP_CAP = 2 * 1024 * 1024      # FFmpeg's probe window is 1 MiB: past this a tag hides nothing
+MAX_ID3_TAGS = 8                    # stacked ID3v2 tags before the audio (real files have one)
 BOUNDED_READ_TIMEOUT = 15.0         # one deadline for each sniff / playlist / key read
 MAX_PLAYLIST_BYTES = 1024 * 1024
 MAX_KEY_BYTES = 4096
@@ -203,25 +204,6 @@ def _printable(s: str) -> bool:
     return True
 
 
-def id3_length(data: bytes) -> int | None:
-    """Length of the ID3v2 tags at the start of ``data`` (0 if none); None while more bytes are needed
-    to know. A malformed size ends the scan (FFmpeg would not skip such a tag either)."""
-    pos = 0
-    while True:
-        head = data[pos:pos + 10]
-        if len(head) < 10:
-            return None if head and b"ID3".startswith(head[:3]) else pos
-        if head[:3] != b"ID3":
-            return pos
-        size_bytes = head[6:10]
-        if any(b >= 0x80 for b in size_bytes):
-            return pos
-        size = (size_bytes[0] << 21) | (size_bytes[1] << 14) | (size_bytes[2] << 7) | size_bytes[3]
-        pos += 10 + size + (10 if head[5] & 0x10 else 0)
-        if pos > ID3_SKIP_CAP:
-            return pos
-
-
 def decode_text(body: bytes) -> str:
     if body.startswith(b"\xef\xbb\xbf"):
         return body[3:].decode("utf-8", "replace")
@@ -327,6 +309,10 @@ def parse_hls_attributes(text: str) -> list[tuple[str, str, bool]]:
             value, quoted, i = m2.group(), False, m2.end()
         if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
             raise RelayRefusal("unsupported", "Control character in HLS attribute")
+        if "\\" in value:
+            # FFmpeg's ff_parse_key_value() treats a backslash as an escape inside quotes: refuse rather
+            # than parse a line differently from it
+            raise RelayRefusal("unsupported", "Backslash in HLS attribute")
         out.append((name, value, quoted))
         if i == n:
             break
@@ -367,7 +353,7 @@ def rewrite_hls(text: str, base_url: str, register: Callable[[str, str, str], st
                 if uri_kind is None or not quoted:
                     raise RelayRefusal("unsupported", "URI attribute where none is allowed")
                 value = relay_for(value, uri_kind)
-            elif "URI" in name or "://" in value:
+            elif "URI" in name or "//" in value or "=" in value:
                 raise RelayRefusal("unsupported", f"URI-like attribute {name}")
             parts.append(f'{name}="{value}"' if quoted else f"{name}={value}")
         return ",".join(parts)
@@ -806,6 +792,11 @@ class StreamRelay:
                     self._close(resp)
                     self._serve_text(conn, method, final, body, rng, icy, state, depth, budget, entry, ctype)
                     return
+            if entry and depth > 0:
+                with self._lock:
+                    if self._resolved_entry is None:
+                        # seeks/reconnects of this play go straight to the entry the playlist named
+                        self._resolved_entry = resp.url
             self._pump(conn, method, resp, prefix, state)
         finally:
             self._close(resp)
@@ -813,26 +804,33 @@ class StreamRelay:
     def _read_prefix(self, resp: net.StreamResponse) -> tuple[bytes, int | None]:
         """The first bytes of the body: ``SNIFF_BYTES`` past any ID3v2 tags (up to ``ID3_SKIP_CAP``).
         ``skip`` is where the content after the tags starts, None when the tags are too long for FFmpeg's
-        probe to look past them (then only the tag bytes were read)."""
+        probe to look past them (then nothing more than the tag headers was read). One pass: every byte is
+        read once, each tag header looked at once."""
         buf = bytearray()
-        want = SNIFF_BYTES
-        while True:
-            while len(buf) < want:
-                data = resp.read(min(CHUNK, want - len(buf)))
+
+        def fill(n: int) -> None:
+            while len(buf) < n:
+                data = resp.read(min(CHUNK, n - len(buf)))
                 if not data:
-                    break
-                buf += data
-            skip = id3_length(bytes(buf))
-            if skip is None:
-                if len(buf) < want:
-                    return bytes(buf), len(buf)
-                want = len(buf) + 16
-                continue
-            if skip > ID3_SKIP_CAP:
+                    return
+                buf.extend(data)
+
+        pos = 0
+        for _tag in range(MAX_ID3_TAGS + 1):
+            fill(pos + 10)
+            head = bytes(buf[pos:pos + 10])
+            # a real ID3v2 header, as FFmpeg's ff_id3v2_match() checks it
+            if (len(head) < 10 or head[:3] != b"ID3" or head[3] == 0xFF or head[4] == 0xFF
+                    or any(b >= 0x80 for b in head[6:10])):
+                break
+            if _tag == MAX_ID3_TAGS:
+                raise RelayRefusal("unsupported", "Too many ID3v2 tags")
+            size = (head[6] << 21) | (head[7] << 14) | (head[8] << 7) | head[9]
+            pos += 10 + size + (10 if head[5] & 0x10 else 0)
+            if pos > ID3_SKIP_CAP:
                 return bytes(buf), None
-            if len(buf) >= skip + SNIFF_BYTES or len(buf) < want:
-                return bytes(buf), min(skip, len(buf))
-            want = skip + SNIFF_BYTES
+        fill(pos + SNIFF_BYTES)
+        return bytes(buf), min(pos, len(buf))
 
     def _serve_text(self, conn, method, final_url, body, rng, icy, state, depth, budget, entry,
                     ctype: str = "") -> None:
@@ -860,8 +858,6 @@ class StreamRelay:
             try:
                 self._serve_media(conn, method, absolute, rng, icy, state, allow_playlist=True,
                                   depth=depth + 1, budget=budget, entry=entry)
-                if entry and state.get("raw") and self._resolved_entry is None:
-                    self._resolved_entry = state["raw"]
                 return
             except RelayRefusal as ref:
                 if state.get("sent"):
@@ -927,7 +923,6 @@ class StreamRelay:
         chunked = resp.length is None
         lines = self.response_headers(resp) + (["Transfer-Encoding: chunked"] if chunked else [])
         self._send_head(conn, resp.status, lines, state)
-        state["raw"] = resp.url
         if method != "GET":
             return
 

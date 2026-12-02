@@ -636,15 +636,16 @@ class MpvPlayer:
             # any http request mpv/ffmpeg makes goes to this play's relay (which only serves its routes)
             self._send_cmd_locked(["set_property", "options/http-proxy", proxy_url])
             ok = self._send_cmd_locked(["loadfile", relay_url, "replace"])
-            if not ok:
+            if ok:
+                self._connect_timer = threading.Timer(
+                    CONNECT_TIMEOUT_SECS, self._on_connect_timeout, args=(gen,)
+                )
+                self._connect_timer.daemon = True
+                self._connect_timer.start()
+            else:
                 self._schedule_reconnect_locked(gen)
-                self._emit()
-                return
-            self._connect_timer = threading.Timer(
-                CONNECT_TIMEOUT_SECS, self._on_connect_timeout, args=(gen,)
-            )
-            self._connect_timer.daemon = True
-            self._connect_timer.start()
+        if not ok:
+            self._emit()   # outside the lock
 
     def _on_connect_timeout(self, gen: int) -> None:
         with self._lock:
@@ -873,6 +874,7 @@ class MpvPlayer:
                     self._schedule_reconnect_locked(self._generation)
                     changed = True
                 else:
+                    self._drop_relay_locked()   # mpv gone while paused: nothing left to relay
                     changed = False
             else:
                 changed = False
@@ -1014,6 +1016,8 @@ class MpvPlayer:
                         eof_fired = True
                         eof_contribution = self._contribution
                         changed = True
+                elif reason in ("error", "eof") and not self._want_playing:
+                    self._drop_relay_locked()   # paused episode ended (seek to the end, error)
                 elif reason in ("error", "eof") and self._want_playing and self._relay is not None:
                     # (no relay: the next play is still in its host check; this is the old file's end)
                     if self._is_on_demand and self._position_sec > 1.0:

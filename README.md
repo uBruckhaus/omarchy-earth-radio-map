@@ -106,7 +106,7 @@ links (station homepage, episode page, song look-up) open in your browser only w
   `video/*` media type, `application/ogg`, `application/mp4` or `application/octet-stream`, never a playlist or
   XML type), Content-Length, Content-Range, Accept-Ranges and icy-name/genre/br/metaint/description come back
   (control characters removed, 256 characters max), so seeking and ICY song titles keep working.
-  - **Playlists and manifests are resolved by the relay, never by mpv.** A body whose start (after any ID3v2
+  - **Playlists and manifests are resolved by the relay, never by mpv.** A body whose start (after up to eight ID3v2
     tags) is text or looks like a playlist, manifest or markup, or whose Content-Type is a playlist/XML/text type,
     is never passed through: `.pls`/`.m3u` entries are validated and the first entry that connects through the
     same policy is played (eight attempts in all, at most two levels; later seeks go straight to that entry); an
@@ -114,7 +114,7 @@ links (station homepage, episode page, song look-up) open in your browser only w
     **every URI** in it (variant playlists, media segments, `EXT-X-KEY`, `EXT-X-MAP`, `EXT-X-MEDIA`,
     `EXT-X-PART`, `EXT-X-PRELOAD-HINT`, `EXT-X-RENDITION-REPORT`, `EXT-X-I-FRAME-STREAM-INF`) replaced by its own
     relay URL with its own token, each fetched through the same client when mpv asks for it. A malformed
-    attribute list (unclosed quote, duplicate or lower-case `URI`, a URL in any other attribute), an unknown tag
+    attribute list (unclosed quote, backslash, duplicate or lower-case `URI`, a URL in any other attribute), an unknown tag
     that carries a URI or a non-http(s) URI refuses the stream; `#EXTINF` titles, comments, unknown tags without a
     URI and `EXT-X-SESSION-DATA` / `EXT-X-CONTENT-STEERING` / `EXT-X-DATERANGE` are dropped. **DASH** (`.mpd`,
     `application/dash+xml`) and other manifest formats are refused with a message.
