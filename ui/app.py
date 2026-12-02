@@ -100,6 +100,7 @@ from .programme_dialog import STOP_AT_END_KEY, ProgrammeDialog, run_guarded
 from .schedule_editor import ScheduleEditor
 from .schedule_page import SchedulePage
 from .settings_page import SettingsPage
+from .responsive import WidthWatcher, make_scroll_strip
 from .station_drawer import MIN_WIDTH as DRAWER_MIN_WIDTH
 from .station_drawer import StationDrawer
 from .station_menu import StationMenuActions
@@ -108,6 +109,7 @@ from .topic_search_view import TopicSearchView
 
 APP_ID = "org.omarchy.earthradiomap"
 CENTER_MIN_WIDTH = 240  # the map never gets narrower than this when columns are restored
+NOW_BAR_COMPACT_WIDTH = 1000  # below this window width the player bar shows icons instead of labels
 SCHEDULE_TICK_SEC = 15      # in-process schedule check (a timer that fires while the app runs is dropped)
 SCHEDULED_RETRIES = 3       # stream start retries after resume (network may still be down)
 SCHEDULED_RETRY_SEC = 5
@@ -253,6 +255,7 @@ class EarthRadioApp(Gtk.Application):
         self._cols_ready: bool = False
         self._cols_pointer_down: bool = False
         self._cols_apply_id: int = 0
+        self._width_watcher: WidthWatcher | None = None
         self._cols_save_id: int = 0
 
     # --- Skin resolution ---
@@ -486,8 +489,7 @@ class EarthRadioApp(Gtk.Application):
         root.append(topbar)
 
         # 2. View Tabs Bar (Atlas 3D | World | Europe | North America | South America | Asia | Africa | Oceania)
-        tabs_scroll = Gtk.ScrolledWindow()
-        tabs_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        tabs_scroll = make_scroll_strip(Gtk.ScrolledWindow())
         tabs_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         tabs_bar.add_css_class("erm-tabs-bar")
         for view in VIEW_TABS:
@@ -521,8 +523,8 @@ class EarthRadioApp(Gtk.Application):
         root.append(tabs_scroll)
 
         # 3. Category Filter Strip
-        cat_scroll = Gtk.ScrolledWindow()
-        cat_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        cat_scroll = make_scroll_strip(Gtk.ScrolledWindow())
+        cat_scroll.add_css_class("erm-strip-cats")
         cat_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         cat_bar.add_css_class("erm-cat-bar")
         for cat in CATEGORIES:
@@ -542,6 +544,9 @@ class EarthRadioApp(Gtk.Application):
         main_stack.set_transition_duration(140)
         main_stack.set_vexpand(True)
         main_stack.set_hexpand(True)
+        # Only the shown page sets the minimum width (a homogeneous stack would make the
+        # window as wide as the widest page, and a tiled window then clips its right side)
+        main_stack.set_hhomogeneous(False)
         self._main_stack = main_stack
 
         # Explore body: [FavoritesPanel | Map/Atlas Overlay | StationDrawer]
@@ -600,6 +605,7 @@ class EarthRadioApp(Gtk.Application):
         center_stack.set_transition_duration(150)
         center_stack.set_hexpand(True)
         center_stack.set_vexpand(True)
+        center_stack.set_hhomogeneous(False)  # Ask AI / Topics must not widen the map view
         self._center_stack = center_stack
 
         overlay = Gtk.Overlay()
@@ -745,7 +751,10 @@ class EarthRadioApp(Gtk.Application):
         )
         root.append(self._now_bar)
 
-        win.set_child(root)
+        # The watcher reports the real window width, also when a tiling compositor gives
+        # less than the content asks for; compact layouts switch on that width.
+        self._width_watcher = WidthWatcher(root, self._on_window_width)
+        win.set_child(self._width_watcher)
 
         # Mouse button state: a divider move while a button is held is a user drag
         pointer = Gtk.EventControllerLegacy()
@@ -2543,7 +2552,9 @@ class EarthRadioApp(Gtk.Application):
     def _column_targets(self, total: int, left_vis: bool, right_vis: bool,
                         hl: int, hr: int) -> tuple[int, int]:
         """Pixel widths for the side columns; unset ones give the map generous space."""
-        left = self._left_w or min(256, max(FAVORITES_MIN_WIDTH, total // 5))
+        # Unset width: room for the full tab names when the window is wide enough
+        left_cap = max(256, self._favorites_panel.header_width()) if self._favorites_panel is not None else 256
+        left = self._left_w or min(left_cap, max(FAVORITES_MIN_WIDTH, total * 27 // 100))
         right = self._right_w or min(310, max(DRAWER_MIN_WIDTH, total // 4))
         left = max(FAVORITES_MIN_WIDTH, left) if left_vis else 0
         right = max(DRAWER_MIN_WIDTH, right) if right_vis else 0
@@ -2581,9 +2592,13 @@ class EarthRadioApp(Gtk.Application):
             self._cols_applying = False
         center_w = total - (left + hl if left_vis else 0) - (right + hr if right_vis else 0)
         self._update_skin_hud_mode(center_w)
-        if self._now_bar is not None:
-            self._now_bar.set_compact(total < 740)
         return True
+
+    def _on_window_width(self, width: int) -> None:
+        """Window width changed (also below the content's natural width): compact layouts."""
+        if self._now_bar is not None:
+            self._now_bar.set_compact(width < NOW_BAR_COMPACT_WIDTH)
+        self._schedule_column_apply()
 
     def _on_window_pointer_event(self, ctrl: Gtk.EventControllerLegacy, _event) -> bool:
         # PyGObject may pass None for the event argument; the controller has it.

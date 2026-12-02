@@ -136,6 +136,12 @@ class FavoritesPanel(Gtk.Box):
         self._queue_tab_btn.set_focus_on_click(False)
         self._queue_tab_btn.connect("clicked", lambda _b: self._set_tab("queue"))
         seg.append(self._queue_tab_btn)
+        for tab_btn in (self._fav_tab_btn, self._recent_tab_btn, self._songs_tab_btn, self._queue_tab_btn):
+            # a narrow column shortens the tab names ("Favo…") instead of widening the window
+            tab_lbl = tab_btn.get_child()
+            if isinstance(tab_lbl, Gtk.Label):
+                tab_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                tab_btn.set_tooltip_text(tab_lbl.get_text())
         hdr.append(seg)
 
         if on_hide is not None:
@@ -146,6 +152,7 @@ class FavoritesPanel(Gtk.Box):
             hide_btn.connect("clicked", lambda _b: on_hide())
             hdr.append(hide_btn)
         self.append(hdr)
+        self._hdr = hdr
 
         # Action toolbar row (count + tab-specific buttons: +, Import/Export, Export CSV, Clear)
         act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -552,6 +559,10 @@ class FavoritesPanel(Gtk.Box):
 
         attach_station_menu(row, st, self._menu_actions, _("Favorite options"))
         return row
+
+    def header_width(self) -> int:
+        """Width at which the tab names (Favorites · Recent · Songs · Queue) show in full."""
+        return int(self._hdr.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
 
     def _on_row_drop(self, _target: Gtk.DropTarget, value: int, _x: float, _y: float, to_idx: int) -> bool:
         if isinstance(value, int) and value != to_idx:

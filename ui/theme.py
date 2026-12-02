@@ -236,6 +236,18 @@ class ThemeManager:
             color: {accent_fg};
             border-color: {accent};
         }}
+        scrolledwindow.erm-strip undershoot.right {{
+            background-image: linear-gradient(to left, {surface}, alpha({surface}, 0));
+        }}
+        scrolledwindow.erm-strip undershoot.left {{
+            background-image: linear-gradient(to right, {surface}, alpha({surface}, 0));
+        }}
+        scrolledwindow.erm-strip-cats undershoot.right {{
+            background-image: linear-gradient(to left, {bg}, alpha({bg}, 0));
+        }}
+        scrolledwindow.erm-strip-cats undershoot.left {{
+            background-image: linear-gradient(to right, {bg}, alpha({bg}, 0));
+        }}
         .erm-cat-bar {{
             background-color: {bg};
             border-bottom: 1px solid {border};

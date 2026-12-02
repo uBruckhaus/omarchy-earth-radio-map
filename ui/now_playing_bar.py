@@ -121,6 +121,9 @@ class NowPlayingBar(Gtk.Box):
         self._seek_duration = 0.0
         self._last_seek_sent_ts = 0.0
         self._seek_suppress_until = 0.0
+        self._compact = False
+        self._scan_active = False
+        self._scan_seconds = 0
 
         # Optional top On-Demand seek bar (automatically hidden on live radio)
         self._seek_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -200,6 +203,8 @@ class NowPlayingBar(Gtk.Box):
 
         self._status_lbl = Gtk.Label(label="")
         self._status_lbl.add_css_class("erm-station-meta")
+        self._status_lbl.set_ellipsize(Pango.EllipsizeMode.END)  # "● LIVE · MP3 128k" may shorten
+        self._status_lbl.set_width_chars(4)
         top_line.append(self._status_lbl)
         text_col.append(top_line)
 
@@ -423,9 +428,20 @@ class NowPlayingBar(Gtk.Box):
         return True
 
     def set_compact(self, compact: bool) -> None:
-        """Adapt button labels on narrow windows (< 740px) so station info keeps room."""
+        """Narrow windows: icon buttons instead of "Surprise me" / "Scan" and a shorter volume
+        slider, so every control fits and the station info keeps room (tooltips keep the names)."""
+        compact = bool(compact)
+        if compact == self._compact:
+            return
+        self._compact = compact
         self._surprise_btn.set_label("🎲" if compact else _("Surprise me"))
         self._vol_scale.set_size_request(68 if compact else 92, -1)
+        self._vol_lbl.set_visible(not compact)
+        self._apply_scan_label()
+
+    @property
+    def compact(self) -> bool:
+        return self._compact
 
     def set_equalizer_color(self, hex_color: str) -> None:
         self._equalizer.set_color(hex_color)
@@ -461,12 +477,23 @@ class NowPlayingBar(Gtk.Box):
     def set_scan_state(self, active: bool, seconds_left: int = 0) -> None:
         if self._scan_btn is None:
             return
+        self._scan_active = bool(active)
+        self._scan_seconds = int(seconds_left)
         if active:
-            self._scan_btn.set_label(f"{_('Scan')} · {seconds_left}s")
             self._scan_btn.add_css_class("active")
         else:
-            self._scan_btn.set_label(_("Scan"))
             self._scan_btn.remove_css_class("active")
+        self._apply_scan_label()
+
+    def _apply_scan_label(self) -> None:
+        if self._scan_btn is None:
+            return
+        name = "📡" if self._compact else _("Scan")
+        if self._scan_active:
+            self._scan_btn.set_label(f"{name} {self._scan_seconds}s" if self._compact
+                                     else f"{name} · {self._scan_seconds}s")
+        else:
+            self._scan_btn.set_label(name)
 
     def update(self, snap: PlaybackSnapshot, *, is_favorite: bool) -> None:
         st = snap.station
@@ -529,6 +556,7 @@ class NowPlayingBar(Gtk.Box):
                 self._status_lbl.set_text(_(snap.error_message) if snap.error_message else _("Stream unavailable"))
             else:
                 self._status_lbl.set_text(qual)
+            self._status_lbl.set_tooltip_text(self._status_lbl.get_text() or None)
 
             if snap.is_on_demand and contrib is not None:
                 sub = " · ".join(p for p in (contrib.broadcaster, contrib.show_title) if p) or _("On-demand audio")

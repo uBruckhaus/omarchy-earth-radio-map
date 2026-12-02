@@ -12,6 +12,7 @@ from gi.repository import Gtk, Pango
 from radio.i18n import _
 from radio.station import RadioStation
 
+from .responsive import TagStrip
 from .station_menu import StationMenuActions, attach_station_menu
 
 PAGE_SIZE = 120
@@ -319,7 +320,7 @@ class StationDrawer(Gtk.Box):
             info.append(meta_lbl)
 
         if st.tags:
-            tags_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            tags_box = TagStrip(spacing=4)  # shows the tags that fit; never widens the row
             for tag in st.tags[:3]:
                 t_lbl = Gtk.Label(label="")
                 t_lbl.set_text(tag[:18])
