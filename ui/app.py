@@ -2649,7 +2649,7 @@ class EarthRadioApp(Gtk.Application):
         def worker() -> tuple[programme_ai.ProgrammeAnswer, dict]:
             import datetime as _dt
             fav_keys = [k for k in (resolver.key_of(st) for st in favorites) if not k.startswith("fav:")]
-            countries = programme_ai.user_countries(st.country for st in favorites)
+            countries = programme_ai.user_countries(st.country_code for st in favorites)
             names = programme_ai.known_station_names(
                 [st.display_name for st in favorites],
                 [n for n, _k in registry.known_names(countries or None)])

@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
+from typing import Callable
 
 from . import net
 from .paths import MAX_JSON_BYTES, atomic_write_json, cache_dir, read_json_file
@@ -25,6 +26,8 @@ CACHE_TTL_SECONDS = 24 * 3600
 MAX_API_RESPONSE_BYTES = 12 * 1024 * 1024
 DISCOVERY_TIMEOUT_SECONDS = 6.0
 MAX_CATALOG_STATIONS = 6000
+MAX_CONTINENT_COUNTRIES = 60
+PER_COUNTRY_LIMIT = 250
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _MIRROR_RE = re.compile(r"[a-z0-9-]{1,63}\.api\.radio-browser\.info")
 
@@ -160,6 +163,36 @@ class RadioBrowserClient:
             self.save_cached_catalog(stations)
         return stations
 
+    def fetch_continent(self, continent: str, *, per_country: int = PER_COUNTRY_LIMIT,
+                        progress: Callable[[int, int], None] | None = None,
+                        cancel: threading.Event | None = None) -> list[RadioStation]:
+        """The stations of one continent, country by country (``bycountrycodeexact``, at most
+        ``MAX_CONTINENT_COUNTRIES`` countries, ``per_country`` best-voted each). Empty when offline."""
+        from .continents import COUNTRY_TO_CONTINENT
+        countries = sorted(cc for cc, cid in COUNTRY_TO_CONTINENT.items() if cid == continent)[:MAX_CONTINENT_COUNTRIES]
+        limit = max(1, min(int(per_country), 500))
+        seen: set[str] = set()
+        out: list[RadioStation] = []
+        answered = 0
+        for i, cc in enumerate(countries):
+            if cancel is not None and cancel.is_set():
+                return []
+            if progress is not None:
+                progress(i, len(countries))
+            qs = urllib.parse.urlencode({"hidebroken": "true", "order": "votes", "reverse": "true", "limit": str(limit)})
+            raw = self._get_json(f"/json/stations/bycountrycodeexact/{cc}?{qs}", timeout=12.0)
+            if not isinstance(raw, list):
+                continue
+            answered += 1
+            for entry in raw[:limit]:
+                st = RadioStation.from_api_dict(entry)
+                if st is not None and st.uuid not in seen:
+                    seen.add(st.uuid)
+                    out.append(st)
+        if progress is not None:
+            progress(len(countries), len(countries))
+        return out if answered else []
+
     def search_remote(self, query: str, *, tag: str | None = None, limit: int = 60) -> list[RadioStation]:
         q = query.strip()
         if not q:
@@ -209,3 +242,29 @@ class RadioBrowserClient:
             return
         safe_id = urllib.parse.quote(uuid, safe="")
         self._get_json(f"/json/url/{safe_id}", timeout=5.0)
+
+
+def merge_continent(base: list[RadioStation], fresh: list[RadioStation], continent: str,
+                    cap: int = MAX_CATALOG_STATIONS) -> list[RadioStation]:
+    """The directory with ``continent``'s stations replaced by ``fresh`` (the others kept); when the
+    total would pass ``cap`` the continent keeps its best-voted stations."""
+    from .continents import continent_for_station
+
+    def cont(st: RadioStation) -> str:
+        return continent_for_station(st.country_code, st.lat, st.lon)
+
+    others = [st for st in base if cont(st) != continent]
+    fresh_in = [st for st in fresh if cont(st) == continent]
+    fresh_in.sort(key=lambda s: (-s.votes, -s.click_count, s.name.lower()))
+    room = max(0, cap - len(others))
+    seen = {st.uuid for st in others}
+    merged = list(others)
+    for st in fresh_in:
+        if room <= 0:
+            break
+        if st.uuid not in seen:
+            seen.add(st.uuid)
+            merged.append(st)
+            room -= 1
+    merged.sort(key=lambda s: (-s.votes, -s.click_count, s.name.lower()))
+    return merged

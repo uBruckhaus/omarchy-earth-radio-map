@@ -77,7 +77,6 @@ _NOISE = frozenset(
     "mp3 aac aacp opus ogg flac hls hd hq low mid high adaptive stream live https http".split()
 ) | frozenset("24 32 48 56 64 96 112 128 160 192 256 320".split())
 _BITRATE_RE = re.compile(r"\d+(k|kbps|kbit|kbits)")
-_HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 _KEY_RE = re.compile(r"[a-z0-9_]{1,64}")
 _PARAM_RE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
 _DURATION_RE = re.compile(r"P(?:(\d{1,3})D)?(?:T(?:(\d{1,4})H)?(?:(\d{1,5})M)?(?:(\d{1,6})(?:\.\d+)?S)?)?")
@@ -151,6 +150,30 @@ def clean_text(value: Any, cap: int, *, multiline: bool = False) -> str:
 
 def _host_ok(host: str, entries: Iterable[str]) -> bool:
     return any((e.startswith(".") and host.endswith(e)) or host == e for e in entries)
+
+
+_LABEL = r"(?!-)[a-z0-9-]{1,63}(?<!-)"
+_PUBLIC_HOST_RE = re.compile(rf"(?:{_LABEL}\.)+(?:[a-z]{{2,63}}|xn--[a-z0-9-]{{1,59}})")
+
+
+def public_host(host: Any) -> bool:
+    """A plain public DNS name: at least two labels, an alphabetic (or punycode) top level, so no IP
+    address, no "localhost", no port or user part."""
+    return isinstance(host, str) and len(host) <= 253 and _PUBLIC_HOST_RE.fullmatch(host) is not None
+
+
+def safe_https_url(url: Any, hosts: Iterable[str]) -> bool:
+    """https on one of ``hosts``, no user info, no port other than 443, no whitespace or controls."""
+    if not isinstance(url, str) or len(url) > 2048 or any(c.isspace() or ord(c) < 0x20 for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return (parts.scheme == "https" and "@" not in parts.netloc and port in (None, 443)
+            and public_host(host) and host in set(hosts))
 
 
 def _url_host(url: Any) -> str:
@@ -283,10 +306,13 @@ class Registry:
         if ptype not in ("spi", "bbc_rms", "orf_audioapi", "azuracast"):
             self.problems.append(f"provider {pid}: unknown type")
             return None
-        hosts = tuple(h for h in (p.get("hosts") or []) if isinstance(h, str) and _HOST_RE.fullmatch(h))
+        raw_hosts = p.get("hosts") if isinstance(p.get("hosts"), list) else []
+        hosts = tuple(h for h in raw_hosts[:32] if public_host(h))
+        if len(hosts) != len(raw_hosts[:32]):
+            self.problems.append(f"provider {pid}: host dropped (not a public DNS name)")
         template = p.get("url_template") if isinstance(p.get("url_template"), str) else ""
         if ptype in ("bbc_rms", "orf_audioapi"):
-            if not template.startswith("https://") or _url_host(template) not in hosts:
+            if not safe_https_url(template.replace("{", "").replace("}", ""), hosts):
                 self.problems.append(f"provider {pid}: url_template host not allowed")
                 return None
         if ptype != "azuracast" and not hosts:
@@ -319,9 +345,8 @@ class Registry:
         # Every URL in params must point at one of the provider's hosts (https only).
         for k, v in clean.items():
             if k.endswith("url"):
-                host = _url_host(v)
-                ok = v.startswith("https://") and (
-                    host in prov.hosts if prov.type != "azuracast" else host == clean.get("host"))
+                allowed = prov.hosts if prov.type != "azuracast" else (clean.get("host", ""),)
+                ok = safe_https_url(v.replace("{", "").replace("}", ""), allowed)
                 if not ok:
                     self.problems.append(f"station {key}: {k} host not allowed")
                     return None
@@ -331,7 +356,7 @@ class Registry:
             needed = re.findall(r"\{(\w+)\}", prov.url_template)
             if any(n not in ("date", "date_iso") and not _PARAM_RE.fullmatch(clean.get(n, "")) for n in needed):
                 return None
-        if prov.type == "azuracast" and not (_HOST_RE.fullmatch(clean.get("host", ""))
+        if prov.type == "azuracast" and not (public_host(clean.get("host", ""))
                                              and _PARAM_RE.fullmatch(clean.get("shortcode", ""))):
             return None
         match = s.get("match") if isinstance(s.get("match"), dict) else {}
@@ -424,7 +449,7 @@ class Registry:
         except ValueError:
             return None
         host = (parts.hostname or "").lower().rstrip(".")
-        if port not in (None, 443) or not _HOST_RE.fullmatch(host):
+        if port not in (None, 443) or not public_host(host):
             return None
         try:
             m = re.match(prov.probe_regex, parts.path)
@@ -470,7 +495,21 @@ def _load_registry_cached(path: str) -> Registry:
 
 
 def load_registry(path: Path | None = None) -> Registry:
-    return _load_registry_cached(str(path or REGISTRY_PATH))
+    """A registry file as is, or (no path) the effective registry: the bundled one plus the installed,
+    switched-on continent guide lists (radio/guides.py); rebuilt when the guide state changes."""
+    if path is not None:
+        return _load_registry_cached(str(path))
+    from . import guides                       # local import: guides imports this module's helpers
+    return _effective_registry_cached(guides.state_stamp())
+
+
+@lru_cache(maxsize=2)
+def _effective_registry_cached(stamp: tuple) -> Registry:
+    from . import guides
+    if stamp[1] == 0:                          # no guide list installed or switched off
+        return _load_registry_cached(str(REGISTRY_PATH))
+    bundled = read_json_file(REGISTRY_PATH, max_bytes=MAX_REGISTRY_BYTES)
+    return Registry(guides.effective_raw(bundled, Path(stamp[0])))
 
 
 # --------------------------------------------------------------------------- items + parsers
@@ -786,10 +825,14 @@ class ProgrammeService:
 
     Thread-safe; call the fetching methods off the GTK main loop."""
 
+    @property
+    def registry(self) -> Registry:
+        return self._registry if self._registry is not None else load_registry()
+
     def __init__(self, registry: Registry | None = None, cache_path: Path | None = None,
                  fetcher: Fetcher | None = None, clock: Callable[[], float] = time.time,
                  zone: Callable[[], _dt.tzinfo] = local_zone, lang: str = "") -> None:
-        self.registry = registry or load_registry()
+        self._registry = registry          # None: the effective registry (bundled + installed guide lists)
         self._cache_path = Path(cache_path) if cache_path is not None else None
         self._fetch = fetcher or net.fetch
         self._clock = clock
