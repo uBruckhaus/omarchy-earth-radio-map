@@ -520,8 +520,15 @@ class RelayPolicyTests(RelayCase):
 
     def test_content_type_of_raw_body_is_never_a_playlist_type(self):
         self.up.routes["/x"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/x-mpegurl"}, MP3ISH)
-        _, (status, lines, _) = self._play("/x")
-        self.assertEqual((status, header(lines, "Content-Type")), (200, "application/octet-stream"))
+        _, (status, _, _) = self._play("/x")
+        self.assertEqual((status, self.errors), (502, ["unsupported"]))   # playlist type: parse or refuse
+        self.up.routes["/y"] = reply("HTTP/1.1 200 OK", {"Content-Type": "text/plain"}, MP3ISH)
+        self.errors.clear()
+        _, (status, _, _) = self._play("/y")
+        self.assertEqual((status, self.errors), (502, ["unsupported"]))
+        self.up.routes["/z"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/aacp"}, MP3ISH)
+        _, (status, lines, _) = self._play("/z")
+        self.assertEqual((status, header(lines, "Content-Type")), (200, "audio/aacp"))
 
     def test_range_pass_through(self):
         def ranged(conn, req):
@@ -679,7 +686,7 @@ class HlsRewriteTests(RelayCase):
         media_out = body.decode()
         muris = self._assert_only_relay_uris(media_out)
         self.assertEqual(len(muris), 4)
-        self.assertIn("title with http://10.0.0.1/ text", media_out)  # EXTINF title is text, not a URI
+        self.assertNotIn("title with", media_out)          # EXTINF titles are dropped, lines rebuilt
         seg = [u for u in muris if u.endswith("/s.ts")][0]
         self.assertTrue([u for u in muris if u.endswith("/s.aac")])
         self.assertTrue([u for u in muris if u.endswith("/s.mp4")])
@@ -891,7 +898,9 @@ class PlayerRelayTests(unittest.TestCase):
         for opt in ("--ytdl=no", "--load-unsafe-playlists=no", "--load-scripts=no", "--no-config",
                     "--curl-enabled=no", "--curl-max-redirects=0",
                     "--http-proxy=http://127.0.0.1:4321/",
-                    "--demuxer-lavf-o=max_redirects=0,protocol_whitelist=[http,tcp,crypto]"):
+                    "--demuxer=lavf",
+                    "--demuxer-lavf-o=max_redirects=0,protocol_whitelist=[http,tcp,crypto],format_whitelist=[aac,ac3,"
+                    "aiff,asf,caf,eac3,flac,hls,loas,matroska,mov,mp3,mpegts,ogg,wav,wv]"):
             self.assertIn(opt, argv)
         lavf = [a for a in argv if a.startswith("--stream-lavf-o=")][0]
         self.assertTrue(lavf.endswith(",max_redirects=0,protocol_whitelist=[http,tcp,crypto]"))
@@ -911,6 +920,201 @@ class PlayerRelayTests(unittest.TestCase):
                              timeout=10).stdout.decode()
         self.assertEqual(has, " --curl-enabled " in out)
         self.assertTrue(mpv_player.mpv_has_curl_options("/nonexistent/mpv"))
+
+
+class RoundOneHardeningTests(RelayCase):
+    """agy round 1: disguised manifests, HLS attribute smuggling, dripping bounded reads, lifecycle."""
+
+    def _entry(self, path, body, ctype="audio/mpeg", headers=None):
+        self.up.routes[path] = reply("HTTP/1.1 200 OK", {"Content-Type": ctype, **(headers or {})}, body)
+        self.errors.clear()
+        r, entry = self.start(self.url(path))
+        return r, http_get(r.port, self.target(entry))
+
+    def test_disguised_manifests_never_pass_raw(self):
+        cp = self.canary.port
+        hls = f"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nhttp://127.0.0.1:{cp}/a.ts\n".encode()
+        dash = f'<?xml version="1.0"?><!-- \x01 --><MPD><BaseURL>http://127.0.0.1:{cp}/</BaseURL></MPD>'.encode()
+        id3 = b"ID3\x04\x00\x00\x00\x00\x00\x00"
+        big_id3 = b"ID3\x04\x00\x00\x00\x00\x10\x00" + b"\x00" * 2048   # 2048-byte tag
+        bodies = {
+            "/ctl": b"#EXTM3U\n# \x01\x1b\x7f\n" + hls[8:],          # control bytes
+            "/latin": "#EXTM3U\n#EXTINF:-1,Caf\xe9\n".encode("latin-1") + f"http://10.0.0.1:{cp}/\n".encode(),
+            "/id3hls": id3 + hls,
+            "/bigid3": big_id3 + hls,
+            "/id3dash": id3 + dash,
+            "/dash": dash,
+            "/utf16": "#EXTM3U\nhttp://127.0.0.1/\n".encode("utf-16-le"),
+            "/ws": b"\r\n  \t" + hls,
+            "/asx": f'<asx version="3"><entry><ref href="http://127.0.0.1:{cp}/"/></entry></asx>'.encode(),
+        }
+        for path, body in bodies.items():
+            _, (status, _, out) = self._entry(path, body)
+            self.assertEqual(status, 502, path)
+            self.assertEqual(out, b"", path)
+            self.assertTrue(self.errors and self.errors[0] in ("unsupported", "blocked", "dash"), (path, self.errors))
+
+    def test_live_stream_starting_mid_frame_on_any_byte_still_plays(self):
+        for first in (b"#", b"[", b"<", b" ", b"\n", b"h"):
+            body = first + MP3ISH
+            _, (status, _, out) = self._entry(f"/mid{first.hex()}", body)
+            self.assertEqual((status, out), (200, body), first)
+
+    def test_id3_tagged_audio_still_plays(self):
+        audio = b"ID3\x04\x00\x00\x00\x00\x01\x00" + b"\x00" * 128 + MP3ISH
+        _, (status, _, out) = self._entry("/tagged.mp3", audio)
+        self.assertEqual((status, out), (200, audio))
+
+    def _hls_refused(self, line: str):
+        cp = self.canary.port
+        text = f"#EXTM3U\n#EXT-X-TARGETDURATION:4\n{line.replace('CANARY', f'http://127.0.0.1:{cp}/x')}\n#EXTINF:4,\ns.ts\n"
+        _, (status, _, body) = self._entry("/h.m3u8", text.encode(), ctype="application/vnd.apple.mpegurl")
+        self.assertEqual(status, 502, line)
+        self.assertNotIn(str(cp).encode(), body)
+        self.assertTrue(self.errors and self.errors[0] in ("unsupported", "blocked"), (line, self.errors))
+
+    def test_hls_attribute_smuggling_is_refused(self):
+        for line in ('#EXT-X-KEY:METHOD=AES-128,URI="CANARY',                 # unclosed quote
+                     '#EXT-X-KEY:METHOD=AES-128,KEYFORMAT="URI=",URI="CANARY"',  # quote desync
+                     '#EXT-X-KEY:METHOD=AES-128,uri="CANARY"',                # lower-case name
+                     '#EXT-X-KEY:METHOD=AES-128,URI = "CANARY"',              # spaces
+                     '#EXT-X-KEY:METHOD=AES-128,URI="k1",URI="CANARY"',       # duplicate
+                     '#EXT-X-KEY:METHOD=AES-128,URI=CANARY',                  # unquoted
+                     '#EXT-X-MAP:URI="m.mp4",X-OTHER="CANARY"',              # URL in another attribute
+                     '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",X-ASSET-URI="CANARY"',
+                     '#EXT-X-STREAM-INF:BANDWIDTH=1,URI="CANARY"',            # URI where none belongs
+                     '#EXT-X-KEY:METHOD=AES-128',                             # key without URI
+                     '#EXT-X-TARGETDURATION:4,CANARY',                        # value tag with junk
+                     '#EXT-X-KEY:METHOD=AES-128,URI="a\x01b"',
+                     '#EXT-X-KEY:METHOD=AES-128,URI="CANARY",'):              # trailing comma
+            self._hls_refused(line)
+
+    def test_rewritten_hls_is_rebuilt_from_checked_parts_only(self):
+        text = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:1\n"
+                "#EXT-X-PROGRAM-DATE-TIME:2026-12-02T01:00:00.000Z\n#EXT-X-FOO:bar\n# comment\n"
+                '#EXT-X-SESSION-DATA:DATA-ID="x",URI="http://10.0.0.1/"\n'
+                '#EXT-X-KEY:METHOD=NONE\n#EXTINF:4.5,Artist - "Song" http://x/\nseg.ts\n'
+                "#EXTINF:4,\nnext.m3u8\n#EXT-X-ENDLIST\n")
+        r, (status, _, body) = self._entry("/ok.m3u8", text.encode(), ctype="application/vnd.apple.mpegurl")
+        self.assertEqual(status, 200)
+        out = body.decode()
+        self.assertEqual(out.splitlines()[:6], ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:4",
+                                                "#EXT-X-MEDIA-SEQUENCE:1",
+                                                "#EXT-X-PROGRAM-DATE-TIME:2026-12-02T01:00:00.000Z",
+                                                "#EXT-X-KEY:METHOD=NONE"])
+        for bad in ("FOO", "comment", "SESSION-DATA", "Artist", "10.0.0.1", "example"):
+            self.assertNotIn(bad, out)
+        segs = [ln for ln in out.splitlines() if not ln.startswith("#")]
+        self.assertTrue(segs[0].endswith("/s.ts"))
+        self.assertTrue(segs[1].endswith("/s"), segs[1])   # a segment named .m3u8 gets no playlist extension
+
+    def test_dripping_playlist_and_prefix_reads_end_at_their_deadline(self):
+        def drip(head):
+            def handler(conn, _req):
+                conn.sendall(head)
+                for _ in range(400):
+                    conn.sendall(b"#")
+                    time.sleep(0.02)
+            return handler
+        with mock.patch.object(relay, "BOUNDED_READ_TIMEOUT", 1.0):
+            opener = functools.partial(net.open_stream, head_timeout=3.0, idle_timeout=5.0)
+            for path, head in (("/drip.m3u8", b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\n\r\n#EXTM3U\n"),
+                               ("/drip.mp3", b"HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\n\r\n")):
+                self.up.routes[path] = drip(head)
+                r, entry = self.start(self.url(path), opener=opener)
+                start = time.monotonic()
+                status, _, _ = http_get(r.port, self.target(entry))
+                self.assertEqual(status, 502, path)
+                self.assertLess(time.monotonic() - start, 3.0, path)
+
+    def test_resolved_playlist_entry_is_reused_for_seeks(self):
+        def ranged(conn, req):
+            m = re.search(rb"Range: bytes=(\d+)-", req)
+            start = int(m.group(1)) if m else 0
+            data = MP3ISH[start:]
+            conn.sendall(f"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\n"
+                         f"Content-Range: bytes {start}-{len(MP3ISH) - 1}/{len(MP3ISH)}\r\n"
+                         f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
+        self.up.routes["/ep.mp3"] = ranged
+        self.up.routes["/ep.m3u"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/x-mpegurl"}, b"/ep.mp3\n")
+        r, entry = self.start(self.url("/ep.m3u"))
+        status, _, body = http_get(r.port, self.target(entry), headers={"Range": "bytes=0-"})
+        self.assertEqual((status, body), (206, MP3ISH))
+        before = len(self.up.requests)
+        status, lines, body = http_get(r.port, self.target(entry), headers={"Range": "bytes=500-"})
+        self.assertEqual((status, body), (206, MP3ISH[500:]))
+        later = [q.split(b"\r\n", 1)[0] for q in self.up.requests[before:]]
+        self.assertEqual(later, [b"GET /ep.mp3 HTTP/1.1"])
+
+    def test_nested_playlists_share_one_attempt_budget(self):
+        cp = self.canary.port
+        inner = "".join(f"http://evil.example:{cp}/{i}\n" for i in range(20)).encode()
+        for i in range(20):
+            self.up.routes[f"/in{i}.m3u"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/x-mpegurl"}, inner)
+        outer = "".join(f"/in{i}.m3u\n" for i in range(20)).encode()
+        _, (status, _, _) = self._entry("/outer.m3u", outer, ctype="audio/x-mpegurl")
+        self.assertEqual(status, 502)
+        self.assertLessEqual(len(self.up.requests), 1 + relay.MAX_ENTRIES_TRIED)
+
+    def test_entry_route_survives_route_eviction(self):
+        with mock.patch.object(relay, "MAX_ROUTES", 10):
+            self.up.routes["/live"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/mpeg"}, MP3ISH)
+            r, entry = self.start(self.url("/live"))
+            for i in range(50):
+                r._register(f"http://radio.example/seg{i}.ts", "segment", "ts")
+            self.assertLessEqual(len(r._routes), 10)
+            status, _, body = http_get(r.port, self.target(entry))
+            self.assertEqual((status, body), (200, MP3ISH))
+
+
+class PlayerLifecycleTests(PlayerRelayTests):
+    def test_relay_dropped_when_an_episode_ends(self):
+        player = self._player()
+        player.play(_station("https://stream.example/ep.mp3"))
+        self.assertTrue(self._wait(lambda: player._relay is not None))
+        r = player._relay
+        with player._lock:
+            player._is_on_demand = True
+            player._file_loaded = True
+            player._duration_sec = 10.0
+            player._position_sec = 9.9
+        player._handle_ipc_line(b'{"event":"end-file","reason":"eof"}')
+        self.assertTrue(r.stopped)
+        self.assertIsNone(player._relay)
+        self.assertEqual(player.snapshot().status, "stopped")
+
+    def test_late_report_of_a_replaced_relay_changes_nothing(self):
+        player = self._player()
+        player.play(_station("https://stream.example/a.mp3"))
+        self.assertTrue(self._wait(lambda: player._relay is not None))
+        old = player._relay
+        with player._lock:
+            player._schedule_reconnect_locked(player._generation)   # same generation, relay replaced
+        self.assertTrue(old.stopped)
+        old._reported = False
+        old._stopped.clear()
+        old._report("blocked")
+        self.assertNotEqual(player.snapshot().status, "error")
+
+    def test_old_files_end_while_next_station_is_checked_is_ignored(self):
+        player = self._player()
+        release = threading.Event()
+        with mock.patch.object(mpv_player, "stream_host_check", side_effect=lambda u: release.wait(3) or True):
+            player.play(_station("https://stream.example/b.mp3"))
+            player._handle_ipc_line(b'{"event":"end-file","reason":"error"}')
+            self.assertIsNone(player._reconnect_timer)
+            release.set()
+        self.assertTrue(self._wait(lambda: player._relay is not None))
+
+    def test_argv_forces_lavf_and_a_demuxer_whitelist(self):
+        argv = mpv_player.MpvPlayer.mpv_command("/usr/bin/mpv", 50, False, Path("/run/x.sock"),
+                                                "http://127.0.0.1:4321/")
+        self.assertIn("--demuxer=lavf", argv)
+        lavf = [a for a in argv if a.startswith("--demuxer-lavf-o=")][0]
+        wl = re.search(r"format_whitelist=\[([a-z0-9,]+)\]", lavf).group(1).split(",")
+        for bad in ("dash", "concat", "sdp", "rtsp", "rtp", "image2", "imf", "mpjpeg"):
+            self.assertNotIn(bad, wl)
+        self.assertIn("hls", wl)
 
 
 @unittest.skipUnless(shutil.which("mpv") and shutil.which("ffmpeg"), "mpv/ffmpeg not installed")
@@ -1046,6 +1250,39 @@ class RealMpvLockdownTests(RelayCase):
         self.assertIsNotNone(pos, "HLS did not play through the relay")
         seg_reqs = [q for q in self.up.requests if b"/hls/seg" in q]
         self.assertGreaterEqual(len(seg_reqs), 2)
+
+    def test_mpv_does_not_follow_disguised_manifests_by_itself(self):
+        # even if a raw body slipped through, mpv's own parsers are off (--demuxer=lavf), FFmpeg's HLS
+        # wants a playlist type or extension the relay never gives raw routes, and dash/concat are not
+        # in the demuxer whitelist
+        cp = self.canary.port
+        stand_in = FakeUpstream()
+        self.addCleanup(stand_in.close)
+        hls = f"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:4,\nhttp://127.0.0.1:{cp}/s.ts\n"
+        bodies = {
+            "/plain": hls.encode(),
+            "/id3": b"ID3\x04\x00\x00\x00\x00\x00\x00" + hls.encode(),
+            "/dash": (f'<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" '
+                      f'mediaPresentationDuration="PT10S"><Period><AdaptationSet mimeType="audio/mp4">'
+                      f'<Representation id="a" bandwidth="1"><BaseURL>http://127.0.0.1:{cp}/a.mp4</BaseURL>'
+                      f'</Representation></AdaptationSet></Period></MPD>').encode(),
+            "/concat": f"ffconcat version 1.0\nfile 'http://127.0.0.1:{cp}/x.mp3'\n".encode(),
+            "/edl": f"# mpv EDL v0\nhttp://127.0.0.1:{cp}/x.mp3\n".encode(),
+            "/pls": f"[playlist]\nFile1=http://127.0.0.1:{cp}/x.mp3\n".encode(),
+        }
+        base = f"http://127.0.0.1:{stand_in.port}"
+        for path, body in bodies.items():
+            h = reply("HTTP/1.1 200 OK", {"Content-Type": "application/octet-stream",
+                                          "Content-Length": str(len(body))}, body)
+            stand_in.routes[path] = h
+            stand_in.routes[base + path] = h
+        s = self._mpv(base + "/")
+        for path in bodies:
+            self._ipc(s, ["loadfile", base + path, "replace"])
+            time.sleep(1.5)
+        self.assertEqual(self.canary.connections, 0)
+        followed = [q.split(b"\r\n", 1)[0] for q in stand_in.requests if f":{cp}/".encode() in q.split(b"\r\n", 1)[0]]
+        self.assertEqual(followed, [], "mpv tried to follow a manifest entry (through the proxy)")
 
     def test_mpv_never_follows_redirects_or_playlists_by_itself(self):
         # a stand-in "relay" that misbehaves: redirects mpv to the canary, then serves a playlist that

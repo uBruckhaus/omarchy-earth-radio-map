@@ -94,30 +94,39 @@ links (station homepage, episode page, song look-up) open in your browser only w
   on-demand episode, custom stream, imported favourite or playlist entry) starts its own relay on `127.0.0.1` with
   a random port; mpv gets one URL of the form `http://127.0.0.1:<port>/r/<id>/<token>/<name>`, where the token is
   160 bits of HMAC under a random per-play key (compared in constant time; anything else answers 404, methods
-  other than GET/HEAD 405, at most 8 connections). The relay is stopped on Stop, next station, error, pause of a
-  live stream and quit. It fetches upstream only through `radio/net.py` → `open_stream()`, the same policy as
-  `fetch()` (http or https here): the host is resolved once, refused when **any** answer is not public, the
-  connection goes to that checked IP (TLS verifies the real name), and **every redirect hop** (at most 5) is
-  validated and re-pinned the same way, so a station that redirects or changes its DNS answer to a LAN, loopback or
-  link-local address is refused. Headers have one 15 s deadline; afterwards each read may wait at most 30 s (no size
-  cap for live radio, read in 64 KiB pieces only as fast as mpv takes them). Only `Range`, `Icy-MetaData` and the
-  app's User-Agent go upstream; only Content-Type (audio types), Content-Length, Content-Range, Accept-Ranges and
-  icy-name/genre/br/metaint/description come back (control characters removed, 256 characters max), so seeking
-  and ICY song titles keep working.
-  - **Playlists and manifests are resolved by the relay, never by mpv.** A body that starts as text is never passed
-    through: `.pls`/`.m3u` entries are validated and the first entry that connects through the same policy is
-    played (at most two levels, eight entries); an **HLS** playlist (`.m3u8`) is rewritten so that **every URI**
-    in it (variant playlists, media segments, `EXT-X-KEY`, `EXT-X-MAP`, `EXT-X-MEDIA`, `EXT-X-PART`,
-    `EXT-X-PRELOAD-HINT`, `EXT-X-RENDITION-REPORT`, `EXT-X-I-FRAME-STREAM-INF`) becomes its own relay URL with
-    its own token, each fetched through the same client when mpv asks for it; an unknown tag that carries a URI
-    refuses the stream; `EXT-X-SESSION-DATA`, `EXT-X-CONTENT-STEERING` and `EXT-X-DATERANGE` are dropped. **DASH**
-    (`.mpd`, `application/dash+xml`) and other manifest formats are refused with a message.
+  other than GET/HEAD 405, at most 8 connections). The relay is stopped on Stop, next station, error, reconnect,
+  the end of an episode, pause of a live stream and quit. It fetches upstream only through `radio/net.py` →
+  `open_stream()`, the same policy as `fetch()` (http or https here): the host is resolved once, refused when
+  **any** answer is not public, the connection goes to that checked IP (TLS verifies the real name), and **every
+  redirect hop** (at most 5) is validated and re-pinned the same way, so a station that redirects or changes its
+  DNS answer to a LAN, loopback or link-local address is refused. Headers have one 15 s deadline; afterwards each
+  read of the audio may wait at most 30 s (no size cap for live radio, read in 64 KiB pieces only as fast as mpv
+  takes them), and every bounded read (sniffing the start, a playlist, an HLS key) has its own 15 s overall
+  deadline. Only `Range`, `Icy-MetaData` and the app's User-Agent go upstream; only Content-Type (an `audio/*` or
+  `video/*` media type, `application/ogg`, `application/mp4` or `application/octet-stream`, never a playlist or
+  XML type), Content-Length, Content-Range, Accept-Ranges and icy-name/genre/br/metaint/description come back
+  (control characters removed, 256 characters max), so seeking and ICY song titles keep working.
+  - **Playlists and manifests are resolved by the relay, never by mpv.** A body whose start (after any ID3v2
+    tags) is text or looks like a playlist, manifest or markup, or whose Content-Type is a playlist/XML/text type,
+    is never passed through: `.pls`/`.m3u` entries are validated and the first entry that connects through the
+    same policy is played (eight attempts in all, at most two levels; later seeks go straight to that entry); an
+    **HLS** playlist (`.m3u8`) is parsed strictly and written out again from its checked parts only, with
+    **every URI** in it (variant playlists, media segments, `EXT-X-KEY`, `EXT-X-MAP`, `EXT-X-MEDIA`,
+    `EXT-X-PART`, `EXT-X-PRELOAD-HINT`, `EXT-X-RENDITION-REPORT`, `EXT-X-I-FRAME-STREAM-INF`) replaced by its own
+    relay URL with its own token, each fetched through the same client when mpv asks for it. A malformed
+    attribute list (unclosed quote, duplicate or lower-case `URI`, a URL in any other attribute), an unknown tag
+    that carries a URI or a non-http(s) URI refuses the stream; `#EXTINF` titles, comments, unknown tags without a
+    URI and `EXT-X-SESSION-DATA` / `EXT-X-CONTENT-STEERING` / `EXT-X-DATERANGE` are dropped. **DASH** (`.mpd`,
+    `application/dash+xml`) and other manifest formats are refused with a message.
   - mpv itself runs with `--http-proxy` set to the relay (any other HTTP request it might make lands on the relay
     and gets a 404), its libcurl backend off where it has one (`--curl-enabled=no --curl-max-redirects=0`, mpv
-    0.42+), `max_redirects=0` and `protocol_whitelist=http,tcp,crypto` for both `--stream-lavf-o` and
-    `--demuxer-lavf-o`, `--ytdl=no`, `--load-unsafe-playlists=no`, no scripts, no config and no proxy variables in
-    its environment. Refusals show in the transport bar (“Blocked stream on a private or unresolvable host”,
-    “DASH streams are not supported”, …) in all 8 languages.
+    0.42+), only FFmpeg's demuxers (`--demuxer=lavf`, so mpv's own playlist, EDL and cue parsers never run) limited
+    to audio containers, MPEG-TS/MP4 and HLS (`format_whitelist`; no DASH, concat, SDP/RTSP), `max_redirects=0`
+    and `protocol_whitelist=http,tcp,crypto` for both `--stream-lavf-o` and `--demuxer-lavf-o`, `--ytdl=no`,
+    `--load-unsafe-playlists=no`, no scripts, no config and no proxy variables in its environment. Raw relay URLs
+    never carry a playlist extension or Content-Type, so FFmpeg's HLS demuxer only reads the relay's own rewritten
+    playlists. Refusals show in the transport bar (“Blocked stream on a private or unresolvable host”, “DASH
+    streams are not supported”, …) in all 8 languages.
 - **Ask AI (`plugin_ai.py`)**: runs your chosen installed AI agent in its no-tools or read-only mode (no shell, an
   empty temporary folder, minimal environment) or talks to your local LLM server (`Ollama`, `llama-server`, `LM Studio`) over loopback HTTP only
   after verifying socket ownership. No URLs returned by AI are ever parsed or opened; action chips only run real
@@ -166,12 +175,13 @@ no executable binaries.
   file (at most 64 KiB / 16 words).
 - **Subprocesses** (argv lists, never a shell):
   - `mpv` (`radio/mpv_player.py` → `_spawn_and_connect_mpv()`, argv from `mpv_command()`) with `--no-config
-    --ytdl=no --load-scripts=no --load-unsafe-playlists=no --no-video --sid=no`, the relay as `--http-proxy`, the
-    curl backend off and `max_redirects=0,protocol_whitelist=[http,tcp,crypto]` for the stream and the demuxer, its
-    own session, an environment without `*_proxy` variables. It never gets a remote URL: only this play's relay URL,
-    through its private JSON IPC socket (`loadfile`), never on the command line. To know whether this mpv has the
-    curl options, `mpv --no-config --list-options` is run once (5 s, output capped). Started on the first play,
-    quit on Stop/Quit.
+    --ytdl=no --load-scripts=no --load-unsafe-playlists=no --no-video --sid=no --demuxer=lavf`, the relay as
+    `--http-proxy`, the curl backend off, `max_redirects=0,protocol_whitelist=[http,tcp,crypto]` for the stream and
+    the demuxer plus the demuxer `format_whitelist`, its own session, an environment without `*_proxy` variables.
+    It never gets a remote URL: only this play's relay URL, through its private JSON IPC socket (`loadfile`), never
+    on the command line. To know whether this mpv has the curl options, `mpv --no-config --list-options` is run
+    once (5 s, 1 MiB output cap). mpv is started on the first play and stays idle between plays (Stop only stops
+    playback over IPC); it is quit when the app quits.
   - AI agents (`plugin_ai.py` → `ask()`), only after you ask on the Ask AI page: Claude Code, Codex,
     Antigravity (`agy`), Cursor, GitHub Copilot, Grok, Hermes, Oh My Pi, OpenClaw or pi, whichever is installed
     and chosen, each in its no-tools or read-only mode, in a new empty temporary folder, its own process group, a
@@ -187,8 +197,9 @@ no executable binaries.
     only when a mise shim for that agent exists.
 - **Local network listener** (`radio/relay.py` → `StreamRelay.start()`): while a station or episode plays, one
   HTTP server on `127.0.0.1` (random port, never another interface) for mpv only; it serves nothing without the
-  per-play 160-bit token, answers GET/HEAD only, handles at most 8 connections, caps request heads at 8 KiB / 10 s
-  and is closed with every open connection on Stop, next station, error and quit. Its upstream requests follow the
+  per-play 160-bit token, answers GET/HEAD only, handles at most 8 connections, caps request heads at 8 KiB within
+  one 3 s deadline and is closed with every open connection on Stop, next station, error, reconnect, the end of an
+  episode and quit. Its upstream requests follow the
   policy described under “Audio streams” above.
 - **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when Settings opens
   and on the Ask AI page's ↻ button, the plugin asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and 1234

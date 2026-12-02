@@ -8,18 +8,24 @@ so the public-address policy applies to every connection mpv's playback causes:
 
 - **Routes** are per URI: ``<id>`` is a counter, ``<mac>`` 160 bits of HMAC-SHA256 under a per-play
   random key, checked with :func:`hmac.compare_digest`. Anything else answers 404, methods other than
-  GET/HEAD 405. Request heads are capped (8 KiB, 10 s), at most 8 connections at a time.
+  GET/HEAD 405. Request heads are capped (8 KiB, one 3 s deadline), at most 8 connections at a time.
 - **Headers:** upstream gets only ``Range``, ``Icy-MetaData: 1`` and the app's User-Agent; mpv gets only
-  Content-Type (audio types only), Content-Length, Content-Range, Accept-Ranges and icy-name / genre /
-  br / metaint / description, stripped of control characters and capped.
+  Content-Type (audio/video media types, Ogg, MP4 or octet-stream; never a playlist type),
+  Content-Length, Content-Range, Accept-Ranges and icy-name / genre / br / metaint / description,
+  stripped of control characters and capped.
 - **Body:** streamed in 64 KiB pieces, read only after the previous piece was written to mpv
-  (backpressure, nothing buffered beyond that); an upstream that stalls for 30 s is dropped.
-- **Text bodies are never passed through raw.** A body (from offset 0) that decodes as text is a
-  playlist or manifest: ``.pls``/``.m3u`` entries are validated and the first one that connects
-  through the same client is streamed (at most two levels); HLS playlists are rewritten so that EVERY
-  URI (variants, segments, EXT-X-KEY, EXT-X-MAP, EXT-X-MEDIA, ...) becomes its own relay route; an
-  unknown tag that carries a URI refuses the stream; DASH (``.mpd``) and other manifests are refused.
-  So mpv's own playlist/HLS/concat parsers never see an address that is not the relay.
+  (backpressure, nothing buffered beyond that); an upstream that stalls for 30 s is dropped. Bounded
+  reads (sniffing, playlists, keys) have one overall deadline each, so a dripping server cannot hold a
+  connection slot.
+- **Manifests and playlists are never passed through raw.** A body (from offset 0, after any ID3v2
+  tags) that is text or starts like a playlist/manifest, or whose Content-Type is a playlist/XML type,
+  is parsed or refused: ``.pls``/``.m3u`` entries are validated and the first one that connects
+  through the same client is streamed (8 attempts in all, two levels); HLS playlists are parsed
+  strictly and re-written from scratch, so that EVERY URI (variants, segments, EXT-X-KEY, EXT-X-MAP,
+  EXT-X-MEDIA, ...) becomes its own relay route and nothing else the server wrote reaches mpv; an
+  unknown tag that carries a URI, a malformed attribute list or a non-http(s) URI refuses the stream;
+  DASH (``.mpd``) and other manifests are refused. Raw routes never carry a playlist extension or
+  Content-Type, so FFmpeg's HLS demuxer only ever reads the relay's own rewritten playlists.
 
 Policy refusals are reported once through ``on_error(code)`` (``blocked`` | ``dash`` |
 ``unsupported`` | ``no_entry``); mpv gets a 502. Nothing here can raise into the UI.
@@ -46,13 +52,15 @@ from .station import is_safe_stream_url
 MAX_CONNECTIONS = 8
 MAX_ROUTES = 20000
 MAX_REQUEST_HEAD = 8192
-REQUEST_HEAD_TIMEOUT = 10.0
+REQUEST_HEAD_TIMEOUT = 3.0
 DOWNSTREAM_SEND_TIMEOUT = 300.0
 CHUNK = 64 * 1024
 SNIFF_BYTES = 512
+ID3_SKIP_CAP = 2 * 1024 * 1024      # FFmpeg's probe window is 1 MiB: past this a tag hides nothing
+BOUNDED_READ_TIMEOUT = 15.0         # one deadline for each sniff / playlist / key read
 MAX_PLAYLIST_BYTES = 1024 * 1024
 MAX_KEY_BYTES = 4096
-MAX_ENTRIES_TRIED = 8
+MAX_ENTRIES_TRIED = 8               # .pls/.m3u entries tried per request, all levels together
 MAX_PLAYLIST_DEPTH = 2
 MAX_HEADER_VALUE = 256
 MAC_HEX = 40  # 160 bits
@@ -67,12 +75,24 @@ _RAW_CONTENT_TYPE_RE = re.compile(
 )
 _PLAYLIST_TYPES = frozenset({
     "audio/x-mpegurl", "audio/mpegurl", "application/x-mpegurl", "application/vnd.apple.mpegurl",
-    "audio/x-scpls", "application/pls+xml", "audio/scpls", "application/dash+xml",
+    "audio/x-scpls", "application/pls+xml", "audio/scpls", "application/dash+xml", "video/vnd.mpeg.dash.mpd",
+    "audio/x-ms-asx", "video/x-ms-asf-plugin", "application/xspf+xml", "application/smil+xml",
 })
-_DASH_TYPES = frozenset({"application/dash+xml"})
+_DASH_TYPES = frozenset({"application/dash+xml", "video/vnd.mpeg.dash.mpd"})
+# extensions a raw relay route may carry (FFmpeg's HLS segment check wants them); never m3u/m3u8/pls/mpd
+_MEDIA_EXTS = frozenset({
+    "aac", "ac3", "eac3", "ec3", "mp3", "mp2", "mp4", "m4a", "m4s", "m4v", "mov", "ts", "mpg", "mpeg",
+    "mpegts", "ogg", "oga", "opus", "flac", "wav", "mkv", "webm", "cmfa", "cmfv", "fmp4", "3gp",
+})
 _EXT_RE = re.compile(r"[a-z0-9]{1,8}")
+_MANIFEST_MARKERS = (
+    b"#extm3u", b"#extinf", b"#ext-x-", b"[playlist]", b"[reference]", b"<?xml", b"<mpd", b"<asx",
+    b"<smil", b"<playlist", b"<!doctype", b"<html", b"<?wpl", b"ffconcat", b"# mpv edl", b"file \"",
+    b"file '", b"#extvlcopt",
+)   # multi-byte markers only: a live stream may start mid-frame on any single byte
+_URL_START_RE = re.compile(rb"[a-z][a-z0-9+.-]{0,15}:", re.IGNORECASE)
 
-# HLS tags (RFC 8216 + its successor) whose URI attribute is rewritten, and the route kind they get
+# HLS tags whose URI attribute is rewritten, and the route kind it gets
 _HLS_URI_TAGS = {
     "#EXT-X-KEY": "key",
     "#EXT-X-SESSION-KEY": "key",
@@ -83,17 +103,30 @@ _HLS_URI_TAGS = {
     "#EXT-X-PART": "segment",
     "#EXT-X-PRELOAD-HINT": "segment",
 }
-# tags without any URI, kept verbatim
-_HLS_PLAIN_TAGS = frozenset({
-    "#EXTM3U", "#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE",
-    "#EXT-X-DISCONTINUITY-SEQUENCE", "#EXT-X-ENDLIST", "#EXT-X-PLAYLIST-TYPE", "#EXT-X-I-FRAMES-ONLY",
-    "#EXTINF", "#EXT-X-BYTERANGE", "#EXT-X-DISCONTINUITY", "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-GAP",
-    "#EXT-X-BITRATE", "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-START", "#EXT-X-ALLOW-CACHE",
-    "#EXT-X-SERVER-CONTROL", "#EXT-X-PART-INF", "#EXT-X-STREAM-INF",
+# attribute-list tags without a URI
+_HLS_ATTR_TAGS = frozenset({"#EXT-X-STREAM-INF", "#EXT-X-START", "#EXT-X-SERVER-CONTROL", "#EXT-X-PART-INF"})
+# single-value tags: the value must match, the line is written back as tag + value
+_HLS_VALUE_TAGS = {
+    "#EXT-X-VERSION": re.compile(r"\d{1,3}"),
+    "#EXT-X-TARGETDURATION": re.compile(r"\d{1,9}"),
+    "#EXT-X-MEDIA-SEQUENCE": re.compile(r"\d{1,19}"),
+    "#EXT-X-DISCONTINUITY-SEQUENCE": re.compile(r"\d{1,19}"),
+    "#EXT-X-PLAYLIST-TYPE": re.compile(r"VOD|EVENT"),
+    "#EXT-X-BYTERANGE": re.compile(r"\d{1,19}(@\d{1,19})?"),
+    "#EXT-X-PROGRAM-DATE-TIME": re.compile(r"[0-9T:.+Z-]{1,40}"),
+    "#EXT-X-BITRATE": re.compile(r"\d{1,12}"),
+    "#EXT-X-ALLOW-CACHE": re.compile(r"YES|NO"),
+}
+_HLS_FLAG_TAGS = frozenset({
+    "#EXTM3U", "#EXT-X-ENDLIST", "#EXT-X-DISCONTINUITY", "#EXT-X-I-FRAMES-ONLY",
+    "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-GAP",
 })
+_EXTINF_RE = re.compile(r"#EXTINF:(\d{1,9}(?:\.\d{1,9})?)(?:[,\s].*)?", re.IGNORECASE)
 # informational tags that may carry URIs players do not use: dropped, never forwarded
 _HLS_DROPPED_TAGS = frozenset({"#EXT-X-SESSION-DATA", "#EXT-X-CONTENT-STEERING", "#EXT-X-DATERANGE"})
-_URI_ATTR_RE = re.compile(r'(?<![A-Z0-9-])URI="([^"]*)"')
+_ATTR_NAME_RE = re.compile(r"[A-Z0-9-]{1,64}")
+_ATTR_TOKEN_RE = re.compile(r"[A-Za-z0-9._+/@:-]{1,256}")
+_LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
 
 
 class RelayRefusal(Exception):
@@ -111,10 +144,14 @@ class _Route:
     name: str
 
 
+# ---------------------------------------------------------------------------------------------------
+# Body classification
+# ---------------------------------------------------------------------------------------------------
+
 def looks_like_text(prefix: bytes) -> bool:
-    """True when ``prefix`` (the first bytes of a body) is text: UTF-8 (BOM optional) or UTF-16 with a
-    BOM, no control characters but tab/CR/LF/FF. Compressed audio never is (MP3/AAC frame headers,
-    ``ID3\\x04``, ``OggS\\x00``, ``fLaC\\x00``, MPEG-TS 0x47 + binary)."""
+    """True when ``prefix`` is text: UTF-8 (BOM optional) or UTF-16 with a BOM, no control characters
+    but tab/CR/LF/FF. Compressed audio never is (MP3/AAC frame headers, ``OggS\\x00``, ``fLaC\\x00``,
+    MPEG-TS 0x47 + binary)."""
     if not prefix:
         return False
     p = bytes(prefix)
@@ -139,6 +176,23 @@ def looks_like_text(prefix: bytes) -> bool:
     return False
 
 
+def has_manifest_marker(prefix: bytes) -> bool:
+    """True when ``prefix`` starts (after BOMs, NULs of UTF-16 and whitespace) like a playlist, a
+    manifest, a markup page or a URL list, whatever its encoding or stray control bytes."""
+    p = bytes(prefix[:SNIFF_BYTES])
+    for bom in (b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff"):
+        if p.startswith(bom):
+            p = p[len(bom):]
+            break
+    if p[:16].count(b"\x00") >= 4:   # UTF-16 without BOM
+        p = p.replace(b"\x00", b"")
+    p = p.lstrip(b" \t\r\n\x0b\x0c").lower()
+    if p.startswith(_MANIFEST_MARKERS):
+        return True
+    m = _URL_START_RE.match(p)
+    return bool(m and p[m.end():m.end() + 2] == b"//")
+
+
 def _printable(s: str) -> bool:
     for ch in s:
         o = ord(ch)
@@ -147,6 +201,25 @@ def _printable(s: str) -> bool:
         if o == 0x7F or 0x80 <= o < 0xA0 or 0xD800 <= o < 0xE000:
             return False
     return True
+
+
+def id3_length(data: bytes) -> int | None:
+    """Length of the ID3v2 tags at the start of ``data`` (0 if none); None while more bytes are needed
+    to know. A malformed size ends the scan (FFmpeg would not skip such a tag either)."""
+    pos = 0
+    while True:
+        head = data[pos:pos + 10]
+        if len(head) < 10:
+            return None if head and b"ID3".startswith(head[:3]) else pos
+        if head[:3] != b"ID3":
+            return pos
+        size_bytes = head[6:10]
+        if any(b >= 0x80 for b in size_bytes):
+            return pos
+        size = (size_bytes[0] << 21) | (size_bytes[1] << 14) | (size_bytes[2] << 7) | size_bytes[3]
+        pos += 10 + size + (10 if head[5] & 0x10 else 0)
+        if pos > ID3_SKIP_CAP:
+            return pos
 
 
 def decode_text(body: bytes) -> str:
@@ -173,14 +246,18 @@ def _media_type(headers: dict[str, str]) -> str:
     return headers.get("content-type", "").split(";", 1)[0].strip().lower()
 
 
+def _is_manifest_type(ctype: str) -> bool:
+    return ctype in _PLAYLIST_TYPES or "xml" in ctype or "mpegurl" in ctype or ctype.startswith("text/")
+
+
 def _clean_value(value: str, cap: int = MAX_HEADER_VALUE) -> str:
     out = "".join(ch for ch in value if ord(ch) >= 0x20 and ord(ch) != 0x7F)
     return out.strip()[:cap]
 
 
-def classify_text(text: str) -> str:
-    """hls | m3u | pls | dash | unknown for a text body."""
-    lines = [ln.strip() for ln in text.splitlines()]
+def classify_text(text: str, ctype: str = "", ext: str = "") -> str:
+    """hls | m3u | pls | dash | unknown for a text body (``ctype``/``ext`` of the answer as hints)."""
+    lines = [ln.strip() for ln in _LINE_SPLIT_RE.split(text)]
     lines = [ln for ln in lines if ln]
     if not lines:
         return "unknown"
@@ -196,13 +273,17 @@ def classify_text(text: str) -> str:
         return "m3u"
     if re.match(r"[a-z][a-z0-9+.-]{0,15}://", lines[0], re.IGNORECASE):
         return "m3u"
+    if "scpls" in ctype or "pls+xml" in ctype or ext == "pls":
+        return "pls"
+    if "mpegurl" in ctype or ext in ("m3u", "m3u8"):
+        return "m3u"   # plain list of (possibly relative) entries
     return "unknown"
 
 
 def playlist_entries(text: str, kind: str) -> list[str]:
     """The stream URLs of a .pls / .m3u text, in order (at most 500)."""
     out: list[str] = []
-    for raw in text.splitlines():
+    for raw in _LINE_SPLIT_RE.split(text):
         line = raw.strip()
         if not line:
             continue
@@ -217,11 +298,55 @@ def playlist_entries(text: str, kind: str) -> list[str]:
     return out
 
 
-def rewrite_hls(text: str, base_url: str, register: Callable[[str, str, str], str]) -> str:
-    """The playlist with every URI replaced by ``register(absolute_url, kind, ext)``.
+# ---------------------------------------------------------------------------------------------------
+# HLS: strict parse, canonical rewrite
+# ---------------------------------------------------------------------------------------------------
 
-    RelayRefusal("unsupported") for an unknown tag that carries a URI, a URI that is not a safe
-    http(s) URL, or a URI attribute in an unexpected form.
+def parse_hls_attributes(text: str) -> list[tuple[str, str, bool]]:
+    """``[(NAME, value, quoted)]`` of an HLS attribute list; RelayRefusal for anything malformed:
+    lower-case or odd names, a missing ``=``, an unclosed quote, a stray character, a duplicate name."""
+    out: list[tuple[str, str, bool]] = []
+    i, n = 0, len(text)
+    if n == 0:
+        raise RelayRefusal("unsupported", "Empty HLS attribute list")
+    while True:
+        m = _ATTR_NAME_RE.match(text, i)
+        if not m or m.end() >= n or text[m.end()] != "=":
+            raise RelayRefusal("unsupported", "Malformed HLS attribute")
+        name = m.group()
+        i = m.end() + 1
+        if i < n and text[i] == '"':
+            j = text.find('"', i + 1)
+            if j < 0:
+                raise RelayRefusal("unsupported", "Unclosed quote in HLS attribute")
+            value, quoted, i = text[i + 1:j], True, j + 1
+        else:
+            m2 = _ATTR_TOKEN_RE.match(text, i)
+            if not m2:
+                raise RelayRefusal("unsupported", "Malformed HLS attribute value")
+            value, quoted, i = m2.group(), False, m2.end()
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+            raise RelayRefusal("unsupported", "Control character in HLS attribute")
+        out.append((name, value, quoted))
+        if i == n:
+            break
+        if text[i] != "," or i + 1 == n:
+            raise RelayRefusal("unsupported", "Malformed HLS attribute list")
+        i += 1
+    names = [a[0] for a in out]
+    if len(set(names)) != len(names):
+        raise RelayRefusal("unsupported", "Duplicate HLS attribute")
+    return out
+
+
+def rewrite_hls(text: str, base_url: str, register: Callable[[str, str, str], str]) -> str:
+    """A new playlist built only from validated pieces of ``text``: every URI is replaced by
+    ``register(absolute_url, kind, ext)``, single-value tags are written back from their checked value,
+    ``#EXTINF`` titles, comments and unknown tags without a URI are dropped.
+
+    RelayRefusal("unsupported") for an unknown tag that carries a URI, a malformed attribute list or a
+    URI in an attribute other than ``URI``; RelayRefusal("blocked") for a URI that is not a safe
+    public-looking http(s) URL (the address itself is checked when the relay fetches it).
     """
 
     def relay_for(uri: str, kind: str) -> str:
@@ -235,41 +360,71 @@ def rewrite_hls(text: str, base_url: str, register: Callable[[str, str, str], st
             raise RelayRefusal("blocked", "HLS URI is not a public http(s) URL")
         return register(absolute, kind, _url_ext(absolute))
 
+    def attrs_out(attrs: list[tuple[str, str, bool]], uri_kind: str | None) -> str:
+        parts = []
+        for name, value, quoted in attrs:
+            if name == "URI":
+                if uri_kind is None or not quoted:
+                    raise RelayRefusal("unsupported", "URI attribute where none is allowed")
+                value = relay_for(value, uri_kind)
+            elif "URI" in name or "://" in value:
+                raise RelayRefusal("unsupported", f"URI-like attribute {name}")
+            parts.append(f'{name}="{value}"' if quoted else f"{name}={value}")
+        return ",".join(parts)
+
     out: list[str] = []
     next_is_variant = False
-    for raw in text.splitlines():
+    for raw in _LINE_SPLIT_RE.split(text):
         line = raw.strip()
         if not line:
             continue
-        if line.startswith("#"):
-            tag = line.split(":", 1)[0].upper()
-            if tag in _HLS_URI_TAGS:
-                kind = _HLS_URI_TAGS[tag]
-                if re.search(r"(?<![A-Z0-9-])URI=(?!\")", line):
-                    raise RelayRefusal("unsupported", f"Unquoted URI in {tag}")
-                line = _URI_ATTR_RE.sub(lambda m: f'URI="{relay_for(m.group(1), kind)}"', line)
-                out.append(line)
-            elif tag in _HLS_PLAIN_TAGS:
-                if tag == "#EXT-X-STREAM-INF":
-                    next_is_variant = True
-                if tag not in ("#EXTINF",) and ("URI" in line.upper() or "://" in line):
-                    raise RelayRefusal("unsupported", f"URI in {tag}")
-                out.append("".join(ch for ch in line if ord(ch) >= 0x20 and ord(ch) != 0x7F))
-            elif tag in _HLS_DROPPED_TAGS:
-                continue
-            elif tag.startswith("#EXT"):
-                if "URI" in line.upper() or "://" in line:
-                    raise RelayRefusal("unsupported", f"Unknown HLS tag with a URI: {tag[:40]}")
-                continue  # unknown tag without a URI: dropped
-            else:
-                continue  # plain comment
-        else:
+        if not line.startswith("#"):
             out.append(relay_for(line, "playlist" if next_is_variant else "segment"))
             next_is_variant = False
-    if not out or not out[0].upper().startswith("#EXTM3U"):
+            continue
+        tag, sep, rest = line.partition(":")
+        tag_u = tag.upper()
+        if tag_u == "#EXTINF":
+            m = _EXTINF_RE.fullmatch(line)
+            if not m:
+                raise RelayRefusal("unsupported", "Malformed #EXTINF")
+            out.append(f"#EXTINF:{m.group(1)},")
+        elif tag in _HLS_FLAG_TAGS and not sep:
+            out.append(tag)
+        elif tag in _HLS_VALUE_TAGS and sep:
+            if not _HLS_VALUE_TAGS[tag].fullmatch(rest):
+                raise RelayRefusal("unsupported", f"Malformed {tag}")
+            out.append(f"{tag}:{rest}")
+        elif tag in _HLS_URI_TAGS and sep:
+            attrs = parse_hls_attributes(rest)
+            if tag in ("#EXT-X-KEY", "#EXT-X-SESSION-KEY"):
+                method = dict((a[0], a[1]) for a in attrs).get("METHOD", "")
+                has_uri = any(a[0] == "URI" for a in attrs)
+                if method != "NONE" and not has_uri:
+                    raise RelayRefusal("unsupported", "Encrypted HLS without a key URI")
+            out.append(f"{tag}:{attrs_out(attrs, _HLS_URI_TAGS[tag])}")
+        elif tag in _HLS_ATTR_TAGS and sep:
+            out.append(f"{tag}:{attrs_out(parse_hls_attributes(rest), None)}")
+            if tag == "#EXT-X-STREAM-INF":
+                next_is_variant = True
+        elif tag_u in _HLS_DROPPED_TAGS:
+            continue
+        elif tag_u.startswith("#EXT"):
+            if "URI" in line.upper() or "://" in line:
+                raise RelayRefusal("unsupported", f"Unknown HLS tag with a URI: {tag[:40]}")
+            continue  # unknown tag without a URI: dropped
+        else:
+            continue  # comment
+    if not out or out[0] != "#EXTM3U":
         raise RelayRefusal("unsupported", "Not an HLS playlist")
+    if next_is_variant:
+        raise RelayRefusal("unsupported", "#EXT-X-STREAM-INF without a URI")
     return "\n".join(out) + "\n"
 
+
+# ---------------------------------------------------------------------------------------------------
+# The relay
+# ---------------------------------------------------------------------------------------------------
 
 class StreamRelay:
     """One play's relay. :meth:`start` returns the URL to hand mpv; :meth:`stop` ends everything."""
@@ -295,6 +450,7 @@ class StreamRelay:
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._active: set = set()
         self._reported = False
+        self._resolved_entry: str | None = None   # the media URL a .pls/.m3u entry route resolved to
         self.entry_url = ""
 
     # ------------------------------------------------------------------ lifecycle
@@ -359,7 +515,8 @@ class StreamRelay:
         elif kind == "key":
             name = "k"
         else:
-            name = f"s.{ext}" if ext else "s"
+            # a raw route never looks like a playlist to FFmpeg: media extensions only
+            name = f"s.{ext}" if ext in _MEDIA_EXTS else "s"
         with self._lock:
             rid = self._route_ids.get((url, kind))
             if rid is None or rid not in self._routes:
@@ -367,13 +524,22 @@ class StreamRelay:
                 self._next_id += 1
                 self._routes[rid] = _Route(url, kind, name)
                 self._route_ids[(url, kind)] = rid
-                while len(self._routes) > MAX_ROUTES:
-                    old_id, old = self._routes.popitem(last=False)
-                    if self._route_ids.get((old.url, old.kind)) == old_id:
-                        del self._route_ids[(old.url, old.kind)]
+                self._evict_locked()
             else:
                 self._routes.move_to_end(rid)
         return f"http://127.0.0.1:{self._port}/r/{rid}/{self._mac(rid)}/{name}"
+
+    def _evict_locked(self) -> None:
+        # least recently used first; the entry route stays for the whole play
+        while len(self._routes) > MAX_ROUTES:
+            for old_id, old in self._routes.items():
+                if old.kind != "entry":
+                    break
+            else:
+                return
+            del self._routes[old_id]
+            if self._route_ids.get((old.url, old.kind)) == old_id:
+                del self._route_ids[(old.url, old.kind)]
 
     def _lookup(self, target: str) -> _Route | None:
         prefix = f"http://127.0.0.1:{self._port}/"
@@ -389,6 +555,8 @@ class StreamRelay:
         ok = hmac.compare_digest(self._mac(rid).encode(), m.group(2).encode())
         with self._lock:
             route = self._routes.get(rid)
+            if ok and route is not None:
+                self._routes.move_to_end(rid)
         if not ok or route is None or route.name != m.group(3):
             return None
         return route
@@ -406,17 +574,29 @@ class StreamRelay:
             except OSError:
                 if self._stopped.is_set():
                     return
+                time.sleep(0.05)
                 continue
-            if not self._slots.acquire(blocking=False):
+            try:
+                if not self._slots.acquire(blocking=False):
+                    try:
+                        conn.settimeout(1.0)
+                        conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                                     b"Connection: close\r\n\r\n")
+                    except OSError:
+                        pass
+                    conn.close()
+                    continue
                 try:
-                    conn.settimeout(1.0)
-                    conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
-                                 b"Connection: close\r\n\r\n")
+                    threading.Thread(target=self._handle, args=(conn,), name="erm-relay-conn",
+                                     daemon=True).start()
+                except Exception:  # noqa: BLE001 - e.g. RuntimeError: can't start new thread
+                    self._slots.release()
+                    conn.close()
+            except Exception:  # noqa: BLE001 - the accept loop must survive anything
+                try:
+                    conn.close()
                 except OSError:
                     pass
-                conn.close()
-                continue
-            threading.Thread(target=self._handle, args=(conn,), name="erm-relay-conn", daemon=True).start()
 
     def _track(self, obj) -> None:
         with self._lock:
@@ -429,10 +609,9 @@ class StreamRelay:
             self._active.discard(obj)
 
     def _handle(self, conn: socket.socket) -> None:
-        self._track(conn)
         state = {"sent": False}
         try:
-            conn.settimeout(REQUEST_HEAD_TIMEOUT)
+            self._track(conn)
             parsed = self._read_request(conn)
             if parsed is None:
                 self._simple(conn, 400, "Bad Request", state)
@@ -537,48 +716,61 @@ class StreamRelay:
         self._untrack(resp)
         resp.close()
 
+    def _read_small(self, url: str, cap: int) -> tuple[bytes, str]:
+        """``(body, final_url)`` of a whole small answer (playlist, key) under one deadline."""
+        resp = self._open(url, None, False)
+        try:
+            if resp.status == 416:
+                raise net.FetchError("http_status", "HTTP 416", status=416)
+            with resp.deadline(BOUNDED_READ_TIMEOUT):
+                try:
+                    body = resp.read_bounded(cap)
+                except net.FetchError as err:
+                    if err.kind == "too_large":
+                        raise RelayRefusal("unsupported", "Playlist or key too large") from None
+                    raise
+            return body, resp.url
+        finally:
+            self._close(resp)
+
     def _serve(self, conn, method: str, route: _Route, req_headers: dict[str, str], state: dict) -> None:
         rng = req_headers.get("range", "").strip()
         rng = rng if _RANGE_RE.fullmatch(rng) else None
         icy = req_headers.get("icy-metadata", "").strip() == "1"
         if route.kind == "playlist":
-            resp = self._open(route.url, None, False)
-            try:
-                if resp.status == 416:
-                    raise net.FetchError("http_status", "HTTP 416", status=416)
-                body = resp.read_bounded(MAX_PLAYLIST_BYTES)
-                final = resp.url
-            finally:
-                self._close(resp)
+            body, final = self._read_small(route.url, MAX_PLAYLIST_BYTES)
             text = decode_text(body)
             if classify_text(text) != "hls":
                 raise RelayRefusal("unsupported", "HLS variant is not an HLS playlist")
             self._send_playlist(conn, method, rewrite_hls(text, final, self._register), state)
             return
         if route.kind == "key":
-            resp = self._open(route.url, None, False)
-            try:
-                if resp.status == 416:
-                    raise net.FetchError("http_status", "HTTP 416", status=416)
-                body = resp.read_bounded(MAX_KEY_BYTES)
-            finally:
-                self._close(resp)
+            body, _final = self._read_small(route.url, MAX_KEY_BYTES)
             self._send_head(conn, 200, ["Content-Type: application/octet-stream",
                                         f"Content-Length: {len(body)}"], state)
             if method == "GET":
                 conn.sendall(body)
             return
-        self._serve_media(conn, method, route.url, rng, icy, state,
-                          allow_playlist=route.kind == "entry", depth=0)
+        budget = {"left": MAX_ENTRIES_TRIED}
+        if route.kind == "entry":
+            resolved = self._resolved_entry
+            if resolved:
+                # a .pls/.m3u resolved before: seeks and reconnects go straight to that media URL
+                self._serve_media(conn, method, resolved, rng, icy, state, allow_playlist=False, depth=1,
+                                  budget=budget, entry=False)
+                return
+        self._serve_media(conn, method, route.url, rng, icy, state, allow_playlist=route.kind == "entry",
+                          depth=0, budget=budget, entry=route.kind == "entry")
 
-    def _serve_media(self, conn, method, url, rng, icy, state, *, allow_playlist: bool, depth: int) -> None:
+    def _serve_media(self, conn, method, url, rng, icy, state, *, allow_playlist: bool, depth: int,
+                     budget: dict, entry: bool) -> None:
         requested_start = int(_RANGE_RE.fullmatch(rng).group(1)) if rng else 0
-        if allow_playlist and (_url_ext(url) == "mpd"):
+        if allow_playlist and _url_ext(url) == "mpd":
             raise RelayRefusal("dash", "DASH manifests are not supported")
         resp = self._open(url, rng, icy)
         try:
             ctype = _media_type(resp.headers)
-            if allow_playlist and (ctype in _DASH_TYPES or _url_ext(resp.url) == "mpd"):
+            if ctype in _DASH_TYPES or _url_ext(resp.url) == "mpd":
                 raise RelayRefusal("dash", "DASH manifests are not supported")
             if resp.status == 416:
                 cr = _clean_value(resp.headers.get("content-range", ""))
@@ -589,40 +781,63 @@ class StreamRelay:
                 m = _CONTENT_RANGE_RE.fullmatch(_clean_value(resp.headers.get("content-range", "")))
                 if not m or int(m.group(1)) != requested_start or int(m.group(2)) < int(m.group(1)):
                     raise net.FetchError("protocol", "Content-Range does not match the request")
+            manifest_type = _is_manifest_type(ctype)
             prefix = b""
-            # what mpv/ffmpeg probe is the start of a body: never hand them text (playlists, manifests,
-            # concat/EDL/cue lists) they could follow by themselves; HLS segments are always checked
-            if resp.status == 200 or requested_start == 0 or not allow_playlist:
-                prefix = self._read_prefix(resp)
-                if looks_like_text(prefix):
-                    if not allow_playlist or requested_start != 0:
-                        raise RelayRefusal("unsupported", "Text where audio was expected")
-                    try:
-                        body = prefix + resp.read_bounded(MAX_PLAYLIST_BYTES - len(prefix))
-                    except net.FetchError as err:
-                        if err.kind == "too_large":
-                            raise RelayRefusal("unsupported", "Playlist too large") from None
-                        raise
+            # what FFmpeg probes is the start of a body (after ID3v2 tags): never hand it a playlist,
+            # manifest or markup it could follow by itself. HLS segments are always checked.
+            if resp.status == 200 or requested_start == 0 or not allow_playlist or manifest_type:
+                with resp.deadline(BOUNDED_READ_TIMEOUT):
+                    prefix, skip = self._read_prefix(resp)
+                head = prefix[skip:] if skip is not None else b""
+                textual = skip is not None and (looks_like_text(head) or has_manifest_marker(head))
+                if textual or manifest_type:
+                    if not allow_playlist or requested_start != 0 or skip:
+                        raise RelayRefusal("unsupported", "Playlist or manifest where audio was expected")
+                    if not textual:
+                        raise RelayRefusal("unsupported", "Playlist type without a playlist")
+                    with resp.deadline(BOUNDED_READ_TIMEOUT):
+                        try:
+                            body = prefix + resp.read_bounded(MAX_PLAYLIST_BYTES - len(prefix))
+                        except net.FetchError as err:
+                            if err.kind == "too_large":
+                                raise RelayRefusal("unsupported", "Playlist too large") from None
+                            raise
                     final = resp.url
                     self._close(resp)
-                    self._serve_text(conn, method, final, body, rng, icy, state, depth)
+                    self._serve_text(conn, method, final, body, rng, icy, state, depth, budget, entry, ctype)
                     return
             self._pump(conn, method, resp, prefix, state)
         finally:
             self._close(resp)
 
-    def _read_prefix(self, resp: net.StreamResponse) -> bytes:
+    def _read_prefix(self, resp: net.StreamResponse) -> tuple[bytes, int | None]:
+        """The first bytes of the body: ``SNIFF_BYTES`` past any ID3v2 tags (up to ``ID3_SKIP_CAP``).
+        ``skip`` is where the content after the tags starts, None when the tags are too long for FFmpeg's
+        probe to look past them (then only the tag bytes were read)."""
         buf = bytearray()
-        while len(buf) < SNIFF_BYTES:
-            data = resp.read(SNIFF_BYTES - len(buf))
-            if not data:
-                break
-            buf += data
-        return bytes(buf)
+        want = SNIFF_BYTES
+        while True:
+            while len(buf) < want:
+                data = resp.read(min(CHUNK, want - len(buf)))
+                if not data:
+                    break
+                buf += data
+            skip = id3_length(bytes(buf))
+            if skip is None:
+                if len(buf) < want:
+                    return bytes(buf), len(buf)
+                want = len(buf) + 16
+                continue
+            if skip > ID3_SKIP_CAP:
+                return bytes(buf), None
+            if len(buf) >= skip + SNIFF_BYTES or len(buf) < want:
+                return bytes(buf), min(skip, len(buf))
+            want = skip + SNIFF_BYTES
 
-    def _serve_text(self, conn, method, final_url, body, rng, icy, state, depth) -> None:
+    def _serve_text(self, conn, method, final_url, body, rng, icy, state, depth, budget, entry,
+                    ctype: str = "") -> None:
         text = decode_text(body)
-        kind = classify_text(text)
+        kind = classify_text(text, ctype, _url_ext(final_url))
         if kind == "hls":
             self._send_playlist(conn, method, rewrite_hls(text, final_url, self._register), state)
             return
@@ -631,20 +846,22 @@ class StreamRelay:
         if kind not in ("pls", "m3u") or depth >= MAX_PLAYLIST_DEPTH:
             raise RelayRefusal("unsupported", "Unsupported playlist or manifest")
         blocked = False
-        tried = 0
-        for entry in playlist_entries(text, kind):
-            if tried >= MAX_ENTRIES_TRIED or self._stopped.is_set():
+        for item in playlist_entries(text, kind):
+            if budget["left"] <= 0 or self._stopped.is_set():
                 break
-            tried += 1
+            budget["left"] -= 1
             try:
-                absolute = urljoin(final_url, entry)
+                absolute = urljoin(final_url, item)
             except ValueError:
                 continue
             if not is_safe_stream_url(absolute):
                 blocked = True
                 continue
             try:
-                self._serve_media(conn, method, absolute, rng, icy, state, allow_playlist=True, depth=depth + 1)
+                self._serve_media(conn, method, absolute, rng, icy, state, allow_playlist=True,
+                                  depth=depth + 1, budget=budget, entry=entry)
+                if entry and state.get("raw") and self._resolved_entry is None:
+                    self._resolved_entry = state["raw"]
                 return
             except RelayRefusal as ref:
                 if state.get("sent"):
@@ -678,7 +895,7 @@ class StreamRelay:
         out: list[str] = []
         ctype = _clean_value(h.get("content-type", ""), 128).lower()
         base = ctype.split(";", 1)[0].strip()
-        if _RAW_CONTENT_TYPE_RE.fullmatch(base) and base not in _PLAYLIST_TYPES:
+        if _RAW_CONTENT_TYPE_RE.fullmatch(base) and not _is_manifest_type(base):
             out.append(f"Content-Type: {base}")
         else:
             out.append("Content-Type: application/octet-stream")
@@ -710,6 +927,7 @@ class StreamRelay:
         chunked = resp.length is None
         lines = self.response_headers(resp) + (["Transfer-Encoding: chunked"] if chunked else [])
         self._send_head(conn, resp.status, lines, state)
+        state["raw"] = resp.url
         if method != "GET":
             return
 

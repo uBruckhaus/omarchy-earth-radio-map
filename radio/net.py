@@ -24,6 +24,7 @@ audio connection: ``http``/``https``, the same address policy, pinning and redir
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import re
 import socket
@@ -638,6 +639,30 @@ class StreamResponse:
             out += data
             if len(out) > max_bytes:
                 raise FetchError("too_large", f"Response exceeds {max_bytes} bytes")
+
+    @contextlib.contextmanager
+    def deadline(self, seconds: float):
+        """One overall deadline for the reads inside the block: at ``seconds`` the connection is shut
+        down (a server dripping one byte per idle period cannot stretch a bounded read) and the block
+        ends with FetchError ``timeout``."""
+        fired = threading.Event()
+
+        def fire() -> None:
+            fired.set()
+            self.abort()
+        timer = threading.Timer(max(0.1, float(seconds)), fire)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        except FetchError:
+            if fired.is_set():
+                raise FetchError("timeout", "Read deadline passed") from None
+            raise
+        finally:
+            timer.cancel()
+        if fired.is_set():
+            raise FetchError("timeout", "Read deadline passed")
 
     def abort(self) -> None:
         """Wakes a blocked read (any thread); the owner still calls :meth:`close`."""

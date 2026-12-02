@@ -9,9 +9,10 @@ Security invariants:
 - mpv runs with `--no-video --no-config --load-scripts=no --ytdl=no --load-unsafe-playlists=no`,
   ``--http-proxy`` = the relay (any other http request mpv/ffmpeg might make lands on the relay,
   which answers 404), its libcurl backend off (mpv 0.42+, ``--curl-enabled=no
-  --curl-max-redirects=0``), no redirects (``max_redirects=0``) and only the ``http,tcp,crypto``
-  protocols (``protocol_whitelist``) for both the stream and the demuxer, and without proxy variables
-  in its environment.
+  --curl-max-redirects=0``), only FFmpeg demuxers (``--demuxer=lavf``: mpv's own playlist/EDL/cue
+  parsers never run) from a ``format_whitelist`` without DASH/concat/SDP, no redirects
+  (``max_redirects=0``) and only the ``http,tcp,crypto`` protocols (``protocol_whitelist``) for both
+  the stream and the demuxer, and without proxy variables in its environment.
 - IPC socket resides inside a private 0700 runtime directory.
 - Reconnects automatically with exponential backoff (2s, 4s, 8s) on live stream drops.
 """
@@ -68,6 +69,9 @@ RELAY_START_ERROR = N_("Could not start the local stream relay")
 
 # mpv/ffmpeg network options: talk to nothing but the relay (argv is checked by the tests)
 _LAVF_LOCKDOWN = "max_redirects=0,protocol_whitelist=[http,tcp,crypto]"
+# FFmpeg demuxers mpv may use: audio containers, MPEG-TS/MP4 (HLS segments) and HLS itself (only ever
+# fed the relay's rewritten playlists). No dash, concat, sdp, rtsp, image or other URL-following ones.
+_FORMAT_WHITELIST = "format_whitelist=[aac,ac3,aiff,asf,caf,eac3,flac,hls,loas,matroska,mov,mp3,mpegts,ogg,wav,wv]"
 _PROXY_ENV = ("http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy")
 _curl_support: dict[str, bool] = {}
 
@@ -301,7 +305,8 @@ class MpvPlayer:
             *curl_opts,
             "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,"
             "reconnect_on_network_error=1," + _LAVF_LOCKDOWN,
-            "--demuxer-lavf-o=" + _LAVF_LOCKDOWN,
+            "--demuxer=lavf",
+            "--demuxer-lavf-o=" + _LAVF_LOCKDOWN + "," + _FORMAT_WHITELIST,
             f"--http-proxy={proxy_url}",
             f"--user-agent={USER_AGENT}",
             f"--volume={volume}",
@@ -496,7 +501,10 @@ class MpvPlayer:
                 self._error_message = RELAY_ERRORS["blocked"]
             self._emit()
             return
-        relay = self._relay_factory(station.stream_url, on_error=lambda code: self._on_relay_error(gen, code))
+        holder: list = []
+        relay = self._relay_factory(
+            station.stream_url, on_error=lambda code: self._on_relay_error(gen, holder[0] if holder else None, code))
+        holder.append(relay)
         try:
             relay_url = relay.start()
         except Exception as err:  # noqa: BLE001 - OSError (bind) or RelayRefusal (unsafe URL)
@@ -513,10 +521,13 @@ class MpvPlayer:
         with self._spawn_lock:
             self._start_stream_locked_spawn(station, gen, relay_url, relay.proxy_url)
 
-    def _fail_play(self, gen: int, message: str) -> None:
-        """Ends play ``gen`` with ``message`` (no reconnect): mpv stopped, relay stopped."""
+    def _fail_play(self, gen: int, message: str, relay=None) -> None:
+        """Ends play ``gen`` with ``message`` (no reconnect): mpv stopped, relay stopped. With ``relay``,
+        only while that relay is still this play's (a replaced relay's late report changes nothing)."""
         with self._lock:
             if self._disposed or gen != self._generation:
+                return
+            if relay is not None and self._relay is not relay:
                 return
             self._cancel_timers_locked()
             self._want_playing = False
@@ -529,10 +540,12 @@ class MpvPlayer:
             self._error_message = message
         self._emit()
 
-    def _on_relay_error(self, gen: int, code: str) -> None:
+    def _on_relay_error(self, gen: int, relay, code: str) -> None:
         """Called on a relay thread when the stream breaks the policy (never raises)."""
+        if relay is None:
+            return
         try:
-            self._fail_play(gen, RELAY_ERRORS.get(code, RELAY_ERRORS["unsupported"]))
+            self._fail_play(gen, RELAY_ERRORS.get(code, RELAY_ERRORS["unsupported"]), relay)
         except Exception:  # noqa: BLE001
             pass
 
@@ -565,6 +578,7 @@ class MpvPlayer:
             if old_proc is not None:
                 self._kill_proc(old_proc, old_path)
             new_proc, new_sock, err = self._spawn_and_connect_mpv(vol, muted, sock_path, proxy_url)
+            failed = False
             with self._lock:
                 if self._disposed or gen != self._generation or not self._want_playing:
                     if new_sock is not None:
@@ -581,28 +595,31 @@ class MpvPlayer:
                     self._error_message = err or "Could not connect to mpv"
                     self._want_playing = False
                     self._drop_relay_locked()
-                    self._emit()
-                    return
-                self._proc = new_proc
-                self._sock = new_sock
-                for idx, prop in enumerate(
-                    (
-                        "metadata",
-                        "media-title",
-                        "paused-for-cache",
-                        "core-idle",
-                        "audio-codec-name",
-                        "audio-bitrate",
-                        "time-pos",
-                        "duration",
-                    ),
-                    start=1,
-                ):
-                    self._send_cmd_locked(["observe_property", idx, prop])
-                self._reader_thread = threading.Thread(
-                    target=self._ipc_reader, args=(new_sock, gen), name="mpv-ipc-reader", daemon=True
-                )
-                self._reader_thread.start()
+                    failed = True
+                else:
+                    self._proc = new_proc
+                    self._sock = new_sock
+                    for idx, prop in enumerate(
+                        (
+                            "metadata",
+                            "media-title",
+                            "paused-for-cache",
+                            "core-idle",
+                            "audio-codec-name",
+                            "audio-bitrate",
+                            "time-pos",
+                            "duration",
+                        ),
+                        start=1,
+                    ):
+                        self._send_cmd_locked(["observe_property", idx, prop])
+                    self._reader_thread = threading.Thread(
+                        target=self._ipc_reader, args=(new_sock, gen), name="mpv-ipc-reader", daemon=True
+                    )
+                    self._reader_thread.start()
+            if failed:
+                self._emit()   # outside the lock, like every other emit
+                return
 
         with self._lock:
             if self._disposed or gen != self._generation or not self._want_playing:
@@ -802,6 +819,7 @@ class MpvPlayer:
             self._error_message = reason
             return
         self._reconnect_attempts += 1
+        self._drop_relay_locked()   # the reconnect starts a fresh relay
         delay = float(1 << self._reconnect_attempts)  # 2s, 4s, 8s
         self._status = "buffering"
         st = self._station
@@ -989,13 +1007,15 @@ class MpvPlayer:
                         self._cancel_timers_locked()
                         self._want_playing = False
                         self._resume_start_sec = 0.0
+                        self._drop_relay_locked()   # episode finished: nothing left to relay
                         self._status = "stopped"
                         if self._duration_sec > 0.0:
                             self._position_sec = self._duration_sec
                         eof_fired = True
                         eof_contribution = self._contribution
                         changed = True
-                elif reason in ("error", "eof") and self._want_playing:
+                elif reason in ("error", "eof") and self._want_playing and self._relay is not None:
+                    # (no relay: the next play is still in its host check; this is the old file's end)
                     if self._is_on_demand and self._position_sec > 1.0:
                         self._resume_start_sec = self._position_sec
                     self._schedule_reconnect_locked(self._generation)
