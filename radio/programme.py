@@ -38,8 +38,9 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import net
+from .continents import CONTINENT_IDS, COUNTRY_TO_CONTINENT
 from .paths import atomic_write_bytes, cache_dir, read_json_file
-from .schedules import local_zone
+from .schedules import local_zone, resolve_local
 from .station import RadioStation, sanitize_text
 
 __all__ = [
@@ -84,8 +85,12 @@ _URL_PARAM_RE = re.compile(r"(?!.*\.\.)[A-Za-z0-9_.-]{1,80}")
 _TOKEN_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
 # Filled in by the code, never by a station's params.
 RESERVED_TOKENS = frozenset({"date", "date_iso", "from_utc", "to_utc", "offset"})
-PROVIDER_TYPES = frozenset({"spi", "bbc_rms", "orf_audioapi", "azuracast"})
-TEMPLATE_TYPES = frozenset({"bbc_rms", "orf_audioapi"})       # URL = provider url_template + station params
+PROVIDER_TYPES = frozenset({"spi", "bbc_rms", "orf_audioapi", "azuracast", "abc_au", "npr_composer"})
+# URL = provider url_template + station params
+TEMPLATE_TYPES = frozenset({"bbc_rms", "orf_audioapi", "abc_au", "npr_composer"})
+# Files per day of the STATION's zone (params.timezone, required)
+STATION_ZONE_TYPES = frozenset({"abc_au", "npr_composer"})
+ABC_MAX_PAGES = 4                  # 100 items each; a network day has ~30
 # AzuraCast's public stream path; a code constant (never taken from a downloaded list).
 AZURACAST_PROBE_RE = re.compile(r"/listen/([A-Za-z0-9_-]{1,64})/")
 _DURATION_RE = re.compile(r"P(?:(\d{1,3})D)?(?:T(?:(\d{1,4})H)?(?:(\d{1,5})M)?(?:(\d{1,6})(?:\.\d+)?S)?)?")
@@ -209,6 +214,15 @@ def url_template_ok(template: Any, hosts: Iterable[str], tokens: Iterable[str] |
     return safe_https_url(_TOKEN_RE.sub("x", template), hosts)
 
 
+def zone_or_none(name: Any) -> _dt.tzinfo | None:
+    if not isinstance(name, str) or not name or len(name) > 64:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+
+
 def fill_template(template: str, values: dict[str, Any]) -> str:
     """One pass over the ``{name}`` tokens (a filled value is never expanded again); unknown tokens stay."""
     return _TOKEN_RE.sub(lambda m: str(values[m.group(1)]) if m.group(1) in values else m.group(0), template)
@@ -229,7 +243,7 @@ def _url_host(url: Any) -> str:
 @dataclass(frozen=True)
 class Provider:
     id: str
-    type: str                     # spi | bbc_rms | orf_audioapi | azuracast
+    type: str                     # spi | bbc_rms | orf_audioapi | azuracast | abc_au | npr_composer
     label: str
     hosts: tuple[str, ...]
     url_template: str
@@ -261,6 +275,7 @@ class RegStation:
     stream_path_contains: tuple[str, ...]
     provider: str
     params: dict = field(hash=False, compare=False)
+    continent: str = ""           # the registry's "continent" field, else from the country
 
     @property
     def display_name(self) -> str:
@@ -297,7 +312,31 @@ class GuideSource:
 
     def code_values(self, day: _dt.date, offset: int = 0) -> dict[str, str]:
         """The tokens the code fills (RESERVED_TOKENS); they win over any station param."""
-        return {"date": day.strftime("%Y%m%d"), "date_iso": day.isoformat(), "offset": str(max(0, offset))}
+        values = {"date": day.strftime("%Y%m%d"), "date_iso": day.isoformat(), "offset": str(max(0, offset))}
+        if self.provider.type == "abc_au":
+            start, end = self.day_window(day)
+            values["from_utc"] = _dt.datetime.fromtimestamp(start, _UTC).strftime("%Y-%m-%dT%H:%M:%S")
+            values["to_utc"] = _dt.datetime.fromtimestamp(end, _UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        return values
+
+    def page_url(self, day: _dt.date, offset: int) -> str:
+        """``url_for`` with a result offset (ABC search pages)."""
+        return fill_template(self.provider.url_template, {**self.params, **self.code_values(day, offset)})
+
+    @property
+    def zone(self) -> _dt.tzinfo:
+        """The zone the provider's files are cut in: the station's own (``params.timezone``) for
+        "file_timezone": "station" providers, else the provider's."""
+        if self.provider.file_timezone == "station":
+            zone = zone_or_none(self.params.get("timezone"))
+            if zone is not None:
+                return zone
+        return self.provider.zone
+
+    def day_window(self, day: _dt.date) -> tuple[int, int]:
+        """[day 00:00, next day 00:00) in the file zone, as epochs."""
+        nxt = day + _dt.timedelta(days=1)
+        return resolve_local(day, 0, 0, self.zone), resolve_local(nxt, 0, 0, self.zone)
 
     def allowed_host(self) -> str:
         """The one host this source's requests (and their redirects) may reach."""
@@ -406,6 +445,11 @@ class Registry:
             if any(not _URL_PARAM_RE.fullmatch(clean.get(n, "")) for n in needed):
                 self.problems.append(f"station {key}: url parameter missing or not allowed")
                 return None
+        if prov.type in STATION_ZONE_TYPES and zone_or_none(clean.get("timezone")) is None:
+            self.problems.append(f"station {key}: no valid timezone")
+            return None
+        if prov.type == "abc_au" and not _URL_PARAM_RE.fullmatch(clean.get("service_id", "")):
+            return None
         if prov.type == "azuracast" and not (public_host(clean.get("host", ""))
                                              and _URL_PARAM_RE.fullmatch(clean.get("shortcode", ""))):
             return None
@@ -415,10 +459,13 @@ class Registry:
             return tuple(x.lower() for x in (v or []) if isinstance(x, str) and x)
 
         names = tuple(sanitize_text(n, 80) for n in (s.get("names") or []) if isinstance(n, str))
+        country = str(s.get("country") or "").upper()[:2]
+        continent = s.get("continent") if s.get("continent") in CONTINENT_IDS else COUNTRY_TO_CONTINENT.get(country, "")
         return RegStation(
-            key=key, names=tuple(n for n in names if n), country=str(s.get("country") or "").upper()[:2],
+            key=key, names=tuple(n for n in names if n), country=country,
             homepage_hosts=strs(match.get("homepage_hosts")), stream_hosts=strs(match.get("stream_hosts")),
             stream_path_contains=strs(match.get("stream_path_contains")), provider=pid, params=clean,
+            continent=continent,
         )
 
     # -- look-ups ---------------------------------------------------------------------------------
@@ -603,6 +650,10 @@ class ProgrammeItem:
 
 class NoData(Exception):
     """The answer is fine but holds no programme data (wrong root, empty schedule, 404)."""
+
+
+class _Cancelled(Exception):
+    """A multi-page fetch stopped by the user."""
 
 
 class ParseError(Exception):
@@ -841,14 +892,125 @@ def parse_azuracast(raw: bytes, registry: Registry, host: str) -> list[Programme
     return _finish(items, None)
 
 
-def parse_file(source: GuideSource, raw: bytes, registry: Registry, lang: str = "") -> list[ProgrammeItem]:
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _labels(categories: Any) -> list[str]:
+    out: list[str] = []
+    for c in categories if isinstance(categories, list) else []:
+        if not isinstance(c, dict):
+            continue
+        parent = c.get("parent_category") if isinstance(c.get("parent_category"), dict) else {}
+        out += [clean_text(c.get("label"), 60), clean_text(parent.get("label"), 60)]
+    return [x for x in out[:20] if x]
+
+
+def parse_abc_au_page(raw: bytes, registry: Registry, *, service_id: str, start: int, end: int
+                      ) -> tuple[list[ProgrammeItem], int, int]:
+    """One ABC search page: (airings of ``service_id`` starting in [start, end), total, count).
+
+    The answer covers the whole network and every airing of each episode (days back, other state
+    variants): only ``live[]`` entries whose outlet belongs to the station's service AND whose start
+    lies inside the requested day are kept; one airing listed per outlet is kept once."""
+    doc = _json(raw)
+    if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+        raise ParseError("no items array")
+    total, count = _int(doc.get("total")) or 0, _int(doc.get("count"))
+    items: list[ProgrammeItem] = []
+    seen: set[tuple[int, str]] = set()
+    for d in doc["items"][: MAX_ITEMS_PER_FILE]:
+        if not isinstance(d, dict):
+            continue
+        program = d.get("program") if isinstance(d.get("program"), dict) else {}
+        program_title = clean_text(program.get("title"), MAX_TITLE)
+        title = clean_text(d.get("title"), MAX_TITLE) or program_title
+        arid = d.get("arid")
+        if not title or not isinstance(arid, str) or not _URL_PARAM_RE.fullmatch(arid):
+            continue
+        subtitle = program_title if program_title and program_title != title else ""
+        desc = next((x for x in (d.get("short_synopsis"), d.get("mini_synopsis"), program.get("short_synopsis"))
+                     if isinstance(x, str) and x.strip()), "")
+        genres = registry.genres_for(texts=_labels(d.get("categories")) + [title, subtitle])
+        for live in (d.get("live") if isinstance(d.get("live"), list) else [])[:200]:
+            if not isinstance(live, dict):
+                continue
+            outlets = live.get("outlets") if isinstance(live.get("outlets"), list) else []
+            if not any(isinstance(o, dict) and isinstance(o.get("partof_service"), dict)
+                       and o["partof_service"].get("service_id") == service_id for o in outlets):
+                continue
+            st = parse_iso_instant(live.get("start"))
+            if st is None or not start <= st < end:
+                continue
+            en = parse_iso_instant(live.get("end"))
+            secs = _int(live.get("duration_seconds"))
+            if en is None and secs is not None:
+                en = st + secs
+            if (st, title) in seen:
+                continue
+            seen.add((st, title))
+            stamp = _dt.datetime.fromtimestamp(st, _UTC).strftime("%Y-%m-%dT%H:%MZ")
+            items.append(ProgrammeItem(f"abc:{arid}@{stamp}", "", st, en or 0, title, subtitle,
+                                       clean_text(desc, MAX_DESC, multiline=True), genres, "abc_au"))
+    return items, total, count if count is not None else len(doc["items"])
+
+
+def parse_npr_composer(raw: bytes, registry: Registry, *, ucs: str, day: _dt.date,
+                       zone: _dt.tzinfo) -> list[ProgrammeItem]:
+    """An NPR Composer day file: ``date`` + ``start_time``/``end_time`` are wall clock in the
+    STATION's zone (``start_utc``/``end_utc`` carry the server's zone label and are ignored); an end
+    at or before the start is on the next day."""
+    doc = _json(raw)
+    entries = doc.get("onToday") if isinstance(doc, dict) else None
+    if not isinstance(entries, list):
+        raise ParseError("no onToday array")
+    items: list[ProgrammeItem] = []
+    for d in entries[: MAX_ITEMS_PER_FILE * 2]:
+        if not isinstance(d, dict) or d.get("date") != day.isoformat():
+            continue
+        oid = d.get("_id")
+        hm_start, hm_end = _hm_pair(d.get("start_time")), _hm_pair(d.get("end_time"))
+        program = d.get("program") if isinstance(d.get("program"), dict) else {}
+        title = clean_text(program.get("name"), MAX_TITLE)
+        if not title or hm_start is None or not isinstance(oid, str) or not _URL_PARAM_RE.fullmatch(oid):
+            continue
+        st = resolve_local(day, hm_start[0], hm_start[1], zone)
+        en = 0
+        if hm_end is not None:
+            end_day = day + _dt.timedelta(days=1) if hm_end <= hm_start else day
+            en = resolve_local(end_day, hm_end[0], hm_end[1], zone)
+        hosts = [clean_text(h.get("name"), 60) for h in (program.get("hosts") or [])[:10] if isinstance(h, dict)]
+        fmt = clean_text(program.get("program_format"), 60)
+        items.append(ProgrammeItem(f"composer:{ucs}:{oid}", "", st, en, title, ", ".join(h for h in hosts if h),
+                                   clean_text(program.get("program_desc"), MAX_DESC, multiline=True),
+                                   registry.genres_for(texts=[fmt, title]), "npr_composer"))
+    return _finish(items, None)
+
+
+def _hm_pair(value: Any) -> tuple[int, int] | None:
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})", value) if isinstance(value, str) else None
+    if m is None or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return None
+    return int(m.group(1)), int(m.group(2))
+
+
+def parse_file(source: GuideSource, raw: bytes, registry: Registry, lang: str = "",
+               fdate: _dt.date | None = None) -> list[ProgrammeItem]:
     ptype = source.provider.type
     if ptype == "spi":
-        return parse_spi_pi(raw, registry, provider=source.provider.base_id, zone=source.provider.zone, lang=lang)
+        return parse_spi_pi(raw, registry, provider=source.provider.base_id, zone=source.zone, lang=lang)
     if ptype == "bbc_rms":
         return parse_bbc_rms(raw, registry)
     if ptype == "orf_audioapi":
         return parse_orf(raw, registry)
+    if ptype == "abc_au":
+        start, end = source.day_window(fdate or _dt.date(1970, 1, 1))
+        items, _total, _count = parse_abc_au_page(raw, registry, service_id=str(source.params.get("service_id")),
+                                                  start=start, end=end)
+        return _finish(items, None)
+    if ptype == "npr_composer":
+        return parse_npr_composer(raw, registry, ucs=str(source.params.get("ucs", "")),
+                                  day=fdate or _dt.date(1970, 1, 1), zone=source.zone)
     return parse_azuracast(raw, registry, str(source.params.get("host", "")))
 
 
@@ -901,7 +1063,7 @@ class ProgrammeService:
         """The provider files that can hold programmes of the local day ``day``."""
         if source.provider.type == "azuracast":
             return [_dt.date(1970, 1, 1)]           # one schedule file, no date
-        tz, fz = self._zone(), source.provider.zone
+        tz, fz = self._zone(), source.zone
         start = _dt.datetime(day.year, day.month, day.day, tzinfo=tz)
         end = start + _dt.timedelta(days=1)
         first = start.astimezone(fz).date()
@@ -954,7 +1116,7 @@ class ProgrammeService:
             return TTL_PROBE_NEGATIVE if source.probed else TTL_NEGATIVE
         if source.provider.type == "azuracast":
             return TTL_TODAY
-        today = _dt.datetime.fromtimestamp(self._clock(), source.provider.zone).date()
+        today = _dt.datetime.fromtimestamp(self._clock(), source.zone).date()
         return TTL_TODAY if fdate == today else TTL_OTHER_DAY
 
     def _cached(self, source: GuideSource, fdate: _dt.date) -> tuple[str, list] | None:
@@ -1016,26 +1178,54 @@ class ProgrammeService:
         allowed = set(source.provider.hosts) if source.provider.type != "azuracast" else {host}
         if not safe_https_url(url, allowed) or _url_host(url) != host:
             return "error", [], "host not allowed"
+        def get(page_url: str) -> bytes:
+            return self._fetch(page_url, headers={"User-Agent": USER_AGENT,
+                                                  "Accept": "application/json, application/xml"},
+                               max_bytes=MAX_RESPONSE_BYTES, timeout=FETCH_TIMEOUT, max_redirects=2,
+                               allow_host=lambda h, _host=host: h == _host)
+
         try:
-            raw = self._fetch(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json, application/xml"},
-                              max_bytes=MAX_RESPONSE_BYTES, timeout=FETCH_TIMEOUT, max_redirects=2,
-                              allow_host=lambda h, _host=host: h == _host)
+            raw = get(url)
+            if source.provider.type == "abc_au":
+                items = self._abc_pages(source, fdate, raw, get, allowed, host, cancel)
+            else:
+                items = parse_file(source, raw, self.registry, self.lang, fdate)
         except net.FetchError as err:
             if err.kind == "http_status" and err.status in (400, 404, 410):
                 self._store(source, fdate, "none", [])       # status first: never parse the error body
                 return "none", [], ""
             return "error", [], err.kind
-        except Exception as err:  # noqa: BLE001 — a fake/odd fetcher must not break the guide
-            return "error", [], type(err).__name__
-        try:
-            items = parse_file(source, raw, self.registry, self.lang)
         except NoData:
             self._store(source, fdate, "none", [])
             return "none", [], ""
         except ParseError as err:
             return "error", [], f"parse: {err}"
+        except _Cancelled:
+            return "error", [], "cancelled"
+        except Exception as err:  # noqa: BLE001 — a fake/odd fetcher must not break the guide
+            return "error", [], type(err).__name__
         self._store(source, fdate, "ok", items)
         return "ok", items, ""
+
+    def _abc_pages(self, source: GuideSource, fdate: _dt.date, raw: bytes, get: Callable[[str], bytes],
+                   allowed: set[str], host: str, cancel: threading.Event | None) -> list[ProgrammeItem]:
+        """ABC answers in pages of 100 items: follow ``offset`` while it is below ``total``."""
+        start, end = source.day_window(fdate)
+        service_id = str(source.params.get("service_id"))
+        items, total, count = parse_abc_au_page(raw, self.registry, service_id=service_id, start=start, end=end)
+        offset, pages = count, 1
+        while 0 < count and offset < total and pages < ABC_MAX_PAGES:
+            if cancel is not None and cancel.is_set():
+                raise _Cancelled()
+            url = source.page_url(fdate, offset)
+            if not safe_https_url(url, allowed) or _url_host(url) != host:
+                raise ParseError("host not allowed")
+            more, total, count = parse_abc_au_page(get(url), self.registry, service_id=service_id,
+                                                   start=start, end=end)
+            items += more
+            offset += count
+            pages += 1
+        return _finish(items, None)
 
     def day_items(self, source: GuideSource, day: _dt.date, station_uuid: str = "", *,
                   refresh: bool = False, cancel: threading.Event | None = None,

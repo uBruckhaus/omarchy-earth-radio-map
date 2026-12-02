@@ -107,7 +107,7 @@ class GuideListTest(unittest.TestCase):
         self.assertEqual((index["format"], index["version"]), (1, 1))
         self.assertEqual(list(index["continents"]), list(guides.CONTINENTS))
         eu = json.loads((self.srv / "europe.json").read_text())
-        self.assertEqual((eu["continent"], len(eu["stations"])), ("europe", 139))
+        self.assertEqual((eu["continent"], len(eu["stations"])), ("europe", 151))
         self.assertEqual(index["continents"]["europe"]["sha256"],
                          hashlib.sha256((self.srv / "europe.json").read_bytes()).hexdigest())
         with contextlib.redirect_stderr(io.StringIO()):
@@ -139,20 +139,20 @@ class GuideListTest(unittest.TestCase):
         self.assertEqual(self.server.calls, [guides.BASE_URL + "index.json", guides.BASE_URL + "index.json.sig"])
         res = self.updater.update("europe", index=index)
         self.assertTrue(res.changed)
-        self.assertEqual(res.stations, 139)
+        self.assertEqual(res.stations, 151)
         self.assertFalse(self.updater.status()["europe"]["update_available"])
         self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o700)
         for name in ("europe.json", "state.json"):
             self.assertEqual(stat.S_IMODE(os.stat(self.state / name).st_mode), 0o600)
-        self.assertEqual(len(self.effective().stations), 141)
+        self.assertEqual(len(self.effective().stations), 205)
         again = self.updater.update("europe")                                   # same list: nothing loaded
         self.assertFalse(again.changed)
         self.assertNotIn(guides.BASE_URL + "europe.json", self.server.calls[-2:])
         self.updater.set_enabled("europe", False)
-        self.assertEqual({s.key for s in self.effective().stations},
-                         {"azuracast_bgp_west_coast", "azuracast_isekoi_chill"})          # no guides for Europe
+        rest = self.effective().stations                                        # no guides for Europe
+        self.assertEqual((len(rest), {s.continent for s in rest} & {"europe"}), (205 - 151, set()))
         self.updater.set_enabled("europe", True)
-        self.assertEqual(len(self.effective().stations), 141)
+        self.assertEqual(len(self.effective().stations), 205)
 
     def test_a_newer_list_replaces_the_bundled_continent(self):
         newer = json.loads(json.dumps(BUNDLED))
@@ -202,7 +202,7 @@ class GuideListTest(unittest.TestCase):
             self.updater.update("europe")
         self.assertEqual(ctx.exception.code, "hash")
         self.assertEqual((self.state / "europe.json").read_bytes(), before)
-        self.assertEqual(len(self.effective().stations), 141)
+        self.assertEqual(len(self.effective().stations), 205)
 
     def test_tampered_installed_file_is_ignored(self):
         self.updater.update("europe")
@@ -417,6 +417,42 @@ class SectionTextTest(unittest.TestCase):
         set_language("de")
         self.assertEqual(self.gs.error_text("signature"), "Die Signatur der Liste ist ungültig: nichts wurde geändert.")
         self.assertEqual(self.gs.error_text(""), "")
+
+
+class RegistryGrowthTest(unittest.TestCase):
+    """2026-12-02: abc_au / npr_composer accepted, stations go by their "continent" field."""
+
+    def test_new_types_and_the_continent_field(self):
+        abc = BUNDLED["providers"]["abc_au"]
+        doc = {"continent": "oceania", "providers": {"abc_au": abc},
+               "stations": [{"key": "a", "names": ["A"], "country": "AU", "continent": "oceania", "provider": "abc_au",
+                             "params": {"network": "rn", "service_id": "RN", "timezone": "Australia/Sydney"}},
+                            {"key": "b", "names": ["B"], "country": "ZZ", "continent": "oceania", "provider": "abc_au",
+                             "params": {"network": "rn", "service_id": "RN", "timezone": "Australia/Sydney"}},
+                            {"key": "c", "names": ["C"], "country": "AU", "continent": "asia", "provider": "abc_au",
+                             "params": {"network": "rn", "service_id": "RN", "timezone": "Australia/Sydney"}}]}
+        clean, problems = guides.validate_continent(doc, "oceania")
+        self.assertEqual([s["key"] for s in clean["stations"]], ["a", "b"])
+        self.assertEqual(problems, ["station c dropped"])
+        npr = {"continent": "north_america", "providers": {"npr_composer": BUNDLED["providers"]["npr_composer"]},
+               "stations": [s for s in BUNDLED["stations"] if s["provider"] == "npr_composer"]}
+        self.assertEqual(len(guides.validate_continent(npr, "north_america")[0]["stations"]), 4)
+
+    def test_mkguides_uses_the_continent_field(self):
+        plain = {k: v for k, v in BUNDLED["stations"][0].items() if k != "continent"}
+        reg = {"providers": BUNDLED["providers"], "genre_map": {}, "stations": [
+            {**plain, "key": "x1", "country": "ZZ", "continent": "asia"},
+            {**plain, "key": "x2", "country": "DE"},
+            {**plain, "key": "x3", "country": "ZZ"}]}
+        tmp = Path(tempfile.mkdtemp(prefix="erm-mkg-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            index = MKGUIDES.build(reg, tmp, 1, "2026-12-02")
+        self.assertEqual((index["continents"]["asia"]["stations"], index["continents"]["europe"]["stations"]), (1, 1))
+        self.assertIn("x3", err.getvalue())
+        per = {cid: e["stations"] for cid, e in MKGUIDES.build(BUNDLED, tmp, 2, "2026-12-02")["continents"].items()}
+        self.assertEqual(per, {"europe": 151, "north_america": 14, "south_america": 3, "asia": 6, "africa": 3,
+                               "oceania": 28})
 
 
 if __name__ == "__main__":

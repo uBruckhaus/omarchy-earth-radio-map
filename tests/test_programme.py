@@ -50,8 +50,12 @@ class RegistryTest(unittest.TestCase):
 
     def test_parses_completely(self):
         self.assertEqual(self.reg.problems, [])
-        self.assertEqual(len(self.reg.providers), 7)
+        self.assertEqual(len(self.reg.providers), 10)
         self.assertEqual(len(self.reg.stations), len(self.raw["stations"]))
+        self.assertEqual(len(self.reg.stations), 205)
+        self.assertEqual(Counter(s.continent for s in self.reg.stations),
+                         {"europe": 151, "oceania": 28, "north_america": 14, "asia": 6, "south_america": 3,
+                          "africa": 3})
         self.assertEqual(Counter(s.provider for s in self.reg.stations)["ard_spi"], 87)
 
     def test_aliases_unique_per_country(self):
@@ -433,6 +437,127 @@ class ServiceTest(unittest.TestCase):
         # a second run serves the cached files for free
         res2 = svc.fetch_many(jobs[:20], max_files=0)
         self.assertEqual(len(res2), 20)
+
+
+UTC = dt.timezone.utc
+
+
+def hm(ts: int) -> str:
+    return dt.datetime.fromtimestamp(ts, UTC).strftime("%m-%dT%H:%MZ")
+
+
+class NewProvidersTest(unittest.TestCase):
+    """Registry growth 2026-12-02: Sveriges Radio (SPI 3.3), ABC Australia, NPR Composer."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.now = [epoch("2026-12-02T23:30:00Z")]
+        self.reg = load_registry(REGISTRY_PATH)
+        self.day = dt.date(2026, 12, 3)
+
+    def service(self, fetch, zone=BERLIN):
+        return ProgrammeService(self.reg, Path(self.tmp.name) / "c.json", fetch, clock=lambda: self.now[0],
+                                zone=lambda: zone)
+
+    def test_sveriges_radio_spi33_unsorted_utc_days(self):
+        src = self.reg.source_for_key("sr_p1")
+        self.assertEqual((src.source_label, str(src.zone)), ("Sveriges Radio", "UTC"))
+        self.assertEqual(src.url_for(self.day), "https://spi.playsr.com/radiodns/spi/3.1/132/20261203_PI.xml")
+        items = programme.parse_file(src, fixture("spi_PI_sr_p1_20261203.xml"), self.reg, "", self.day)
+        self.assertEqual([hm(i.start_utc) for i in items],
+                         ["12-03T23:00Z", "12-03T23:02Z", "12-04T00:00Z", "12-04T00:02Z", "12-04T00:50Z"])
+        self.assertEqual((items[1].title, items[1].provider, items[1].genres), ("Talkshow i P1", "sr_spi", ("talk",)))
+        self.assertEqual(self.service(None).file_dates(src, self.day), [dt.date(2026, 12, 2), dt.date(2026, 12, 3)])
+
+    def test_abc_keeps_only_this_services_airings_inside_the_day(self):
+        src = self.reg.source_for_key("abc_rn")
+        self.assertEqual(src.source_label, "ABC (Australia)")
+        url = src.url_for(self.day)
+        self.assertIn("service=rn&from=2026-12-02T13:00:00&to=2026-12-03T13:00:00", url)
+        self.assertTrue(url.endswith("&offset=0"))
+        items = programme.parse_file(src, fixture("abc_au_rn_20261203.json"), self.reg, "", self.day)
+        self.assertEqual([(hm(i.start_utc), hm(i.end_utc), i.title) for i in items], [
+            ("12-02T13:00Z", "12-02T13:30Z", "The Philosopher's Zone"),
+            ("12-02T17:00Z", "12-02T18:00Z", "Speaking Out"),
+            ("12-03T02:30Z", "12-03T03:00Z", "All In the Mind"),
+            ("12-03T12:00Z", "12-03T13:00Z", "Awaye!")])
+        self.assertEqual(items[1].id, "abc:pe413f1abe@2026-12-02T17:00Z")
+        self.assertEqual((items[1].provider, items[1].genres), ("abc_au", ("culture",)))
+        self.assertTrue(items[1].description.startswith("Politics, arts and culture"))
+        wa = self.reg.source_for_key("abc_rn_wa")
+        start, end = wa.day_window(self.day)
+        got = programme.parse_file(wa, fixture("abc_au_rn_20261203.json"), self.reg, "", self.day)
+        self.assertTrue(all(start <= i.start_utc < end for i in got))
+        self.assertNotEqual([i.id for i in got], [i.id for i in items])
+
+    def test_abc_follows_the_pages(self):
+        def page(offset, total, n):
+            return json.dumps({"total": total, "offset": offset, "count": n, "items": [
+                {"arid": f"pe{offset + i}", "title": f"Show {offset + i}",
+                 "live": [{"start": f"2026-12-03T0{i % 9}:00:00+0000", "duration_seconds": 1800,
+                           "outlets": [{"partof_service": {"service_id": "RN"}}]}]} for i in range(n)]}).encode()
+
+        fetch = FakeFetch({"offset=100": page(100, 103, 3), "offset=0": page(0, 103, 100)})
+        status, items, err = self.service(fetch).fetch_file(self.reg.source_for_key("abc_rn"), self.day)
+        self.assertEqual((status, err), ("ok", ""))
+        self.assertEqual([u.rsplit("offset=", 1)[1] for u in fetch.calls], ["0", "100"])
+        self.assertTrue(any(i.title == "Show 101" for i in items))
+
+    def test_abc_unknown_service_is_an_empty_day(self):
+        fetch = FakeFetch({"programitems": b'{"total":0,"offset":0,"count":0,"items":[]}'})
+        status, items, _err = self.service(fetch).fetch_file(self.reg.source_for_key("abc_rn"), self.day)
+        self.assertEqual((status, items, len(fetch.calls)), ("ok", [], 1))
+
+    def test_npr_composer_is_station_local_time(self):
+        src = self.reg.source_for_key("npr_kunc")
+        self.assertEqual((src.source_label, str(src.zone)), ("NPR Composer (US public radio)", "America/Denver"))
+        self.assertEqual(src.url_for(self.day), "https://api.composer.nprstations.org/v1/widget/"
+                                                "50e742a4e1c8e204c0dcca8a/day?date=2026-12-03&format=json")
+        items = programme.parse_file(src, fixture("npr_composer_kunc_20261203.json"), self.reg, "", self.day)
+        self.assertEqual([(hm(i.start_utc), hm(i.end_utc), i.title) for i in items], [
+            ("12-03T07:00Z", "12-03T11:00Z", "BBC World Service"),          # 00:00 MST, not EST
+            ("12-03T11:00Z", "12-03T17:00Z", "Morning Edition"),
+            ("12-03T17:00Z", "12-03T19:00Z", "1A"),
+            ("12-04T04:00Z", "12-04T07:00Z", "BBC World Service")])         # 21:00 -> 00:00 next day
+        self.assertEqual(items[0].id, "composer:50e742a4e1c8e204c0dcca8a:692fc9a54509934398c52c89")
+        self.assertEqual((items[2].provider, items[2].genres), ("npr_composer", ("news",)))
+        # Denver's Berlin-day: the station days that overlap it
+        self.assertEqual(self.service(None).file_dates(src, self.day), [dt.date(2026, 12, 2), dt.date(2026, 12, 3)])
+
+    def test_npr_composer_dst_gap_and_other_dates(self):
+        doc = {"onToday": [
+            {"_id": "a1", "date": "2027-03-14", "start_time": "02:30", "end_time": "04:00",
+             "program": {"name": "Gap Show", "hosts": [{"name": ""}, {"name": "Ann"}]}},
+            {"_id": "a2", "date": "2027-03-15", "start_time": "05:00", "end_time": "06:00",
+             "program": {"name": "Tomorrow"}},
+            {"_id": "a3", "date": "2027-03-14", "start_time": "25:00", "program": {"name": "Bad"}}]}
+        src = self.reg.source_for_key("npr_kunc")
+        items = programme.parse_file(src, json.dumps(doc).encode(), self.reg, "", dt.date(2027, 3, 14))
+        self.assertEqual([(hm(i.start_utc), i.title, i.subtitle) for i in items], [("03-14T09:00Z", "Gap Show", "Ann")])
+
+    def test_station_zone_and_continent_validation(self):
+        base = {"providers": {"abc": {"type": "abc_au", "hosts": ["program.abcradio.net.au"],
+                                      "url_template": self.reg.providers["abc_au"].url_template,
+                                      "file_timezone": "station"}}}
+
+        def keys(params, **extra):
+            st = {"key": "k", "names": ["K"], "country": "AU", "provider": "abc", "params": params, **extra}
+            return Registry({**base, "stations": [st]}).stations
+        ok = {"network": "rn", "service_id": "RN", "timezone": "Australia/Sydney"}
+        self.assertEqual(len(keys(ok)), 1)
+        self.assertEqual(keys(ok)[0].continent, "oceania")                       # from the country
+        self.assertEqual(keys(ok, continent="asia")[0].continent, "asia")       # the field wins
+        self.assertEqual(keys({**ok, "timezone": "Mars/Olympus"}), [])
+        self.assertEqual(keys({**ok, "service_id": "RN/x"}), [])
+        self.assertEqual(keys({**ok, "network": "rn&limit=9999"}), [])
+        self.assertEqual(keys({**ok, "from_utc": "2026"}), [])
+
+    def test_matching_finds_the_new_stations(self):
+        self.assertEqual(self.reg.match_stream(["https://mediaserviceslive.akamaized.net/hls/live/2038311/rnnsw/index.m3u8"]),
+                         "abc_rn")
+        self.assertEqual(self.reg.match_name("Sveriges Radio P1", "SE"), "sr_p1")
+        self.assertEqual(self.reg.match_homepage("https://www.kunc.org/"), "npr_kunc")
 
 
 if __name__ == "__main__":

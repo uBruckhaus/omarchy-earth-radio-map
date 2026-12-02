@@ -56,10 +56,10 @@ _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _KEY_RE = re.compile(r"[a-z0-9_]{1,64}")
 _PROVIDER_ID_RE = re.compile(r"[a-z0-9_]{1,40}")
-STATION_FIELDS = frozenset({"key", "names", "country", "match", "provider", "params", "verified"})
+STATION_FIELDS = frozenset({"key", "names", "country", "continent", "match", "provider", "params", "verified"})
 PROVIDER_FIELDS = frozenset({"type", "label", "hosts", "url_template", "file_timezone", "days_ahead", "days_back",
                              "probe", "terms", "si_url", "host_from"})
-PROVIDER_TYPES = frozenset({"spi", "bbc_rms", "orf_audioapi", "azuracast"})
+PROVIDER_TYPES = frozenset({"spi", "bbc_rms", "orf_audioapi", "azuracast", "abc_au", "npr_composer"})
 GENRE_MAPS = ("tva_content_cs", "orf_ressort", "label_keywords", "observed_labels")
 
 
@@ -157,6 +157,14 @@ def _strings_ok(value: Any, depth: int = 0) -> bool:
     return value is None or isinstance(value, (bool, int, float))
 
 
+def station_continent(station: dict[str, Any]) -> str:
+    """A registry station's continent: its ``continent`` field, else from its country."""
+    cid = station.get("continent")
+    if isinstance(cid, str) and cid in CONTINENTS:
+        return cid
+    return COUNTRY_TO_CONTINENT.get(str(station.get("country") or "").upper(), "")
+
+
 def validate_continent(raw: Any, continent: str) -> tuple[dict[str, Any], list[str]]:
     """The registry subset of one continent file: unknown providers/fields and stations of other
     continents are dropped (listed in the problems); a wrong shape raises GuideError("invalid")."""
@@ -182,8 +190,7 @@ def validate_continent(raw: Any, continent: str) -> tuple[dict[str, Any], list[s
     for s in stations:
         ok = (isinstance(s, dict) and not set(s) - STATION_FIELDS and _strings_ok(s)
               and isinstance(s.get("key"), str) and _KEY_RE.fullmatch(s["key"]) and s["key"] not in seen
-              and s.get("provider") in clean_prov
-              and COUNTRY_TO_CONTINENT.get(str(s.get("country") or "").upper()) == continent)
+              and s.get("provider") in clean_prov and station_continent(s) == continent)
         if not ok:
             problems.append(f"station {str(s.get('key') if isinstance(s, dict) else '?')[:40]} dropped")
             continue
@@ -312,8 +319,7 @@ def effective_raw(bundled: Any, folder: Path | None = None) -> dict[str, Any]:
             base = genre_map.get(name)
             genre_map[name] = {**sub, **base} if isinstance(base, dict) else dict(sub)
         added += [{**s, "provider": namespaced(cid, s["provider"])} for s in inst["stations"]]
-    stations = [s for s in bundled_st
-                if COUNTRY_TO_CONTINENT.get(str(s.get("country") or "").upper()) not in replaced]
+    stations = [s for s in bundled_st if station_continent(s) not in replaced]
     keys = {s.get("key") for s in stations}
     for s in added:
         if s.get("key") not in keys:

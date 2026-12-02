@@ -35,7 +35,7 @@ from radio.ask_ai import (
     run_in_background,
 )
 from radio.categories import CATEGORIES, category_from_id, normalize_search_text
-from radio.continents import CONTINENT_IDS, COUNTRY_TO_CONTINENT, VIEW_TABS, continent_for_station, view_from_id
+from radio.continents import CONTINENT_IDS, VIEW_TABS, continent_for_station, view_from_id
 from radio.guides import CONTINENTS as GUIDE_CONTINENTS, GuideError, GuideUpdater
 from radio.filter_engine import filter_stations, merge_stations, sort_stations
 from radio.globe_math import StationCluster
@@ -1459,7 +1459,7 @@ class EarthRadioApp(Gtk.Application):
         try:
             reg = self.programme_service.registry
             for rs in reg.stations:
-                cid = COUNTRY_TO_CONTINENT.get(rs.country, "")
+                cid = rs.continent
                 guides_n[cid] = guides_n.get(cid, 0) + 1
         except Exception:
             pass

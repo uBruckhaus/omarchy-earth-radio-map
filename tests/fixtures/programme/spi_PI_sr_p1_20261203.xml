@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<epg xmlns="http://www.worlddab.org/schemas/spi/33" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xml="http://www.w3.org/XML/1998/namespace" xsi:schemaLocation="http://www.worlddab.org/schemas/spi/33 http://www.worlddab.org/schemas/spi/33/spi_33.xsd">
+  <schedule creationTime="2026-12-01T23:01:17Z" originator="Sveriges Radio">
+    <scope startTime="2026-12-03T00:00:00Z" stopTime="2026-12-03T23:59:00Z"/>
+    <programme id="crid://sr.se/5380/2894649" shortId="2894649">
+      <shortName>Ekot sen</shortName>
+      <mediumName>Ekot senaste nyt</mediumName>
+      <longName>Ekot senaste nytt</longName>
+      <location>
+        <time actualDuration="PT2M" actualTime="2026-12-03T23:00:00Z" duration="PT2M" time="2026-12-03T23:00:00Z"/>
+      </location>
+      <mediaDescription>
+        <longDescription>Senaste nytt från Ekot – varje timme.</longDescription>
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="100" url="http://static-cdn.sr.se/images/5380/a7898d6c-786f-4fcb-b68e-c5f56f4b3bef.jpg" width="100"/>
+      </mediaDescription>
+      <memberOf id="crid://sr.se/5380" shortId="5380"/>
+      <link uri="https://sverigesradio.se"/>
+    </programme>
+    <programme id="crid://sr.se/5525/2302" shortId="2302">
+      <shortName>Talkshow</shortName>
+      <mediumName>Talkshow i P1</mediumName>
+      <longName>Talkshow i P1</longName>
+      <location>
+        <time actualDuration="PT58M" actualTime="2026-12-03T23:02:00Z" duration="PT58M" time="2026-12-03T23:02:00Z"/>
+      </location>
+      <mediaDescription>
+        <longDescription>En underhållande och personlig talkshow om dagsaktuella ämnen.</longDescription>
+      </mediaDescription>
+      <memberOf id="crid://sr.se/5525" shortId="5525"/>
+      <link uri="https://sverigesradio.se"/>
+    </programme>
+    <programme id="crid://sr.se/5380/2894650" shortId="2894650">
+      <shortName>Ekot sen</shortName>
+      <mediumName>Ekot senaste nyt</mediumName>
+      <longName>Ekot senaste nytt</longName>
+      <location>
+        <time actualDuration="PT2M" actualTime="2026-12-04T00:00:00Z" duration="PT2M" time="2026-12-04T00:00:00Z"/>
+      </location>
+      <mediaDescription>
+        <longDescription>Senaste nytt från Ekot – varje timme.</longDescription>
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="100" url="http://static-cdn.sr.se/images/5380/a7898d6c-786f-4fcb-b68e-c5f56f4b3bef.jpg" width="100"/>
+      </mediaDescription>
+      <memberOf id="crid://sr.se/5380" shortId="5380"/>
+      <link uri="https://sverigesradio.se"/>
+    </programme>
+    <programme id="crid://sr.se/4923/2902776" shortId="2902776">
+      <shortName>USApodde</shortName>
+      <mediumName>USApodden</mediumName>
+      <longName>USApodden</longName>
+      <location>
+        <time actualDuration="PT48M" actualTime="2026-12-04T00:02:00Z" duration="PT48M" time="2026-12-04T00:02:00Z"/>
+      </location>
+      <mediaDescription>
+        <longDescription>Sveriges största och skarpaste podd om amerikansk politik.</longDescription>
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="100" url="http://static-cdn.sr.se/images/4923/b10d9051-52ec-4d92-a6f7-29332e5c2e3f.jpg" width="100"/>
+      </mediaDescription>
+      <memberOf id="crid://sr.se/4923" shortId="4923"/>
+      <link uri="https://sverigesradio.se"/>
+    </programme>
+    <programme id="crid://sr.se/1320/2894453" shortId="2894453">
+      <shortName>Andakten</shortName>
+      <mediumName>Andakten i P1</mediumName>
+      <longName>Andakten i P1</longName>
+      <location>
+        <time actualDuration="PT10M" actualTime="2026-12-04T00:50:00Z" duration="PT10M" time="2026-12-04T00:50:00Z"/>
+      </location>
+      <mediaDescription>
+        <longDescription>Tankar och reflektioner utifrån ett andligt och religiöst perspektiv.  Bygger på text ur helig skrift, bön, egen reflektion och musik.</longDescription>
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="100" url="http://static-cdn.sr.se/images/1320/0ca7cbc7-aec2-41d9-b29b-9c8ec78a15f2.jpg" width="100"/>
+      </mediaDescription>
+      <memberOf id="crid://sr.se/1320" shortId="1320"/>
+      <link uri="https://sverigesradio.se"/>
+    </programme>
+  </schedule>
+</epg>

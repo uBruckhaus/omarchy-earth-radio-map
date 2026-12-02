@@ -19,7 +19,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - **Schedule start…** opens an editor: station (prefilled, or picked from favorites, recent and the whole directory), **Once / Daily / Weekdays / Weekends / Weekly** (day chips), date and time, **Stop after** (15 min … 3 h or a custom 1–720 min, with the 10-second fade of the sleep timer) and an optional label, with a live “Starts Wed 3 Dec, 07:00 — in 18 h 25 min” line and a warning when another start falls into the same minute.
   - The **Schedule** page (also `earth-radio-map-toggle --page schedule`) lists every start under Today / Tomorrow / Later / Off & past with repeat and stop badges, an on/off switch, Edit and Delete (with Undo), plus **Pause all**.
   - Starts also work while the window is closed or the app is not running: a systemd user timer starts the app hidden at the time (see *Maintainer notes*). A sleeping PC is not woken. A start up to 10 minutes late still plays (longer while a planned stop or programme is still ahead), otherwise it is marked **Missed** with one desktop notification; a stream that fails after resume is retried three times (5 s apart). When the app was started only for the schedule and you never opened it, it quits after the planned stop.
-  - **Programme…** shows the station's programme guide where one is known (141 public stations of seven providers, see *Programme guides* below, plus AzuraCast stations that publish a schedule): day chips (today and up to a week ahead), a **Now** card with progress, earlier programmes on request, and every upcoming programme with a two-line description (click for all) and a clock button that schedules a start at its beginning (click again to remove it). **Stop when the programme ends** (off by default) gives such a start the programme's length as its stop time. **Refresh** loads the guide again; stations without a guide keep **Schedule a start…** and **Open website**. The source line (“Programme data: ARD (WDR)”) is always shown.
+  - **Programme…** shows the station's programme guide where one is known (205 stations of ten providers on six continents, see *Programme guides* below, plus AzuraCast stations that publish a schedule): day chips (today and up to a week ahead), a **Now** card with progress, earlier programmes on request, and every upcoming programme with a two-line description (click for all) and a clock button that schedules a start at its beginning (click again to remove it). **Stop when the programme ends** (off by default) gives such a start the programme's length as its stop time. **Refresh** loads the guide again; stations without a guide keep **Schedule a start…** and **Open website**. The source line (“Programme data: ARD (WDR)”) is always shown.
   - **Settings › Programme guides & stations**: one row per continent with its station count, how many have a programme guide, when it was updated (or “Update available” after **Check for updates**), a switch for that continent's guides and **Update** (progress and Cancel), plus **Update all**. An update downloads the developer-signed guide list of that continent and reloads its stations from Radio Browser (see *Guide list updates* below). The maintainer tools are in `tools/guides/` (`mkguides.py` splits the registry by continent, `sign-guides.sh` signs the index).
 - **Ask AI (`Ctrl+0`)**:
   - Built on the shared `plugin_ai.py` runner (vendored) supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and free local LLMs (**Ollama**, **llama-server**, **LM Studio**).
@@ -147,9 +147,15 @@ links (station homepage, episode page, song look-up) open in your browser only w
   - **NPO** (`npo.radiodns.metadata.radio`, RadioDNS SPI): NPO Radio 1, 2, 5, 3FM, Klassiek, Blend, FunX
   - **BBC** (`rms.api.bbc.co.uk`, the schedule API of BBC Sounds): 17 national and nations stations
   - **ORF** (`audioapi.orf.at`): Ö1, Ö3, FM4 and the regional stations
+  - **Sveriges Radio** (`spi.playsr.com`, RadioDNS SPI): P1, P2, P3, P4 (five regions), P4 Plus, P6 …
+  - **ABC Australia** (`program.abcradio.net.au`, the ABC's programme search): RN, triple j, Double J, Classic,
+    Jazz, Country, NewsRadio, Radio Australia and the local capital-city stations (one request per network and
+    day; only the airings of the station's own service are kept)
+  - **NPR Composer** (`api.composer.nprstations.org`, the station schedule widget of US public radio): KUNC,
+    WUSF, KSUT, WCLK (times are the station's local time)
   - **AzuraCast** (the station's own stream host over HTTPS, `/api/station/<id>/schedule`): only for a
-    station whose stream URL has the AzuraCast form (two are listed in the registry, others are probed when you open
-    their **Programme…**), never another host.
+    station whose stream URL has the AzuraCast form (22 are listed in the registry, others are probed when you
+    open their **Programme…**), never another host.
 
   The data is shown unaltered (only markup and control characters removed, long descriptions cut at 600
   characters), always with its source line (“Programme data: ARD (WDR)”), cached in
@@ -170,7 +176,9 @@ links (station homepage, episode page, song look-up) open in your browser only w
   - The lists are data only (guide addresses in the registry format above), never code, and are checked as
     strictly as the bundled registry: only the known provider types, hosts must be public DNS names, every URL
     https on its provider's hosts without user info or another port, at most 2,000 stations and 50 providers
-    per file; unknown providers, fields or stations of another continent are dropped.
+    per file; unknown providers, fields or stations of another continent are dropped. A list's providers only
+    serve that list's stations (they can never replace a bundled provider or another continent's), and a list
+    never switches on or changes the AzuraCast stream probe.
   - An installed continent replaces the bundled guides of that continent; switching a continent off removes
     its programme guides. The bundled list stays the fallback.
   - The same Update also reloads that continent's stations from **Radio Browser** (above), country by country

@@ -1,0 +1,557 @@
+{
+ "total": 4,
+ "offset": 0,
+ "count": 4,
+ "execution_time": 0.035941123962402344,
+ "items": [
+  {
+   "arid": "pe413f1abe",
+   "exclude_from_index": false,
+   "program": {
+    "arid": "ppNL2b3X09",
+    "short_synopsis": "Politics, arts and culture from a range of Indigenous perspectives.",
+    "images": [
+     {
+      "arid": "pa3484b86f",
+      "role": "primary",
+      "width": 3000,
+      "title": "Speaking Out",
+      "entity": "Image",
+      "url": "https://www.abc.net.au/radio/images/program/SpeakingOut_700x700.jpg",
+      "height": 3000
+     }
+    ],
+    "mini_synopsis": "Politics, arts and culture from a range of Indigenous perspectives.",
+    "title": "Speaking Out"
+   },
+   "title": "Speaking Out",
+   "creating_brand": {
+    "arid": "pb8Vx7EzGp",
+    "title": "Local",
+    "brand_id": "local"
+   },
+   "short_synopsis": "Politics, arts and culture from a range of Indigenous perspectives.",
+   "mini_synopsis": "Politics, arts and culture from a range of Indigenous perspectives.",
+   "creating_service": {
+    "arid": "pi89w2a4Y5",
+    "service_id": "RN",
+    "title": "Radio National"
+   },
+   "last_published_date": "2026-11-29T22:55:10+0000",
+   "series": {
+    "arid": "ps56f40f7b",
+    "title": "Speaking Out"
+   },
+   "primary_publication_event": {
+    "arid": "pu2026181d",
+    "schedule_type": "Live",
+    "start": "2026-11-27T03:00:00+0000",
+    "end": "2026-11-27T04:00:00+0000",
+    "defining_timezone": "Australia/Sydney"
+   },
+   "presenters": [
+    {
+     "arid": "pr0fd90e6e",
+     "display_name": "Larissa Behrendt"
+    }
+   ],
+   "medium_synopsis": "Politics, arts and culture from a range of Indigenous perspectives.",
+   "primary_webpage": {
+    "arid": "pw81d8104d",
+    "title": "Speaking Out",
+    "url": "https://www.abc.net.au/radio/programs/speakingout/"
+   },
+   "categories": [
+    {
+     "arid": "pxya6JdxDP",
+     "parent_category": {
+      "arid": "pxl4R6wyDG",
+      "label": "Society, Culture & Arts"
+     },
+     "label": "Indigenous"
+    }
+   ],
+   "entity": "Episode",
+   "live": [
+    {
+     "duration_seconds": 3600,
+     "arid": "pu2026181d",
+     "schedule_type": "Live",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-11-27T03:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poZ6799l7z",
+       "partof_service": {
+        "arid": "pi89w2a4Y5",
+        "service_id": "RN",
+        "title": "Radio National"
+       },
+       "title": "RN on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-11-27T04:00:00+0000",
+     "defining_timezone": "Australia/Sydney"
+    },
+    {
+     "duration_seconds": 3600,
+     "arid": "pu17031859",
+     "schedule_type": "Repeat",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-12-02T17:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poZ6799l7z",
+       "partof_service": {
+        "arid": "pi89w2a4Y5",
+        "service_id": "RN",
+        "title": "Radio National"
+       },
+       "title": "RN on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-12-02T18:00:00+0000",
+     "defining_timezone": "Australia/Sydney"
+    },
+    {
+     "duration_seconds": 3600,
+     "arid": "pu2026181d",
+     "schedule_type": "Live",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-11-27T06:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poPoEw8nJa",
+       "partof_service": {
+        "arid": "piBNn788Ga",
+        "service_id": "RN_wa",
+        "title": "Radio National WA"
+       },
+       "title": "RN Perth on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-11-27T07:00:00+0000",
+     "defining_timezone": "Australia/Perth"
+    }
+   ],
+   "properties": []
+  },
+  {
+   "arid": "pe980e10aa",
+   "exclude_from_index": false,
+   "program": {
+    "arid": "pp3E7zWR2l",
+    "short_synopsis": "AWAYE! brings you diverse and vibrant Aboriginal arts and culture from across Australia and the best from Indigenous radio broadcasters around the world.",
+    "images": [
+     {
+      "arid": "pac18bd40e",
+      "role": "primary",
+      "width": 3000,
+      "title": "Awaye!",
+      "entity": "Image",
+      "url": "https://www.abc.net.au/radio/images/programs-2026/Awaye_3000x3000.jpg",
+      "height": 3000
+     }
+    ],
+    "mini_synopsis": "AWAYE! brings you diverse and vibrant Aboriginal arts and culture from across Australia.",
+    "title": "Awaye!"
+   },
+   "title": "Awaye!",
+   "short_synopsis": "AWAYE! brings you diverse and vibrant Aboriginal arts and culture from across Australia and the best from Indigenous radio broadcasters around the world.",
+   "mini_synopsis": "AWAYE! brings you diverse and vibrant Aboriginal arts and culture from across Australia.",
+   "creating_service": {
+    "arid": "pi89w2a4Y5",
+    "service_id": "RN",
+    "title": "Radio National"
+   },
+   "last_published_date": "2026-11-02T00:32:01+0000",
+   "series": {
+    "arid": "ps54050f61",
+    "title": "Awaye! 2023"
+   },
+   "primary_publication_event": {
+    "arid": "pu094d17cf",
+    "schedule_type": "Live",
+    "start": "2026-11-28T07:00:00+0000",
+    "end": "2026-11-28T08:00:00+0000",
+    "defining_timezone": "Australia/Sydney"
+   },
+   "presenters": [
+    {
+     "arid": "prca590c64",
+     "display_name": "Rudi Bremer"
+    }
+   ],
+   "medium_synopsis": "AWAYE! brings you diverse and vibrant Aboriginal arts and culture from across Australia and the best from Indigenous radio broadcasters around the world.",
+   "primary_webpage": {
+    "arid": "pw82471035",
+    "title": "Awaye!",
+    "url": "https://www.abc.net.au/radionational/programs/awaye/"
+   },
+   "categories": [
+    {
+     "arid": "pxya6JdxDP",
+     "parent_category": {
+      "arid": "pxl4R6wyDG",
+      "label": "Society, Culture & Arts"
+     },
+     "label": "Indigenous"
+    }
+   ],
+   "entity": "Episode",
+   "live": [
+    {
+     "duration_seconds": 3600,
+     "arid": "pu094d17cf",
+     "schedule_type": "Live",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-11-28T07:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poZ6799l7z",
+       "partof_service": {
+        "arid": "pi89w2a4Y5",
+        "service_id": "RN",
+        "title": "Radio National"
+       },
+       "title": "RN on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-11-28T08:00:00+0000",
+     "defining_timezone": "Australia/Sydney"
+    },
+    {
+     "duration_seconds": 3600,
+     "arid": "pufe0b17a2",
+     "schedule_type": "Repeat",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-12-03T12:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poZ6799l7z",
+       "partof_service": {
+        "arid": "pi89w2a4Y5",
+        "service_id": "RN",
+        "title": "Radio National"
+       },
+       "title": "RN on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-12-03T13:00:00+0000",
+     "defining_timezone": "Australia/Sydney"
+    },
+    {
+     "duration_seconds": 3600,
+     "arid": "pu094d17cf",
+     "schedule_type": "Live",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-11-28T10:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poPoEw8nJa",
+       "partof_service": {
+        "arid": "piBNn788Ga",
+        "service_id": "RN_wa",
+        "title": "Radio National WA"
+       },
+       "title": "RN Perth on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-11-28T11:00:00+0000",
+     "defining_timezone": "Australia/Perth"
+    }
+   ],
+   "properties": []
+  },
+  {
+   "arid": "pebaac116a",
+   "exclude_from_index": false,
+   "program": {
+    "arid": "ppB97VNX7A",
+    "short_synopsis": "The simplest questions often have the most complex answers. The Philosopher's Zone is your guide through the strange thickets of logic, metaphysics and ethics.",
+    "images": [
+     {
+      "arid": "pacf73c106",
+      "role": "primary",
+      "width": 3000,
+      "title": "The Philosopher's Zone",
+      "entity": "Image",
+      "url": "https://www.abc.net.au/radio/images/programs-2026/ThePhilosophersZone_3000x3000.jpg",
+      "height": 3000
+     }
+    ],
+    "mini_synopsis": "The Philosopher's Zone is your guide through the strange thickets of logic, metaphysics and ethics.",
+    "title": "The Philosopher's Zone"
+   },
+   "title": "The Philosopher's Zone",
+   "short_synopsis": "The simplest questions often have the most complex answers. The Philosopher's Zone is your guide through the strange thickets of logic, metaphysics and ethics.",
+   "mini_synopsis": "The Philosopher's Zone is your guide through the strange thickets of logic, metaphysics and ethics.",
+   "creating_service": {
+    "arid": "pi89w2a4Y5",
+    "service_id": "RN",
+    "title": "Radio National"
+   },
+   "last_published_date": "2026-11-02T00:43:49+0000",
+   "series": {
+    "arid": "ps491d0f22",
+    "title": "The Philosopher's Zone 2023"
+   },
+   "primary_publication_event": {
+    "arid": "pu366b188f",
+    "schedule_type": "Live",
+    "start": "2026-11-28T18:30:00+0000",
+    "end": "2026-11-28T19:00:00+0000",
+    "defining_timezone": "Australia/Sydney"
+   },
+   "presenters": [
+    {
+     "arid": "prf2380d97",
+     "display_name": "David Rutledge"
+    }
+   ],
+   "medium_synopsis": "The simplest questions often have the most complex answers. The Philosopher's Zone is your guide through the strange thickets of logic, metaphysics and ethics.",
+   "primary_webpage": {
+    "arid": "pw72060fd6",
+    "title": "The Philosopher's Zone",
+    "url": "https://www.abc.net.au/radionational/programs/philosopherszone/"
+   },
+   "categories": [
+    {
+     "arid": "pxo2EOpA6n",
+     "parent_category": {
+      "arid": "pxl4R6wyDG",
+      "label": "Society, Culture & Arts"
+     },
+     "label": "Religion, Ethics & Philosophy"
+    }
+   ],
+   "entity": "Episode",
+   "live": [
+    {
+     "duration_seconds": 1800,
+     "arid": "pu366b188f",
+     "schedule_type": "Live",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-11-28T18:30:00+0000",
+     "outlets": [
+      {
+       "arid": "poZ6799l7z",
+       "partof_service": {
+        "arid": "pi89w2a4Y5",
+        "service_id": "RN",
+        "title": "Radio National"
+       },
+       "title": "RN on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-11-28T19:00:00+0000",
+     "defining_timezone": "Australia/Sydney"
+    },
+    {
+     "duration_seconds": 1800,
+     "arid": "puec241769",
+     "schedule_type": "Repeat",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-12-02T13:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poZ6799l7z",
+       "partof_service": {
+        "arid": "pi89w2a4Y5",
+        "service_id": "RN",
+        "title": "Radio National"
+       },
+       "title": "RN on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-12-02T13:30:00+0000",
+     "defining_timezone": "Australia/Sydney"
+    },
+    {
+     "duration_seconds": 1800,
+     "arid": "pu366b188f",
+     "schedule_type": "Live",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-11-28T21:30:00+0000",
+     "outlets": [
+      {
+       "arid": "poPoEw8nJa",
+       "partof_service": {
+        "arid": "piBNn788Ga",
+        "service_id": "RN_wa",
+        "title": "Radio National WA"
+       },
+       "title": "RN Perth on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-11-28T22:00:00+0000",
+     "defining_timezone": "Australia/Perth"
+    }
+   ],
+   "properties": []
+  },
+  {
+   "arid": "pea58110e5",
+   "exclude_from_index": false,
+   "program": {
+    "arid": "ppMo0QR9Dn",
+    "short_synopsis": "An exploration of all things mental, All in the Mind is about the brain and behaviour, and the fascinating connections between them.",
+    "images": [
+     {
+      "arid": "pa5d128761",
+      "role": "primary",
+      "width": 2000,
+      "title": "All In the Mind",
+      "entity": "Image",
+      "url": "https://www.abc.net.au/radio/images/program/AllInTheMind2000x1125.jpg",
+      "height": 1125
+     }
+    ],
+    "mini_synopsis": "All in the Mind is about the brain and behaviour, and the fascinating connections between them.",
+    "title": "All In the Mind"
+   },
+   "title": "All In the Mind",
+   "short_synopsis": "An exploration of all things mental, All in the Mind is about the brain and behaviour, and the fascinating connections between them.",
+   "mini_synopsis": "All in the Mind is about the brain and behaviour, and the fascinating connections between them.",
+   "creating_service": {
+    "arid": "pi89w2a4Y5",
+    "service_id": "RN",
+    "title": "Radio National"
+   },
+   "last_published_date": "2026-11-02T00:32:04+0000",
+   "series": {
+    "arid": "ps54ef0f63",
+    "title": "All In the Mind 2023"
+   },
+   "primary_publication_event": {
+    "arid": "pu19fa180a",
+    "schedule_type": "Live",
+    "start": "2026-11-29T02:00:00+0000",
+    "end": "2026-11-29T02:30:00+0000",
+    "defining_timezone": "Australia/Sydney"
+   },
+   "presenters": [
+    {
+     "arid": "prbab60bdf",
+     "display_name": "Sana Qadar"
+    }
+   ],
+   "medium_synopsis": "An exploration of all things mental, All in the Mind is about the brain and behaviour, and the fascinating connections between them.",
+   "primary_webpage": {
+    "arid": "pw818d1030",
+    "title": "All In the Mind",
+    "url": "https://www.abc.net.au/radionational/programs/allinthemind/"
+   },
+   "categories": [
+    {
+     "arid": "px4PEaLxD9",
+     "parent_category": {
+      "arid": "px2Go6A3DV",
+      "label": "Living"
+     },
+     "label": "Health & Wellbeing"
+    }
+   ],
+   "entity": "Episode",
+   "live": [
+    {
+     "duration_seconds": 1800,
+     "arid": "pu19fa180a",
+     "schedule_type": "Live",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-11-29T02:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poZ6799l7z",
+       "partof_service": {
+        "arid": "pi89w2a4Y5",
+        "service_id": "RN",
+        "title": "Radio National"
+       },
+       "title": "RN on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-11-29T02:30:00+0000",
+     "defining_timezone": "Australia/Sydney"
+    },
+    {
+     "duration_seconds": 1800,
+     "arid": "pu313718bf",
+     "schedule_type": "Repeat",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-12-03T02:30:00+0000",
+     "outlets": [
+      {
+       "arid": "poZ6799l7z",
+       "partof_service": {
+        "arid": "pi89w2a4Y5",
+        "service_id": "RN",
+        "title": "Radio National"
+       },
+       "title": "RN on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-12-03T03:00:00+0000",
+     "defining_timezone": "Australia/Sydney"
+    },
+    {
+     "duration_seconds": 1800,
+     "arid": "pu19fa180a",
+     "schedule_type": "Live",
+     "version_type": "BroadcastVersion",
+     "sync_linked_services": false,
+     "start": "2026-11-29T05:00:00+0000",
+     "outlets": [
+      {
+       "arid": "poPoEw8nJa",
+       "partof_service": {
+        "arid": "piBNn788Ga",
+        "service_id": "RN_wa",
+        "title": "Radio National WA"
+       },
+       "title": "RN Perth on LiveStream",
+       "type": "LiveStream",
+       "entity": "Outlet"
+      }
+     ],
+     "end": "2026-11-29T05:30:00+0000",
+     "defining_timezone": "Australia/Perth"
+    }
+   ],
+   "properties": []
+  }
+ ]
+}

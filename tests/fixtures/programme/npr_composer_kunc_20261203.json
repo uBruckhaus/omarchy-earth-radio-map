@@ -1,0 +1,185 @@
+{
+ "onToday": [
+  {
+   "_id": "692fc9a54509934398c52c89",
+   "event_id": "63111c34115a3265243aa7ff",
+   "program_id": "630ffc3b31b96f23f3b9499c",
+   "date": "2026-12-03",
+   "start_utc": "Thu Dec 03 2026 00:00:00 GMT-0500 (EST)",
+   "end_utc": "Thu Dec 03 2026 04:00:00 GMT-0500 (EST)",
+   "start_time": "00:00",
+   "end_time": "04:00",
+   "day": "Thu",
+   "program": {
+    "program_id": "630ffc3b31b96f23f3b9499c",
+    "parentID": "5170591c9de8e95a46000145",
+    "national_program_id": "",
+    "isParent": false,
+    "name": "BBC World Service",
+    "program_desc": "",
+    "program_format": "News/Information",
+    "program_link": "",
+    "twitter": "",
+    "facebook": "",
+    "station_id": "",
+    "ucs": "50e742a4e1c8e204c0dcca8a",
+    "hosts": []
+   },
+   "conflict_edited": 1662065716661,
+   "widget_config": {
+    "custom_fields": false,
+    "episode_notes": false,
+    "host_display": false,
+    "host_allow": false,
+    "catalog_number": false,
+    "label": false,
+    "album_art": false,
+    "customized": false
+   },
+   "fullstart": "2026-12-03 00:00",
+   "fullend": "2026-12-03 04:00",
+   "conflicts": [
+    "692fc9a54509934398c52c89"
+   ],
+   "playlist": null
+  },
+  {
+   "_id": "692fc9a54509934398c52c87",
+   "event_id": "63111a2b4e689b6408a8d956",
+   "program_id": "630ffbff3aa05f227a15fb42",
+   "date": "2026-12-03",
+   "start_utc": "Thu Dec 03 2026 04:00:00 GMT-0500 (EST)",
+   "end_utc": "Thu Dec 03 2026 10:00:00 GMT-0500 (EST)",
+   "start_time": "04:00",
+   "end_time": "10:00",
+   "day": "Thu",
+   "program": {
+    "program_id": "630ffbff3aa05f227a15fb42",
+    "parentID": "517059349de8e95a460001d3",
+    "national_program_id": "",
+    "isParent": false,
+    "name": "Morning Edition",
+    "program_desc": "",
+    "program_format": "News/Information",
+    "program_link": "",
+    "twitter": "",
+    "facebook": "",
+    "station_id": "",
+    "ucs": "50e742a4e1c8e204c0dcca8a",
+    "hosts": []
+   },
+   "conflict_edited": 1662065195986,
+   "widget_config": {
+    "custom_fields": false,
+    "episode_notes": false,
+    "host_display": false,
+    "host_allow": false,
+    "catalog_number": false,
+    "label": false,
+    "album_art": false,
+    "customized": false
+   },
+   "fullstart": "2026-12-03 04:00",
+   "fullend": "2026-12-03 10:00",
+   "conflicts": [
+    "692fc9a54509934398c52c87"
+   ],
+   "playlist": null
+  },
+  {
+   "_id": "692fc9a54509934398c52c85",
+   "event_id": "630e7e65115a3265243a86ef",
+   "program_id": "58497f09b54fdcb976e2c5ba",
+   "date": "2026-12-03",
+   "start_utc": "Thu Dec 03 2026 10:00:00 GMT-0500 (EST)",
+   "end_utc": "Thu Dec 03 2026 12:00:00 GMT-0500 (EST)",
+   "start_time": "10:00",
+   "end_time": "12:00",
+   "day": "Thu",
+   "program": {
+    "program_id": "58497f09b54fdcb976e2c5ba",
+    "parentID": null,
+    "national_program_id": "",
+    "isParent": false,
+    "name": "1A",
+    "program_desc": "1A is a live two-hour daily national radio program hosted by Joshua Johnson, a smart fresh voice with intelligence, curiosity, and empathy.",
+    "program_format": "News/Information",
+    "program_link": "https://www.kunc.org/show/1a",
+    "twitter": "",
+    "facebook": "",
+    "station_id": "",
+    "ucs": "50e742a4e1c8e204c0dcca8a",
+    "hosts": []
+   },
+   "conflict_edited": 1661894245613,
+   "widget_config": {
+    "custom_fields": false,
+    "episode_notes": false,
+    "host_display": false,
+    "host_allow": false,
+    "catalog_number": false,
+    "label": false,
+    "album_art": false,
+    "customized": false
+   },
+   "fullstart": "2026-12-03 10:00",
+   "fullend": "2026-12-03 12:00",
+   "conflicts": [
+    "692fc9a54509934398c52c85"
+   ],
+   "playlist": null
+  },
+  {
+   "_id": "692fc9a54509934398c52c8b",
+   "event_id": "63111c5c3816f52285765e4c",
+   "program_id": "630ffc3b31b96f23f3b9499c",
+   "date": "2026-12-03",
+   "start_utc": "Thu Dec 03 2026 21:00:00 GMT-0500 (EST)",
+   "end_utc": "Fri Dec 04 2026 00:00:00 GMT-0500 (EST)",
+   "start_time": "21:00",
+   "end_time": "00:00",
+   "day": "Thu",
+   "program": {
+    "program_id": "630ffc3b31b96f23f3b9499c",
+    "parentID": "5170591c9de8e95a46000145",
+    "national_program_id": "",
+    "isParent": false,
+    "name": "BBC World Service",
+    "program_desc": "",
+    "program_format": "News/Information",
+    "program_link": "",
+    "twitter": "",
+    "facebook": "",
+    "station_id": "",
+    "ucs": "50e742a4e1c8e204c0dcca8a",
+    "hosts": []
+   },
+   "conflict_edited": 1662065756183,
+   "widget_config": {
+    "custom_fields": false,
+    "episode_notes": false,
+    "host_display": false,
+    "host_allow": false,
+    "catalog_number": false,
+    "label": false,
+    "album_art": false,
+    "customized": false
+   },
+   "fullstart": "2026-12-03 21:00",
+   "fullend": "2026-12-04 00:00",
+   "conflicts": [
+    "692fc9a54509934398c52c8b"
+   ],
+   "playlist": null
+  }
+ ],
+ "affiliate": {
+  "amazon": null,
+  "itunes": "loUry/*nICo",
+  "arkiv": null
+ },
+ "params": {
+  "date": "2026-12-03",
+  "format": "json"
+ }
+}

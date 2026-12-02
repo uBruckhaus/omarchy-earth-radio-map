@@ -7,8 +7,8 @@ format as programme_sources.json: version, generated, providers, stations, genre
 and OUT_DIR/index.json {"format": 1, "version": N, "generated", "continents": {id: {file, sha256,
 stations, providers}}}. N defaults to the version of an existing OUT_DIR/index.json + 1 (else 1): the apps
 refuse an index older than the one they installed. An old index.json.sig is removed; sign the new index
-with sign-guides.sh. Stations whose country has no continent (e.g. AzuraCast stations without a
-country) stay in the bundled registry only and are listed as warnings.
+with sign-guides.sh. Each station goes to its "continent" field (fallback: the country table below);
+a station with neither stays in the bundled registry only and is listed as a warning.
 
 Data only: the apps validate every file as strictly as their bundled registry.
 """
@@ -37,6 +37,14 @@ MAX_STATIONS = 2000
 MAX_PROVIDERS = 50
 
 
+def station_continent(station: dict) -> str | None:
+    """The station's "continent" field when it is one of CONTINENTS, else from its country."""
+    cid = station.get("continent")
+    if isinstance(cid, str) and cid in CONTINENTS:
+        return cid
+    return COUNTRY_TO_CONTINENT.get(str(station.get("country") or "").upper())
+
+
 def encode(obj) -> bytes:
     return (json.dumps(obj, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
 
@@ -55,10 +63,10 @@ def build(registry: dict, out: Path, version: int | None = None, date: str | Non
     genre_map = {k: v for k, v in (registry.get("genre_map") or {}).items() if not k.startswith("_")}
     per: dict[str, list] = {c: [] for c in CONTINENTS}
     for s in registry.get("stations") or []:
-        cid = COUNTRY_TO_CONTINENT.get(str(s.get("country") or "").upper())
+        cid = station_continent(s)
         if cid is None:
-            print(f"warning: {s.get('key')}: no continent for country {s.get('country')!r}, kept bundled only",
-                  file=sys.stderr)
+            print(f"warning: {s.get('key')}: no continent (field {s.get('continent')!r}, country "
+                  f"{s.get('country')!r}), kept bundled only", file=sys.stderr)
             continue
         per[cid].append(s)
     out.mkdir(parents=True, exist_ok=True)
