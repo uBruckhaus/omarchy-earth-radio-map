@@ -14,6 +14,12 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - Search national & international public radio stories and podcasts by topic across **ARD Audiothek** (GraphQL), curated official RSS feeds (**Deutschlandfunk, Dlf Kultur, Dlf Nova, ORF Ö1, SRF, BBC World Service, NPR, Radio France, CBC**), and **iTunes Podcast Search** — zero API keys required.
   - Filter by **Language** (`All`, `DE`, `EN`, `FR`), **Broadcaster**, and **Sort** (`Relevance` / `Newest`), with 10-minute query cache, 15-minute RSS feed cache, partial-error / geo-block banners, and quick-topic suggestion chips.
   - **On-Demand Seek Bar** (`−15s` / `+15s`, scrubbable timeline, `mm:ss / mm:ss`, `● ON DEMAND` badge) that automatically appears for on-demand episodes and hides for live radio, plus a persistent **Queue** tab (`Favorites | Recent | Songs | Queue`) with automatic playback advance at episode end.
+- **Scheduled starts (`󰅐` in the top bar)**:
+  - One station menu everywhere (Favorites, Recent, station list and search results; the `⋯` button or a right-click): **Play**, **Programme…**, **Schedule start…**, **Show on map**, **Open website**, **Copy stream URL**, **Add to / Remove from favorites**, and for favorites **Move up / down**, **Rename…** and **Set group…**.
+  - **Schedule start…** opens an editor: station (prefilled, or picked from favorites, recent and the whole directory), **Once / Daily / Weekdays / Weekends / Weekly** (day chips), date and time, **Stop after** (15 min … 3 h or a custom 1–720 min, with the 10-second fade of the sleep timer) and an optional label, with a live “Starts Wed 3 Dec, 07:00 — in 18 h 25 min” line and a warning when another start falls into the same minute.
+  - The **Schedule** page (also `earth-radio-map-toggle --page schedule`) lists every start under Today / Tomorrow / Later / Off & past with repeat and stop badges, an on/off switch, Edit and Delete (with Undo), plus **Pause all**.
+  - Starts also work while the window is closed or the app is not running: a systemd user timer starts the app hidden at the time (see *Maintainer notes*). A sleeping PC is not woken. A start up to 10 minutes late still plays (longer while a planned stop or programme is still ahead), otherwise it is marked **Missed** with one desktop notification; a stream that fails after resume is retried three times (5 s apart). When the app was started only for the schedule and you never opened it, it quits after the planned stop.
+  - **Programme…** shows the station's programme guide where one is known (for now: “No programme guide found for this station.” with **Schedule a start…** and **Open website**).
 - **Ask AI (`Ctrl+0`)**:
   - Built on the shared `plugin_ai.py` runner (vendored) supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and free local LLMs (**Ollama**, **llama-server**, **LM Studio**).
   - Four radio modes: **Topics scout**, **Station finder**, **Now playing** (automatically attaches sanitized active station, ICY song, or on-demand episode context), and **Listening briefing**.
@@ -26,7 +32,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - **Favorites, Recently Played & Songs I Heard** sidebar (`Favorites | Recent | Songs`) with **Mood Collections/Groups** filter chips, direct GTK 4 **drag-and-drop** reordering, quick-play slots `1`–`9` (top row & numpad), custom nicknames, **Add Custom Stream**, **M3U / PLS / JSON** playlist import/export, one-click **Maprisma Radio** favorites import, and heard song discovery with MusicBrainz/YouTube Music/Spotify lookup & CSV export.
   - Transport bar with live 5-bar **mini equalizer**, **Car-Radio Scan Mode** (`X`, 12-second preview skipping failed streams), **Previous / Next** station surfing, connecting spinner, explicit **Retry** on stream error, click-to-copy active song title (`C`), mouse-wheel volume adjustment, and smart **Surprise me** (`R`).
   - Three resizable columns (favorites · map · station list): drag the dividers to resize, widths are remembered. Hide or show the side columns with `‹` / `›` in their headers or `★` / `☰` in the top bar.
-  - Live Omarchy bar widget: turns theme green while playing, accent while connecting, and red on error; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
+  - Live Omarchy bar widget: turns theme green while playing, accent while connecting, and red on error; while a scheduled start is waiting it turns theme yellow when idle and shows a small dot, and its tooltip adds “Next: {station} · {Wed 07:00}”; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
 
 ## Languages and settings
 
@@ -142,13 +148,19 @@ links (station homepage, episode page, song look-up) open in your browser only w
 ## Maintainer notes
 
 What Earth Radio Map does beyond its own folder, file → function, what starts it and how it is limited. It
-never asks for root or administrator rights, installs no packages, systemd units or autostart entries, and ships
-no executable binaries.
+never asks for root or administrator rights, installs no packages or autostart entries, and ships no executable
+binaries. While at least one scheduled start is waiting it keeps one systemd **user** timer and its service (see
+*Service management*); it removes both again when none is left.
 
 - **Files it writes** (all private files are written atomically: a 0600 temp file made with
   `O_EXCL|O_NOFOLLOW` in the same folder, then renamed; reads use `O_NOFOLLOW`, regular files only, size-capped):
   - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`): settings, favorites, history, songs, last
-    station, queue.
+    station, queue; `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
+    with a copy of its station that is re-checked like any station on every read) and its 0600 lock file
+    `schedules.json.lock` (`flock`, serialises the app, the timer start and the in-app check).
+  - `$XDG_CONFIG_HOME/systemd/user/omarchy-earth-radio-map-schedule.service` and `.timer` (`radio/schedules.py` →
+    `TimerSync.sync()`), only while a scheduled start is waiting and only for the installed plugin (a copy outside
+    `~/.config/omarchy/plugins/` never writes them), see *Service management*.
   - `~/.cache/omarchy-earth-radio-map/` (`radio/radio_browser.py`, `radio/topic_search.py`,
     `radio/tile_cache.py`): directory cache, Topic Search cache, map tiles (pruned, see above). On start,
     `remove_legacy_cache_dirs()` deletes only `*.tile` files (and then empty folders) of four dropped tile
@@ -173,7 +185,9 @@ no executable binaries.
 - **Signals and the singleton** (`earth-radio-map-toggle`): `SIGUSR1` only to a process that is this user's,
   whose `/proc/<pid>/exe` is the toggle's own Python, whose script argument resolves to this plugin's own
   `earth_radio_app.py` and whose start time matches the record. Requests are passed as a NUL-separated private
-  file (at most 64 KiB / 16 words).
+  file (at most 64 KiB / 16 words). Only when it runs as the schedule service (`INVOCATION_ID` set and
+  `--run-scheduled` given) and the app is not running yet does the toggle `exec` Python in the foreground (the app
+  has to stay the service's main process); every other start stays detached as before.
 - **Subprocesses** (argv lists, never a shell):
   - `mpv` (`radio/mpv_player.py` → `_spawn_and_connect_mpv()`, argv from `mpv_command()`) with `--no-config
     --ytdl=no --load-scripts=no --load-unsafe-playlists=no --no-video --sid=no --demuxer=lavf`, the relay as
@@ -193,6 +207,12 @@ no executable binaries.
     summary), the current Topic Search query, in Now playing and Station finder up to five recently heard
     song titles and, in Station finder, up to 15 names of top public directory stations; never files or paths. The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
+  - `notify-send` (`radio/notify.py`, argv after `--`, text stripped of control characters and `<>&` escaped) for
+    “Scheduled start: …”, “Missed scheduled start: … at …” (one per check) and “Scheduled start failed: …” while
+    the window is hidden; a scheduled start never shows or raises the window.
+  - `systemctl --user` (`radio/schedules.py` → `default_systemctl_runner()`, 15 s each, output discarded):
+    `daemon-reload`, `enable` and `restart omarchy-earth-radio-map-schedule.timer` after a schedule change, and
+    `disable --now` of that timer when no start is left. No other unit is ever touched by it.
   - `wl-paste` for pastes into text fields (`ui/input_guard.py`, see below); `hyprctl` (read-only, output
     capped at 64 KiB) and `grim` for F12, only when the focused window is this app's own; `mise which <agent>`
     only when a mise shim for that agent exists.
@@ -211,6 +231,21 @@ no executable binaries.
 - **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a local model whose server is not
   running, `systemctl --user start --no-block llama-server.service` (port 8080) or `ollama.service` (port
   11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.
+- **Service management for scheduled starts** (`radio/schedules.py` → `TimerSync`, units in
+  `$XDG_CONFIG_HOME/systemd/user/`, written atomically, 0644, a link in their place is replaced, never followed):
+  - `omarchy-earth-radio-map-schedule.service` is static and holds no user data: `Type=simple`,
+    `ExecStart=<installed plugin>/earth-radio-map-toggle --run-scheduled`, `ConditionPathExists=` that same path,
+    `Requisite=` and `After=graphical-session.target`. The path is the plugin's canonical folder and is refused
+    when it has any character outside `A–Z a–z 0–9 . _ / + -`.
+  - `omarchy-earth-radio-map-schedule.timer` holds only `OnCalendar=YYYY-MM-DD HH:MM:SS UTC` of the earliest
+    waiting start, `AccuracySec=1s`, `Persistent=true`, `WantedBy=timers.target`. It is rewritten after every
+    schedule change and after every start; with no start left (or **Pause all** on) the timer is disabled and both
+    files are deleted.
+  - `--run-scheduled` reads `schedules.json` itself (no station or URL on any command line), plays the due station
+    hidden and re-arms the timer. Station names and URLs never reach the unit files.
+  - While the app runs it also checks every 15 s and when `schedules.json` changes (a timer that elapses while
+    the service is still active is dropped by systemd); the file lock and a 90-second guard keep a start from
+    firing twice.
 - **D-Bus:** the window owns `org.mpris.MediaPlayer2.EarthRadioMap` on the session bus (MPRIS2 media keys);
   method calls only map to
   Raise/Quit and play/pause/stop/next/previous/seek/volume of the player. The published metadata (title,
@@ -242,6 +277,15 @@ Optional cleanup of local settings and caches:
 
 ```bash
 rm -rf ~/.config/omarchy/earth-radio-map ~/.cache/omarchy-earth-radio-map
+```
+
+Delete your scheduled starts (or switch **Pause all** on) before removing the plugin and the app removes its timer
+itself. Otherwise remove it by hand (a leftover unit does nothing once the plugin folder is gone):
+
+```bash
+systemctl --user disable --now omarchy-earth-radio-map-schedule.timer
+rm -f ~/.config/systemd/user/omarchy-earth-radio-map-schedule.{service,timer}
+systemctl --user daemon-reload
 ```
 
 (`~/.local/state/omarchy-plugin-ai/` is Ask AI's run log shared with other plugins; remove it only if none of

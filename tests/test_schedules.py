@@ -278,6 +278,20 @@ class TestStore(StoreCase):
         self.store.set_paused(False)
         self.assertEqual(self.store.earliest_fire(), moved.next_fire_epoch)
 
+    def test_resume_after_pause_does_not_fire_late(self) -> None:
+        rep = self.store.create_entry(station=station(), recurrence=Recurrence.repeating("daily", "07:00", tz=BERLIN))
+        one = self.store.create_entry(station=station("u2", "WDR 5"), recurrence=Recurrence.once(self.clock.now + 600, BERLIN))
+        self.store.set_paused(True)
+        self.clock.now += 2 * 86400
+        self.assertTrue(self.store.claim_due().nothing)
+        self.store.set_paused(False)
+        back = self.store.get(rep.id)
+        self.assertGreater(back.next_fire_epoch, self.clock.now)
+        gone = self.store.get(one.id)
+        self.assertFalse(gone.enabled)
+        self.assertEqual(gone.last_status, "missed")
+        self.assertTrue(self.store.claim_due().nothing)
+
     def test_enabling_a_passed_one_shot_is_refused(self) -> None:
         a = self.store.create_entry(station=station(), recurrence=Recurrence.once(self.clock.now + 120, BERLIN))
         self.store.set_enabled(a.id, False)

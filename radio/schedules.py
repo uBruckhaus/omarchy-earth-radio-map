@@ -780,7 +780,21 @@ class ScheduleStore:
         return restored
 
     def set_paused(self, paused: bool) -> None:
+        """Pause all / resume. On resume, starts that fell into the pause do not fire late: repeats move to
+        their next occurrence, one-shots are switched off as missed (no notification)."""
+        now = self.now()
+        tz = self._zone()
         with self._transaction() as doc:
+            if doc.paused and not paused:
+                for e in doc.entries:
+                    if not e.enabled or not (0 < e.next_fire_epoch <= now):
+                        continue
+                    if e.recurrence.is_repeating:
+                        e.next_fire_epoch = e.recurrence.next_after(now, tz)
+                    else:
+                        e.enabled = False
+                        e.next_fire_epoch = 0
+                        e.last_status = "missed"
             doc.paused = bool(paused)
 
     def mark_status(self, entry_id: str, status: str) -> None:
