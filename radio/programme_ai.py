@@ -331,9 +331,10 @@ def _windows(day: _dt.date, tf: str | None, tt: str | None, tz: _dt.tzinfo) -> t
     return start, end
 
 
-def search_scope(res: Resolved, *, favorites_keys: list[str], countries: list[str]) -> list[str]:
+def search_scope(res: Resolved, *, favorites_keys: list[str], countries: list[str],
+                 registry: Registry | None = None) -> list[str]:
     """Registry keys to search, in priority order: named stations, favorites, the user's countries."""
-    reg = load_registry()
+    reg = registry if registry is not None else load_registry()
     out: list[str] = []
     for k in (res.station_keys or []):
         if reg.by_key(k) and k not in out:
@@ -660,9 +661,9 @@ class AskContext:
     cancel: threading.Event | None = None
 
 
-def _station_label(key: str, index: StationIndex, *, country: bool = False) -> str:
+def _station_label(key: str, index: StationIndex, registry: Registry, *, country: bool = False) -> str:
     """The registry's name (pick chips add the country: "radio3 (DE)"), else the name as indexed."""
-    reg = load_registry().by_key(key)
+    reg = registry.by_key(key)
     if reg is not None:
         return f"{reg.display_name} ({reg.country})" if country else reg.display_name
     return index.display.get(key, key)
@@ -680,8 +681,9 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
         return ans
     tz = ctx.now.tzinfo
     keys = [pick_key] if pick_key else list(res.station_keys or [])
-    names = {k: _station_label(k, ctx.index) for k in set(keys) | {k for c in res.candidates for k in c}}
-    chips = {k: _station_label(k, ctx.index, country=True) for k in names}
+    registry = ctx.service.registry
+    names = {k: _station_label(k, ctx.index, registry) for k in set(keys) | {k for c in res.candidates for k in c}}
+    chips = {k: _station_label(k, ctx.index, registry, country=True) for k in names}
 
     if res.intent in ("search_programmes", "schedule_start") and not pick_key and res.ambiguous:
         ans.kind = "pick_station"
@@ -694,7 +696,8 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
             ans.kind, ans.message = "no_station", ", ".join(res.fields["stations"])
             return ans
         picked = replace(res, station_keys=keys) if pick_key else res
-        scope = search_scope(picked, favorites_keys=ctx.favorites_keys, countries=ctx.countries)
+        scope = search_scope(picked, favorites_keys=ctx.favorites_keys, countries=ctx.countries,
+                             registry=registry)
         if not scope:
             ans.kind = "no_guide"
             ans.message = ", ".join(names.get(k, k) for k in keys) if keys else ""

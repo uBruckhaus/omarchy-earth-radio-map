@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio.map_skins import MAP_SKINS, SKIN_BY_ID, VALID_SKIN_IDS, format_tile_url, skin_from_id
 from radio.world_data import (

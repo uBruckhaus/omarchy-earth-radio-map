@@ -24,6 +24,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio import guides, net  # noqa: E402
 from radio.guides import GuideError, GuideUpdater  # noqa: E402
@@ -320,7 +321,7 @@ class ValidationTest(unittest.TestCase):
         self.assertFalse(seen["allow_host"]("github.com"))
         self.assertEqual(seen["headers"]["User-Agent"], guides.USER_AGENT)
         self.assertTrue(guides.BASE_URL.startswith("https://raw.githubusercontent.com/uBruckhaus/omarchy-earth-radio-map/main/guides/"))
-        with mock.patch.object(guides.shutil, "which", lambda _n: None):
+        with mock.patch.object(guides.shutil, "which", lambda _n, path=None: None):
             with self.assertRaises(GuideError) as ctx:
                 guides.verify_signature(b"x", b"-----BEGIN SSH SIGNATURE-----\n")
         self.assertEqual(ctx.exception.code, "no_ssh_keygen")
@@ -385,9 +386,6 @@ class StationRefreshTest(unittest.TestCase):
         self.assertEqual([s.uuid for s in capped], ["us", "new-de", "jp"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class SectionTextTest(unittest.TestCase):
     def setUp(self):
@@ -419,3 +417,7 @@ class SectionTextTest(unittest.TestCase):
         set_language("de")
         self.assertEqual(self.gs.error_text("signature"), "Die Signatur der Liste ist ungültig: nichts wurde geändert.")
         self.assertEqual(self.gs.error_text(""), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

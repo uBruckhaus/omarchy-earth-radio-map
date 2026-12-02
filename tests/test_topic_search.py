@@ -15,6 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio.mpris import IFACE_PLAYER, OBJECT_PATH, MprisService
 from radio.mpv_player import MpvPlayer, PlaybackSnapshot
@@ -111,7 +112,7 @@ class TestAudioContributionAndHelpers(unittest.TestCase):
         self.assertFalse(st.has_geo)
         self.assertEqual(st.stream_url, c.audio_url)
 
-        client = RadioBrowserClient()
+        client = RadioBrowserClient(cache_path=Path(tempfile.gettempdir()) / "erm-never-written.json")
         with mock.patch.object(client, "_get_json") as mock_get:
             client.report_click(st.uuid)
             mock_get.assert_not_called()

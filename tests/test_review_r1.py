@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio import mpv_player, playlist_io, radio_browser  # noqa: E402
 from radio.station import is_safe_stream_url  # noqa: E402

@@ -79,6 +79,15 @@ _NOISE = frozenset(
 _BITRATE_RE = re.compile(r"\d+(k|kbps|kbit|kbits)")
 _KEY_RE = re.compile(r"[a-z0-9_]{1,64}")
 _PARAM_RE = re.compile(r"[A-Za-z0-9_.:-]{1,80}")
+# A value substituted into a URL template: no ":" (port), "/" , "?", "#", "%" or "..".
+_URL_PARAM_RE = re.compile(r"(?!.*\.\.)[A-Za-z0-9_.-]{1,80}")
+_TOKEN_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
+# Filled in by the code, never by a station's params.
+RESERVED_TOKENS = frozenset({"date", "date_iso", "from_utc", "to_utc", "offset"})
+PROVIDER_TYPES = frozenset({"spi", "bbc_rms", "orf_audioapi", "azuracast"})
+TEMPLATE_TYPES = frozenset({"bbc_rms", "orf_audioapi"})       # URL = provider url_template + station params
+# AzuraCast's public stream path; a code constant (never taken from a downloaded list).
+AZURACAST_PROBE_RE = re.compile(r"/listen/([A-Za-z0-9_-]{1,64})/")
 _DURATION_RE = re.compile(r"P(?:(\d{1,3})D)?(?:T(?:(\d{1,4})H)?(?:(\d{1,5})M)?(?:(\d{1,6})(?:\.\d+)?S)?)?")
 _BLOCK_TAG_RE = re.compile(r"</?(?:p|div|br|li|ul|ol|h[1-6]|tr|blockquote)\b[^<>]*>", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^<>]*>")
@@ -156,10 +165,14 @@ _LABEL = r"(?!-)[a-z0-9-]{1,63}(?<!-)"
 _PUBLIC_HOST_RE = re.compile(rf"(?:{_LABEL}\.)+(?:[a-z]{{2,63}}|xn--[a-z0-9-]{{1,59}})")
 
 
+_LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa", ".lan")
+
+
 def public_host(host: Any) -> bool:
     """A plain public DNS name: at least two labels, an alphabetic (or punycode) top level, so no IP
-    address, no "localhost", no port or user part."""
-    return isinstance(host, str) and len(host) <= 253 and _PUBLIC_HOST_RE.fullmatch(host) is not None
+    address, no "localhost", no local-only name (.local, .lan, .internal, .home.arpa), no port or user part."""
+    return (isinstance(host, str) and len(host) <= 253 and _PUBLIC_HOST_RE.fullmatch(host) is not None
+            and not host.endswith(_LOCAL_SUFFIXES))
 
 
 def safe_https_url(url: Any, hosts: Iterable[str]) -> bool:
@@ -174,6 +187,31 @@ def safe_https_url(url: Any, hosts: Iterable[str]) -> bool:
     host = (parts.hostname or "").lower()
     return (parts.scheme == "https" and "@" not in parts.netloc and port in (None, 443)
             and public_host(host) and host in set(hosts))
+
+
+def url_template_ok(template: Any, hosts: Iterable[str], tokens: Iterable[str] | None = None) -> bool:
+    """A URL template: ``{name}`` tokens (``[A-Za-z0-9_]``) only in the path or query, never in the
+    scheme or host part, no stray braces, no fragment; with the tokens filled it must be a
+    :func:`safe_https_url` on ``hosts``. ``tokens``: the only token names allowed (None = any)."""
+    if not isinstance(template, str) or "#" in template or len(template) > 1024:
+        return False
+    rest = _TOKEN_RE.sub("", template)
+    if "{" in rest or "}" in rest:
+        return False
+    if tokens is not None and not set(_TOKEN_RE.findall(template)) <= set(tokens):
+        return False
+    try:
+        parts = urlsplit(template)
+    except ValueError:
+        return False
+    if "{" in parts.scheme or "{" in parts.netloc:
+        return False
+    return safe_https_url(_TOKEN_RE.sub("x", template), hosts)
+
+
+def fill_template(template: str, values: dict[str, Any]) -> str:
+    """One pass over the ``{name}`` tokens (a filled value is never expanded again); unknown tokens stay."""
+    return _TOKEN_RE.sub(lambda m: str(values[m.group(1)]) if m.group(1) in values else m.group(0), template)
 
 
 def _url_host(url: Any) -> str:
@@ -198,7 +236,12 @@ class Provider:
     file_timezone: str
     days_ahead: int
     days_back: int
-    probe_regex: str = ""
+    probe: bool = False           # AzuraCast only: probe unknown /listen/<shortcode>/ streams (bundled only)
+    origin: str = ""              # the id in its list ("bbc_rms"); ``id`` may carry a continent prefix
+
+    @property
+    def base_id(self) -> str:
+        return self.origin or self.id
 
     @property
     def zone(self) -> _dt.tzinfo:
@@ -236,7 +279,7 @@ class GuideSource:
     @property
     def source_label(self) -> str:
         label = self.provider.label
-        if self.provider.id == "ard_spi":
+        if self.provider.base_id == "ard_spi":
             who = ARD_BROADCASTERS.get(_url_host(self.params.get("pi_url")), "")
             return f"{label} ({who})" if who else label
         if self.provider.type == "azuracast":
@@ -247,13 +290,14 @@ class GuideSource:
     def url_for(self, day: _dt.date) -> str:
         p = self.provider
         if p.type == "spi":
-            return str(self.params.get("pi_url", "")).replace("{date}", day.strftime("%Y%m%d"))
+            return fill_template(str(self.params.get("pi_url", "")), {"date": day.strftime("%Y%m%d")})
         if p.type == "azuracast":
             return f"https://{self.params['host']}/api/station/{self.params['shortcode']}/schedule"
-        url = p.url_template
-        for k, v in self.params.items():
-            url = url.replace("{" + k + "}", str(v))
-        return url.replace("{date_iso}", day.isoformat()).replace("{date}", day.strftime("%Y%m%d"))
+        return fill_template(p.url_template, {**self.params, **self.code_values(day)})
+
+    def code_values(self, day: _dt.date, offset: int = 0) -> dict[str, str]:
+        """The tokens the code fills (RESERVED_TOKENS); they win over any station param."""
+        return {"date": day.strftime("%Y%m%d"), "date_iso": day.isoformat(), "offset": str(max(0, offset))}
 
     def allowed_host(self) -> str:
         """The one host this source's requests (and their redirects) may reach."""
@@ -303,7 +347,7 @@ class Registry:
         if not isinstance(pid, str) or not _KEY_RE.fullmatch(pid) or not isinstance(p, dict):
             return None
         ptype = p.get("type")
-        if ptype not in ("spi", "bbc_rms", "orf_audioapi", "azuracast"):
+        if ptype not in PROVIDER_TYPES:
             self.problems.append(f"provider {pid}: unknown type")
             return None
         raw_hosts = p.get("hosts") if isinstance(p.get("hosts"), list) else []
@@ -311,14 +355,15 @@ class Registry:
         if len(hosts) != len(raw_hosts[:32]):
             self.problems.append(f"provider {pid}: host dropped (not a public DNS name)")
         template = p.get("url_template") if isinstance(p.get("url_template"), str) else ""
-        if ptype in ("bbc_rms", "orf_audioapi"):
-            if not safe_https_url(template.replace("{", "").replace("}", ""), hosts):
-                self.problems.append(f"provider {pid}: url_template host not allowed")
+        if ptype in TEMPLATE_TYPES:
+            if not url_template_ok(template, hosts):
+                self.problems.append(f"provider {pid}: url_template not allowed")
                 return None
         if ptype != "azuracast" and not hosts:
             return None
-        probe = p.get("probe") if isinstance(p.get("probe"), dict) else {}
-        regex = probe.get("stream_path_regex") if isinstance(probe.get("stream_path_regex"), str) else ""
+        # Only a bundled AzuraCast provider may switch the stream probe on (the downloaded lists never
+        # carry "probe", radio/guides.py); the path pattern itself is AZURACAST_PROBE_RE.
+        probe = isinstance(p.get("probe"), dict) and bool(p["probe"].get("stream_path_regex"))
 
         def num(key: str, default: int) -> int:
             v = p.get(key)
@@ -327,7 +372,8 @@ class Registry:
         return Provider(
             id=pid, type=ptype, label=sanitize_text(p.get("label"), 40) or pid, hosts=hosts,
             url_template=template, file_timezone=str(p.get("file_timezone") or "UTC"),
-            days_ahead=num("days_ahead", 1), days_back=num("days_back", 1), probe_regex=regex[:120],
+            days_ahead=num("days_ahead", 1), days_back=num("days_back", 1),
+            probe=ptype == "azuracast" and probe, origin=pid.split("__", 1)[1] if "__" in pid else pid,
         )
 
     def _station(self, s: Any) -> RegStation | None:
@@ -342,22 +388,26 @@ class Registry:
         for k, v in params.items():
             if isinstance(k, str) and isinstance(v, str) and len(v) <= 300:
                 clean[k] = v
-        # Every URL in params must point at one of the provider's hosts (https only).
+        if RESERVED_TOKENS & set(clean):
+            self.problems.append(f"station {key}: params may not set {sorted(RESERVED_TOKENS & set(clean))}")
+            return None
+        # Every URL in params must point at one of the provider's hosts (https only); its only
+        # token is {date}, filled by the code.
         for k, v in clean.items():
             if k.endswith("url"):
                 allowed = prov.hosts if prov.type != "azuracast" else (clean.get("host", ""),)
-                ok = safe_https_url(v.replace("{", "").replace("}", ""), allowed)
-                if not ok:
-                    self.problems.append(f"station {key}: {k} host not allowed")
+                if not url_template_ok(v, allowed, tokens=("date",)):
+                    self.problems.append(f"station {key}: {k} not allowed")
                     return None
         if prov.type == "spi" and "pi_url" not in clean:
             return None
-        if prov.type in ("bbc_rms", "orf_audioapi"):
-            needed = re.findall(r"\{(\w+)\}", prov.url_template)
-            if any(n not in ("date", "date_iso") and not _PARAM_RE.fullmatch(clean.get(n, "")) for n in needed):
+        if prov.type in TEMPLATE_TYPES:
+            needed = set(_TOKEN_RE.findall(prov.url_template)) - RESERVED_TOKENS
+            if any(not _URL_PARAM_RE.fullmatch(clean.get(n, "")) for n in needed):
+                self.problems.append(f"station {key}: url parameter missing or not allowed")
                 return None
         if prov.type == "azuracast" and not (public_host(clean.get("host", ""))
-                                             and _PARAM_RE.fullmatch(clean.get("shortcode", ""))):
+                                             and _URL_PARAM_RE.fullmatch(clean.get("shortcode", ""))):
             return None
         match = s.get("match") if isinstance(s.get("match"), dict) else {}
 
@@ -440,7 +490,7 @@ class Registry:
         return self.azuracast_probe(station.stream_url)
 
     def azuracast_probe(self, stream_url: str) -> GuideSource | None:
-        prov = next((p for p in self.providers.values() if p.type == "azuracast" and p.probe_regex), None)
+        prov = next((p for p in self.providers.values() if p.type == "azuracast" and p.probe), None)
         if prov is None or not isinstance(stream_url, str) or not stream_url.startswith("https://"):
             return None
         try:
@@ -451,14 +501,12 @@ class Registry:
         host = (parts.hostname or "").lower().rstrip(".")
         if port not in (None, 443) or not public_host(host):
             return None
-        try:
-            m = re.match(prov.probe_regex, parts.path)
-        except re.error:
+        m = AZURACAST_PROBE_RE.match(parts.path)
+        code = m.group(1) if m is not None and m.lastindex else ""
+        if not _URL_PARAM_RE.fullmatch(code):
             return None
-        if not m or not _PARAM_RE.fullmatch(m.group(1)):
-            return None
-        params = {"host": host, "shortcode": m.group(1)}
-        return GuideSource(f"azuracast:{host}:{m.group(1)}", prov, params, "", probed=True)
+        params = {"host": host, "shortcode": code}
+        return GuideSource(f"azuracast:{host}:{code}", prov, params, "", probed=True)
 
     def genres_for(self, *, codes: Iterable[str] = (), texts: Iterable[str] = (),
                    ressort: str = "") -> tuple[str, ...]:
@@ -796,7 +844,7 @@ def parse_azuracast(raw: bytes, registry: Registry, host: str) -> list[Programme
 def parse_file(source: GuideSource, raw: bytes, registry: Registry, lang: str = "") -> list[ProgrammeItem]:
     ptype = source.provider.type
     if ptype == "spi":
-        return parse_spi_pi(raw, registry, provider=source.provider.id, zone=source.provider.zone, lang=lang)
+        return parse_spi_pi(raw, registry, provider=source.provider.base_id, zone=source.provider.zone, lang=lang)
     if ptype == "bbc_rms":
         return parse_bbc_rms(raw, registry)
     if ptype == "orf_audioapi":
@@ -959,14 +1007,14 @@ class ProgrammeService:
         if not refresh:
             hit = self._cached(source, fdate)
             if hit is not None:
-                items = [ProgrammeItem.from_cache(r, source.provider.id) for r in hit[1]]
+                items = [ProgrammeItem.from_cache(r, source.provider.base_id) for r in hit[1]]
                 return hit[0], [i for i in items if i is not None], ""
         if cancel is not None and cancel.is_set():
             return "error", [], "cancelled"
         url = source.url_for(fdate)
         host = source.allowed_host()
         allowed = set(source.provider.hosts) if source.provider.type != "azuracast" else {host}
-        if not url.startswith("https://") or _url_host(url) != host or host not in allowed:
+        if not safe_https_url(url, allowed) or _url_host(url) != host:
             return "error", [], "host not allowed"
         try:
             raw = self._fetch(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json, application/xml"},
@@ -1047,7 +1095,7 @@ class ProgrammeService:
             seen.add((src.key, d))
             hit = self._cached(src, d)
             if hit is not None:
-                items = [ProgrammeItem.from_cache(r, src.provider.id) for r in hit[1]]
+                items = [ProgrammeItem.from_cache(r, src.provider.base_id) for r in hit[1]]
                 results[(src.key, d)] = (hit[0], [i for i in items if i is not None], "")
             else:
                 todo.append((src, d))

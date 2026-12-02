@@ -12,9 +12,10 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio.i18n import set_language  # noqa: E402
-from radio.programme import ProgrammeService, load_registry  # noqa: E402
+from radio.programme import REGISTRY_PATH, ProgrammeService, load_registry  # noqa: E402
 from radio.schedules import ScheduleError, ScheduleStore  # noqa: E402
 from radio.station import RadioStation  # noqa: E402
 from radio.stores import DEFAULT_SETTINGS, SettingsStore  # noqa: E402
@@ -48,7 +49,7 @@ class ProgrammeModelTest(unittest.TestCase):
         self.now = [epoch("2026-12-02T14:30:00Z")]                  # 15:30 Berlin, Quarks is on air
         clock = lambda: self.now[0]  # noqa: E731
         fetch = FakeFetch({"20261202_PI.xml": fixture("spi_PI_ard_wdr5_20261202.xml")})
-        self.service = ProgrammeService(load_registry(), Path(self.tmp.name) / "c.json", fetch, clock=clock,
+        self.service = ProgrammeService(load_registry(REGISTRY_PATH), Path(self.tmp.name) / "c.json", fetch, clock=clock,
                                         zone=lambda: BERLIN)
         self.store = ScheduleStore(Path(self.tmp.name) / "schedules.json", clock=clock, zone=lambda: BERLIN)
         self.model = ProgrammeModel(station=wdr5(), service=self.service, store=self.store, tz=BERLIN, clock=clock)
@@ -100,9 +101,6 @@ class ProgrammeModelTest(unittest.TestCase):
         store.set(STOP_AT_END_KEY, True)
         self.assertIs(SettingsStore(Path(self.tmp.name) / "settings.json").get(STOP_AT_END_KEY), True)
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class _Widget:
@@ -188,3 +186,7 @@ class AgyRound1UiTest(unittest.TestCase):
         qml = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
         self.assertIn("property double schedNextEpoch", qml)
         self.assertNotIn("property int schedNextEpoch", qml)
+
+
+if __name__ == "__main__":
+    unittest.main()

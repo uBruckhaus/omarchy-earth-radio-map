@@ -18,10 +18,11 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio import net, programme  # noqa: E402
 from radio.programme import (  # noqa: E402
-    MAX_DESC, GuideSource, NoData, ParseError, ProgrammeService, Registry, clean_text, load_registry,
+    MAX_DESC, REGISTRY_PATH, GuideSource, NoData, ParseError, ProgrammeService, Registry, clean_text, load_registry,
     normalize_name, parse_azuracast, parse_bbc_rms, parse_duration, parse_orf, parse_spi_pi,
 )
 from radio.station import RadioStation  # noqa: E402
@@ -44,7 +45,7 @@ def epoch(text: str) -> int:
 
 class RegistryTest(unittest.TestCase):
     def setUp(self):
-        self.reg = load_registry()
+        self.reg = load_registry(REGISTRY_PATH)
         self.raw = json.loads((ROOT / "radio" / "data" / "programme_sources.json").read_text())
 
     def test_parses_completely(self):
@@ -99,7 +100,7 @@ class RegistryTest(unittest.TestCase):
 
 
 class MatchingTest(unittest.TestCase):
-    reg = load_registry()
+    reg = load_registry(REGISTRY_PATH)
 
     def key(self, st):
         src = self.reg.match(st)
@@ -155,7 +156,7 @@ class MatchingTest(unittest.TestCase):
 
 
 class ParserTest(unittest.TestCase):
-    reg = load_registry()
+    reg = load_registry(REGISTRY_PATH)
 
     def spi(self, name, provider="ard_spi"):
         return parse_spi_pi(fixture(name), self.reg, provider=provider, zone=BERLIN, lang="de")
@@ -314,7 +315,7 @@ class ServiceTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "programme_cache.json"
         self.now = [epoch("2026-12-02T13:10:00Z")]
-        self.reg = load_registry()
+        self.reg = load_registry(REGISTRY_PATH)
 
     def service(self, fetch):
         return ProgrammeService(self.reg, self.path, fetch, clock=lambda: self.now[0], zone=lambda: BERLIN)

@@ -44,6 +44,7 @@ MAX_PROVIDERS_PER_FILE = 50
 MAX_STRING = 1000
 FETCH_TIMEOUT = 15.0
 VERIFY_TIMEOUT = 10.0
+SAFE_PATH = "/usr/bin:/bin"               # ssh-keygen is looked up only here, never on the inherited PATH
 
 PRINCIPAL = "guides@radio"
 NAMESPACE = "radio-guides"
@@ -54,6 +55,7 @@ ALLOWED_SIGNERS = f'{PRINCIPAL} namespaces="{NAMESPACE}" {PUBLIC_KEY}'
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _KEY_RE = re.compile(r"[a-z0-9_]{1,64}")
+_PROVIDER_ID_RE = re.compile(r"[a-z0-9_]{1,40}")
 STATION_FIELDS = frozenset({"key", "names", "country", "match", "provider", "params", "verified"})
 PROVIDER_FIELDS = frozenset({"type", "label", "hosts", "url_template", "file_timezone", "days_ahead", "days_back",
                              "probe", "terms", "si_url", "host_from"})
@@ -79,7 +81,7 @@ def verify_signature(data: bytes, sig: bytes, *, allowed_signers: str = ALLOWED_
     """``ssh-keygen -Y verify`` of ``data`` (stdin) against the embedded allowed signer; raises GuideError."""
     if not sig.startswith(b"-----BEGIN SSH SIGNATURE-----") or len(sig) > MAX_SIG_BYTES:
         raise GuideError("signature", "not an SSH signature")
-    binary = ssh_keygen or shutil.which("ssh-keygen")
+    binary = ssh_keygen or shutil.which("ssh-keygen", path=SAFE_PATH)
     if not binary:
         raise GuideError("no_ssh_keygen", "ssh-keygen is not installed")
     with tempfile.TemporaryDirectory(prefix="erm-guides-") as tmp:
@@ -91,7 +93,7 @@ def verify_signature(data: bytes, sig: bytes, *, allowed_signers: str = ALLOWED_
         argv = [binary, "-Y", "verify", "-f", str(signers), "-I", PRINCIPAL, "-n", NAMESPACE, "-s", str(sig_path)]
         try:
             proc = run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=VERIFY_TIMEOUT,
-                       env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, check=False)
+                       env={"PATH": SAFE_PATH, "LC_ALL": "C"}, check=False)
         except (OSError, subprocess.SubprocessError) as err:
             raise GuideError("signature", str(err)[:200]) from None
         if proc.returncode != 0:
@@ -169,11 +171,12 @@ def validate_continent(raw: Any, continent: str) -> tuple[dict[str, Any], list[s
     problems: list[str] = []
     clean_prov: dict[str, Any] = {}
     for pid, p in providers.items():
-        if (not isinstance(pid, str) or not _KEY_RE.fullmatch(pid) or not isinstance(p, dict)
+        if (not isinstance(pid, str) or not _PROVIDER_ID_RE.fullmatch(pid) or "__" in pid or not isinstance(p, dict)
                 or p.get("type") not in PROVIDER_TYPES or set(p) - PROVIDER_FIELDS or not _strings_ok(p)):
             problems.append(f"provider {str(pid)[:40]} dropped")
             continue
-        clean_prov[pid] = p
+        # A downloaded list never switches the AzuraCast stream probe on (code constant + bundled only).
+        clean_prov[pid] = {k: v for k, v in p.items() if k != "probe"}
     clean_st: list[dict[str, Any]] = []
     seen: set[str] = set()
     for s in stations:
@@ -186,6 +189,10 @@ def validate_continent(raw: Any, continent: str) -> tuple[dict[str, Any], list[s
             continue
         seen.add(s["key"])
         clean_st.append(s)
+    used = {s["provider"] for s in clean_st}
+    for pid in [p for p in clean_prov if p not in used]:
+        problems.append(f"provider {pid} unused, dropped")
+        del clean_prov[pid]
     gm_raw = raw.get("genre_map") if isinstance(raw.get("genre_map"), dict) else {}
     genre_map: dict[str, Any] = {}
     for name in GENRE_MAPS:
@@ -210,6 +217,14 @@ def _empty_state() -> dict[str, Any]:
     return {"format": 1, "index_version": 0, "continents": {}}
 
 
+MAX_EPOCH = 32503680000                   # year 3000: beyond that a stored date is garbage
+
+
+def _epoch(value: Any) -> int:
+    """A stored timestamp, or 0 (bools, floats, negative or absurd values)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_EPOCH else 0
+
+
 def load_state(folder: Path | None = None) -> dict[str, Any]:
     folder = folder or guides_dir()
     raw = read_json_file(folder / "state.json", max_bytes=MAX_INDEX_BYTES)
@@ -225,11 +240,9 @@ def load_state(folder: Path | None = None) -> dict[str, Any]:
         if not isinstance(e, dict):
             continue
         sha = e.get("sha256") if isinstance(e.get("sha256"), str) and _SHA_RE.fullmatch(e["sha256"]) else ""
-        upd = e.get("updated_at") if isinstance(e.get("updated_at"), int) else 0
-        state["continents"][cid] = {"sha256": sha, "updated_at": max(0, upd),
+        state["continents"][cid] = {"sha256": sha, "updated_at": _epoch(e.get("updated_at")),
                                     "enabled": e.get("enabled") is not False,
-                                    "stations_updated_at": e.get("stations_updated_at")
-                                    if isinstance(e.get("stations_updated_at"), int) else 0}
+                                    "stations_updated_at": _epoch(e.get("stations_updated_at"))}
     return state
 
 
@@ -238,14 +251,15 @@ def save_state(state: dict[str, Any], folder: Path | None = None) -> None:
     atomic_write_json(folder / "state.json", state, mode=0o600)
 
 
-def state_stamp(folder: Path | None = None) -> tuple[str, int, int]:
-    """Changes whenever state.json changes (cache key of the effective registry)."""
+def state_stamp(folder: Path | None = None) -> tuple[str, int, int, int]:
+    """Changes whenever state.json changes (cache key of the effective registry): every save is an
+    atomic rename, so the inode changes even when mtime and size do not (coarse mtime ticks)."""
     folder = folder or guides_dir()
     try:
-        st = os.stat(folder / "state.json")
-        return (str(folder), st.st_mtime_ns, st.st_size)
+        st = os.lstat(folder / "state.json")
+        return (str(folder), st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
-        return (str(folder), 0, 0)
+        return (str(folder), 0, 0, 0)
 
 
 def installed_continent(cid: str, sha: str, folder: Path | None = None) -> dict[str, Any] | None:
@@ -263,9 +277,17 @@ def installed_continent(cid: str, sha: str, folder: Path | None = None) -> dict[
     return clean
 
 
+def namespaced(cid: str, pid: str) -> str:
+    """An installed continent's provider id ("europe__bbc_rms"): it can never replace a bundled
+    provider or one of another continent (radio/programme.py keeps the part after "__" as base id)."""
+    return f"{cid}__{pid}"
+
+
 def effective_raw(bundled: Any, folder: Path | None = None) -> dict[str, Any]:
     """Bundled registry + installed continents (each replaces the bundled stations of its continent);
-    switched-off continents contribute no stations."""
+    switched-off continents contribute no stations. Installed providers are namespaced per continent
+    and their genre maps only add entries, so one continent's list never changes what another (or the
+    bundled registry) uses."""
     if not isinstance(bundled, dict):
         bundled = {}
     state = load_state(folder)
@@ -284,11 +306,12 @@ def effective_raw(bundled: Any, folder: Path | None = None) -> dict[str, Any]:
         if inst is None:
             continue
         replaced.add(cid)
-        providers.update(inst["providers"])
+        for pid, prov in inst["providers"].items():
+            providers[namespaced(cid, pid)] = prov
         for name, sub in inst["genre_map"].items():
             base = genre_map.get(name)
-            genre_map[name] = {**base, **sub} if isinstance(base, dict) else dict(sub)
-        added += inst["stations"]
+            genre_map[name] = {**sub, **base} if isinstance(base, dict) else dict(sub)
+        added += [{**s, "provider": namespaced(cid, s["provider"])} for s in inst["stations"]]
     stations = [s for s in bundled_st
                 if COUNTRY_TO_CONTINENT.get(str(s.get("country") or "").upper()) not in replaced]
     keys = {s.get("key") for s in stations}
@@ -327,7 +350,7 @@ class GuideUpdater:
         self._fetch = fetch or _fetch_default
         self._verify = verify or verify_signature
         self._clock = clock
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()        # every state.json read-modify-write (worker + GTK thread)
         self.last_index: GuideIndex | None = None
 
     @property
@@ -406,26 +429,29 @@ class GuideUpdater:
         return UpdateResult(continent, True, len(clean["stations"]), problems)
 
     def _record(self, continent: str, sha: str, version: int) -> None:
-        state = load_state(self._folder)
-        e = state["continents"].setdefault(continent, {"enabled": True, "stations_updated_at": 0})
-        e["sha256"] = sha
-        e["updated_at"] = int(self._clock())
-        state["index_version"] = max(state["index_version"], version)
-        self._save(state)
+        with self._lock:
+            state = load_state(self._folder)
+            e = state["continents"].setdefault(continent, {"enabled": True, "stations_updated_at": 0})
+            e["sha256"] = sha
+            e["updated_at"] = int(self._clock())
+            state["index_version"] = max(state["index_version"], version)
+            self._save(state)
 
     def mark_stations_updated(self, continent: str) -> None:
-        state = load_state(self._folder)
-        e = state["continents"].setdefault(continent, {"sha256": "", "updated_at": 0, "enabled": True})
-        e["stations_updated_at"] = int(self._clock())
-        self._save(state)
+        with self._lock:
+            state = load_state(self._folder)
+            e = state["continents"].setdefault(continent, {"sha256": "", "updated_at": 0, "enabled": True})
+            e["stations_updated_at"] = int(self._clock())
+            self._save(state)
 
     def set_enabled(self, continent: str, enabled: bool) -> None:
         if continent not in CONTINENTS:
             return
-        state = load_state(self._folder)
-        e = state["continents"].setdefault(continent, {"sha256": "", "updated_at": 0, "stations_updated_at": 0})
-        e["enabled"] = bool(enabled)
-        self._save(state)
+        with self._lock:
+            state = load_state(self._folder)
+            e = state["continents"].setdefault(continent, {"sha256": "", "updated_at": 0, "stations_updated_at": 0})
+            e["enabled"] = bool(enabled)
+            self._save(state)
 
     def _save(self, state: dict[str, Any]) -> None:
         folder = self._folder or guides_dir(create=True)

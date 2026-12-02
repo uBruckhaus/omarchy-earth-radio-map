@@ -1525,6 +1525,10 @@ class EarthRadioApp(Gtk.Application):
                 index = updater.fetch_index(cancel)
             except GuideError as err:
                 index_err = err.code
+            if index_err == "offline":         # no network: do not walk ~240 countries into timeouts
+                for cid in cids:
+                    post(cid, busy=False, progress="", error="offline")
+                return ""
             for cid in cids:
                 if cancel.is_set():
                     break

@@ -11,7 +11,7 @@ INDEX="$DIR/index.json"
 [ -f "$INDEX" ] || { echo "no $INDEX (run mkguides.py first)" >&2; exit 1; }
 [ -f "$KEY" ] || { echo "no signing key $KEY" >&2; exit 1; }
 rm -f "$INDEX.sig"
-ssh-keygen -q -Y sign -f "$KEY" -n radio-guides "$INDEX"
+ssh-keygen -q -Y sign -f "$KEY" -n radio-guides -- "$INDEX"
 if [ -f "$KEY.pub" ]; then
     SIGNERS=$(mktemp)
     trap 'rm -f "$SIGNERS"' EXIT

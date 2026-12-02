@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio import mpris, mpv_player, net, topic_search  # noqa: E402
 from radio.station import is_safe_stream_url  # noqa: E402

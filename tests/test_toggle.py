@@ -5,12 +5,16 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOGGLE_SCRIPT = ROOT / "earth-radio-map-toggle"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 
 class TestToggleScript(unittest.TestCase):

@@ -15,10 +15,11 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio import programme_ai as pai  # noqa: E402
 from radio.ask_ai import AskError  # noqa: E402
-from radio.programme import ProgrammeItem, ProgrammeService, fold, load_registry  # noqa: E402
+from radio.programme import REGISTRY_PATH, ProgrammeItem, ProgrammeService, fold, load_registry  # noqa: E402
 from radio.schedules import ScheduleStore  # noqa: E402
 from radio.station import RadioStation  # noqa: E402
 from radio.when_parser import FIELDS, StationIndex, calendar_table, parse_request, resolve  # noqa: E402
@@ -27,7 +28,7 @@ from tests.test_programme import FakeFetch, epoch, fixture  # noqa: E402
 FIX = ROOT / "tests" / "fixtures" / "programme"
 CORPUS = json.loads((FIX / "intent_corpus.json").read_text())
 BERLIN = ZoneInfo("Europe/Berlin")
-REG = load_registry()
+REG = load_registry(REGISTRY_PATH)
 INDEX = StationIndex((n, s.key) for s in REG.stations for n in s.names)
 
 

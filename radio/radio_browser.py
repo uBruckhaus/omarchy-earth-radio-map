@@ -168,8 +168,7 @@ class RadioBrowserClient:
                         cancel: threading.Event | None = None) -> list[RadioStation]:
         """The stations of one continent, country by country (``bycountrycodeexact``, at most
         ``MAX_CONTINENT_COUNTRIES`` countries, ``per_country`` best-voted each). Empty when offline."""
-        from .continents import COUNTRY_TO_CONTINENT
-        countries = sorted(cc for cc, cid in COUNTRY_TO_CONTINENT.items() if cid == continent)[:MAX_CONTINENT_COUNTRIES]
+        countries = continent_countries(continent)
         limit = max(1, min(int(per_country), 500))
         seen: set[str] = set()
         out: list[RadioStation] = []
@@ -244,27 +243,68 @@ class RadioBrowserClient:
         self._get_json(f"/json/url/{safe_id}", timeout=5.0)
 
 
+# Countries that span two continents: fetched for both, split per station by continent_for_station.
+TRANSCONTINENTAL = {"RU": ("europe", "asia")}
+
+
+def continent_countries(continent: str) -> list[str]:
+    """The country codes ``fetch_continent`` asks for (Russia for Europe and Asia)."""
+    from .continents import COUNTRY_TO_CONTINENT
+    ccs = {cc for cc, cid in COUNTRY_TO_CONTINENT.items() if cid == continent}
+    ccs |= {cc for cc, conts in TRANSCONTINENTAL.items() if continent in conts}
+    return sorted(ccs)[:MAX_CONTINENT_COUNTRIES]
+
+
+def _station_rank(st: RadioStation) -> tuple:
+    return (-st.votes, -st.click_count, st.name.lower())
+
+
+def fair_quotas(sizes: dict[str, int], cap: int) -> dict[str, int]:
+    """Max-min fair split of ``cap`` slots: a group never gets more than it has, small groups keep
+    everything, the rest share what is left equally (water filling). Sum <= cap."""
+    quota = {g: 0 for g in sizes}
+    open_groups = sorted((g for g in sizes if sizes[g] > 0), key=lambda g: (sizes[g], g))
+    room = max(0, cap)
+    while open_groups and room > 0:
+        share = room // len(open_groups)
+        if share == 0:                         # fewer slots than groups: the largest groups get one each
+            for g in sorted(open_groups, key=lambda g: (-sizes[g], g))[:room]:
+                quota[g] += 1
+            break
+        smallest = open_groups[0]
+        if sizes[smallest] - quota[smallest] <= share:
+            take = sizes[smallest] - quota[smallest]
+            quota[smallest] += take
+            room -= take
+            open_groups.pop(0)
+            continue
+        for g in open_groups:
+            quota[g] += share
+        room -= share * len(open_groups)
+        open_groups = [g for g in open_groups if quota[g] < sizes[g]]
+    return quota
+
+
 def merge_continent(base: list[RadioStation], fresh: list[RadioStation], continent: str,
                     cap: int = MAX_CATALOG_STATIONS) -> list[RadioStation]:
-    """The directory with ``continent``'s stations replaced by ``fresh`` (the others kept); when the
-    total would pass ``cap`` the continent keeps its best-voted stations."""
+    """The directory with ``continent``'s stations replaced by ``fresh`` (the others kept). Never more
+    than ``cap`` stations: when the total would pass it, every continent gets a fair share (max-min) and
+    keeps its best-voted stations, so an update can neither starve another continent nor be starved."""
     from .continents import continent_for_station
 
     def cont(st: RadioStation) -> str:
         return continent_for_station(st.country_code, st.lat, st.lon)
 
-    others = [st for st in base if cont(st) != continent]
-    fresh_in = [st for st in fresh if cont(st) == continent]
-    fresh_in.sort(key=lambda s: (-s.votes, -s.click_count, s.name.lower()))
-    room = max(0, cap - len(others))
-    seen = {st.uuid for st in others}
-    merged = list(others)
-    for st in fresh_in:
-        if room <= 0:
-            break
+    groups: dict[str, list[RadioStation]] = {}
+    seen: set[str] = set()
+    for st in [s for s in fresh if cont(s) == continent] + [s for s in base if cont(s) != continent]:
         if st.uuid not in seen:
             seen.add(st.uuid)
-            merged.append(st)
-            room -= 1
-    merged.sort(key=lambda s: (-s.votes, -s.click_count, s.name.lower()))
+            groups.setdefault(cont(st), []).append(st)
+    quotas = fair_quotas({g: len(v) for g, v in groups.items()}, cap)
+    merged: list[RadioStation] = []
+    for g, members in groups.items():
+        members.sort(key=_station_rank)
+        merged += members[: quotas[g]]
+    merged.sort(key=_station_rank)
     return merged
