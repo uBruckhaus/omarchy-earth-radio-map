@@ -58,6 +58,10 @@ CHUNK = 64 * 1024
 SNIFF_BYTES = 512
 ID3_SKIP_CAP = 2 * 1024 * 1024      # FFmpeg's probe window is 1 MiB: past this a tag hides nothing
 MAX_ID3_TAGS = 8                    # stacked ID3v2 tags before the audio (real files have one)
+MIN_ICY_METAINT = 1024              # SHOUTcast/Icecast use 4096-16000; tiny intervals are refused
+MAX_ICY_METAINT = 1_000_000
+MAX_HLS_QUOTED = 1024               # quoted HLS attribute value
+MAX_HLS_LINE = 3800                 # FFmpeg's hls.c reads lines into 4096 bytes and cuts the rest
 BOUNDED_READ_TIMEOUT = 15.0         # one deadline for each sniff / playlist / key read
 MAX_PLAYLIST_BYTES = 1024 * 1024
 MAX_KEY_BYTES = 4096
@@ -302,6 +306,8 @@ def parse_hls_attributes(text: str) -> list[tuple[str, str, bool]]:
             if j < 0:
                 raise RelayRefusal("unsupported", "Unclosed quote in HLS attribute")
             value, quoted, i = text[i + 1:j], True, j + 1
+            if len(value) > MAX_HLS_QUOTED:
+                raise RelayRefusal("unsupported", "HLS attribute value too long")
         else:
             m2 = _ATTR_TOKEN_RE.match(text, i)
             if not m2:
@@ -403,6 +409,8 @@ def rewrite_hls(text: str, base_url: str, register: Callable[[str, str, str], st
             continue  # comment
     if not out or out[0] != "#EXTM3U":
         raise RelayRefusal("unsupported", "Not an HLS playlist")
+    if any(len(line.encode("utf-8")) > MAX_HLS_LINE for line in out):
+        raise RelayRefusal("unsupported", "HLS line longer than FFmpeg reads")
     if next_is_variant:
         raise RelayRefusal("unsupported", "#EXT-X-STREAM-INF without a URI")
     return "\n".join(out) + "\n"
@@ -411,6 +419,44 @@ def rewrite_hls(text: str, base_url: str, register: Callable[[str, str, str], st
 # ---------------------------------------------------------------------------------------------------
 # The relay
 # ---------------------------------------------------------------------------------------------------
+
+class IcyStripper:
+    """Removes the ICY metadata blocks interleaved every ``metaint`` bytes, as FFmpeg's http.c does
+    before any demuxer sees the data, so the relay sniffs exactly what FFmpeg will probe."""
+
+    def __init__(self, metaint: int) -> None:
+        self.metaint = metaint
+        self._left = metaint
+        self._skip = 0
+        self._need_len = False
+
+    def feed(self, data: bytes) -> bytes:
+        if not self.metaint:
+            return bytes(data)
+        out = bytearray()
+        i, n = 0, len(data)
+        while i < n:
+            if self._skip:
+                k = min(self._skip, n - i)
+                self._skip -= k
+                i += k
+                if not self._skip:
+                    self._left = self.metaint
+            elif self._need_len:
+                self._skip = data[i] * 16
+                self._need_len = False
+                i += 1
+                if not self._skip:
+                    self._left = self.metaint
+            else:
+                k = min(self._left, n - i)
+                out += data[i:i + k]
+                self._left -= k
+                i += k
+                if not self._left:
+                    self._need_len = True
+        return bytes(out)
+
 
 class StreamRelay:
     """One play's relay. :meth:`start` returns the URL to hand mpv; :meth:`stop` ends everything."""
@@ -745,8 +791,8 @@ class StreamRelay:
                 self._serve_media(conn, method, resolved, rng, icy, state, allow_playlist=False, depth=1,
                                   budget=budget, entry=False)
                 return
-        self._serve_media(conn, method, route.url, rng, icy, state, allow_playlist=route.kind == "entry",
-                          depth=0, budget=budget, entry=route.kind == "entry")
+        self._serve_media(conn, method, route.url, rng, icy and route.kind == "entry", state,
+                          allow_playlist=route.kind == "entry", depth=0, budget=budget, entry=route.kind == "entry")
 
     def _serve_media(self, conn, method, url, rng, icy, state, *, allow_playlist: bool, depth: int,
                      budget: dict, entry: bool) -> None:
@@ -768,13 +814,16 @@ class StreamRelay:
                 if not m or int(m.group(1)) != requested_start or int(m.group(2)) < int(m.group(1)):
                     raise net.FetchError("protocol", "Content-Range does not match the request")
             manifest_type = _is_manifest_type(ctype)
+            metaint = self._icy_metaint(resp, icy)
+            stripper = IcyStripper(metaint)
             prefix = b""
-            # what FFmpeg probes is the start of a body (after ID3v2 tags): never hand it a playlist,
-            # manifest or markup it could follow by itself. HLS segments are always checked.
+            # what FFmpeg probes is the start of a body (after ICY blocks are removed and ID3v2 tags
+            # skipped): never hand it a playlist, manifest or markup it could follow by itself. HLS
+            # segments are always checked.
             if resp.status == 200 or requested_start == 0 or not allow_playlist or manifest_type:
                 with resp.deadline(BOUNDED_READ_TIMEOUT):
-                    prefix, skip = self._read_prefix(resp)
-                head = prefix[skip:] if skip is not None else b""
+                    prefix, media, skip = self._read_prefix(resp, stripper)
+                head = media[skip:] if skip is not None else b""
                 textual = skip is not None and (looks_like_text(head) or has_manifest_marker(head))
                 if textual or manifest_type:
                     if not allow_playlist or requested_start != 0 or skip:
@@ -783,11 +832,12 @@ class StreamRelay:
                         raise RelayRefusal("unsupported", "Playlist type without a playlist")
                     with resp.deadline(BOUNDED_READ_TIMEOUT):
                         try:
-                            body = prefix + resp.read_bounded(MAX_PLAYLIST_BYTES - len(prefix))
+                            rest = resp.read_bounded(MAX_PLAYLIST_BYTES - len(prefix))
                         except net.FetchError as err:
                             if err.kind == "too_large":
                                 raise RelayRefusal("unsupported", "Playlist too large") from None
                             raise
+                    body = media + stripper.feed(rest)
                     final = resp.url
                     self._close(resp)
                     self._serve_text(conn, method, final, body, rng, icy, state, depth, budget, entry, ctype)
@@ -797,40 +847,57 @@ class StreamRelay:
                     if self._resolved_entry is None:
                         # seeks/reconnects of this play go straight to the entry the playlist named
                         self._resolved_entry = resp.url
-            self._pump(conn, method, resp, prefix, state)
+            self._pump(conn, method, resp, prefix, state, metaint)
         finally:
             self._close(resp)
 
-    def _read_prefix(self, resp: net.StreamResponse) -> tuple[bytes, int | None]:
-        """The first bytes of the body: ``SNIFF_BYTES`` past any ID3v2 tags (up to ``ID3_SKIP_CAP``).
-        ``skip`` is where the content after the tags starts, None when the tags are too long for FFmpeg's
-        probe to look past them (then nothing more than the tag headers was read). One pass: every byte is
-        read once, each tag header looked at once."""
-        buf = bytearray()
+    @staticmethod
+    def _icy_metaint(resp: net.StreamResponse, requested: bool) -> int:
+        """The ICY metadata interval mpv will get (0 for none). An interval nobody asked for, or one
+        outside 1024..1000000, refuses the stream (FFmpeg would strip blocks the relay cannot see)."""
+        raw = resp.headers.get("icy-metaint")
+        if raw is None:
+            return 0
+        val = _clean_value(raw, 16)
+        if not requested or not re.fullmatch(r"\d{1,7}", val) or not (MIN_ICY_METAINT <= int(val) <= MAX_ICY_METAINT):
+            raise RelayRefusal("unsupported", "Unexpected ICY metadata interval")
+        return int(val)
+
+    def _read_prefix(self, resp: net.StreamResponse, stripper: IcyStripper) -> tuple[bytes, bytes, int | None]:
+        """``(raw, media, skip)``: the first raw bytes of the body (sent on to mpv unchanged), the same
+        bytes without ICY metadata blocks (what FFmpeg probes), and where the content after any ID3v2
+        tags starts in ``media`` (None when the tags are too long for FFmpeg's probe to look past them).
+        One pass, at most ``ID3_SKIP_CAP`` + 1 MiB raw bytes; each tag header is looked at once."""
+        raw = bytearray()
+        media = bytearray()
+        raw_cap = ID3_SKIP_CAP + SNIFF_BYTES + (1 << 20)
 
         def fill(n: int) -> None:
-            while len(buf) < n:
-                data = resp.read(min(CHUNK, n - len(buf)))
+            while len(media) < n:
+                data = resp.read(min(CHUNK, n - len(media)))
                 if not data:
                     return
-                buf.extend(data)
+                raw.extend(data)
+                if len(raw) > raw_cap:
+                    raise RelayRefusal("unsupported", "Stream start is mostly metadata")
+                media.extend(stripper.feed(data))
 
         pos = 0
-        for _tag in range(MAX_ID3_TAGS + 1):
+        for tag in range(MAX_ID3_TAGS + 1):
             fill(pos + 10)
-            head = bytes(buf[pos:pos + 10])
+            head = bytes(media[pos:pos + 10])
             # a real ID3v2 header, as FFmpeg's ff_id3v2_match() checks it
             if (len(head) < 10 or head[:3] != b"ID3" or head[3] == 0xFF or head[4] == 0xFF
                     or any(b >= 0x80 for b in head[6:10])):
                 break
-            if _tag == MAX_ID3_TAGS:
+            if tag == MAX_ID3_TAGS:
                 raise RelayRefusal("unsupported", "Too many ID3v2 tags")
             size = (head[6] << 21) | (head[7] << 14) | (head[8] << 7) | head[9]
             pos += 10 + size + (10 if head[5] & 0x10 else 0)
             if pos > ID3_SKIP_CAP:
-                return bytes(buf), None
+                return bytes(raw), bytes(media), None
         fill(pos + SNIFF_BYTES)
-        return bytes(buf), min(pos, len(buf))
+        return bytes(raw), bytes(media), min(pos, len(media))
 
     def _serve_text(self, conn, method, final_url, body, rng, icy, state, depth, budget, entry,
                     ctype: str = "") -> None:
@@ -885,8 +952,8 @@ class StreamRelay:
         conn.sendall(head.encode("latin-1", "replace"))
 
     @staticmethod
-    def response_headers(resp: net.StreamResponse) -> list[str]:
-        """The allowlisted, cleaned headers for mpv."""
+    def response_headers(resp: net.StreamResponse, metaint: int = 0) -> list[str]:
+        """The allowlisted, cleaned headers for mpv (``icy-metaint`` only as checked by _icy_metaint)."""
         h = resp.headers
         out: list[str] = []
         ctype = _clean_value(h.get("content-type", ""), 128).lower()
@@ -904,8 +971,7 @@ class StreamRelay:
         ar = _clean_value(h.get("accept-ranges", ""), 16).lower()
         if ar in ("bytes", "none"):
             out.append(f"Accept-Ranges: {ar}")
-        metaint = _clean_value(h.get("icy-metaint", ""), 16)
-        if re.fullmatch(r"[1-9]\d{0,6}", metaint):
+        if metaint:
             out.append(f"icy-metaint: {metaint}")
         br = _clean_value(h.get("icy-br", ""), 16)
         if re.fullmatch(r"\d{1,6}(,\d{1,6}){0,3}", br):
@@ -916,12 +982,13 @@ class StreamRelay:
                 out.append(f"{name}: {val}")
         return out
 
-    def _pump(self, conn, method: str, resp: net.StreamResponse, prefix: bytes, state: dict) -> None:
+    def _pump(self, conn, method: str, resp: net.StreamResponse, prefix: bytes, state: dict,
+              metaint: int = 0) -> None:
         # A body of unknown length goes to mpv chunked: FFmpeg treats a plain end of connection as a
         # premature end (and reconnects), the 0-chunk marks a real end. An upstream failure ends the
         # connection without that terminator, so mpv's reconnect logic still sees a dropped stream.
         chunked = resp.length is None
-        lines = self.response_headers(resp) + (["Transfer-Encoding: chunked"] if chunked else [])
+        lines = self.response_headers(resp, metaint) + (["Transfer-Encoding: chunked"] if chunked else [])
         self._send_head(conn, resp.status, lines, state)
         if method != "GET":
             return

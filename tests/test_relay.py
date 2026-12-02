@@ -554,10 +554,10 @@ class RelayPolicyTests(RelayCase):
     def test_icy_metadata_bytes_pass_unchanged(self):
         meta = b"StreamTitle='Artist - Song';"
         meta += b"\x00" * (-len(meta) % 16)
-        body = (MP3ISH[:64] + bytes([len(meta) // 16]) + meta) * 4
-        self.up.routes["/icy"] = reply("ICY 200 OK", {"icy-metaint": "64", "Content-Type": "audio/mpeg"}, body)
+        body = (MP3ISH[:1024] + bytes([len(meta) // 16]) + meta + MP3ISH[:1024] + b"\x00") * 4
+        self.up.routes["/icy"] = reply("ICY 200 OK", {"icy-metaint": "1024", "Content-Type": "audio/mpeg"}, body)
         _, (status, lines, out) = self._play("/icy", headers={"Icy-MetaData": "1"})
-        self.assertEqual((status, header(lines, "icy-metaint"), out), (200, "64", body))
+        self.assertEqual((status, header(lines, "icy-metaint"), out), (200, "1024", body))
 
     def test_stalled_upstream_is_dropped(self):
         def stall(conn, _req):
@@ -972,6 +972,69 @@ class RoundOneHardeningTests(RelayCase):
         fake = b"ID3\xff\xff\x00\x7f\x7f\x7f\x7f" + f"#EXTM3U\nhttp://127.0.0.1:{cp}/\n".encode()
         _, (status, _, out) = self._entry("/fakeid3", fake)
         self.assertEqual((status, out), (200, fake))   # binary start: raw, and FFmpeg sees "ID3\xff" at 0
+
+    def test_icy_interleaving_cannot_hide_a_manifest(self):
+        # FFmpeg removes ICY blocks before probing: the relay must sniff the same de-interleaved bytes
+        cp = self.canary.port
+        hls = f"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nhttp://127.0.0.1:{cp}/a.ts\n".encode()
+        block = bytes([1]) + b"StreamTitle='';\x00"                 # one 16-byte metadata block
+        # 1) a playlist with a block after every 1024 media bytes
+        media = hls + b"\n" * 4096
+        raw = media[:1024] + block + media[1024:2048] + block + media[2048:]
+        self.up.routes["/icyhls"] = reply("ICY 200 OK", {"icy-metaint": "1024", "Content-Type": "audio/mpeg"}, raw)
+        _, (status, _, out) = self._play_with("/icyhls", {"Icy-MetaData": "1"})
+        self.assertEqual((status, out), (502, b""))
+        # 2) an ID3 tag that fills the first interval exactly, the manifest right after the block
+        tag = b"ID3\x04\x00\x00\x00\x00\x07\x76" + b"\x00" * 1014           # 10 + 1014 = 1024 bytes
+        media = tag + hls + b"\n" * 4096
+        raw = media[:1024] + block + media[1024:2048] + block + media[2048:]
+        self.assertFalse(relay.looks_like_text(raw[1024:1536]) or relay.has_manifest_marker(raw[1024:1536]))
+        self.up.routes["/icyid3"] = reply("ICY 200 OK", {"icy-metaint": "1024", "Content-Type": "audio/mpeg"}, raw)
+        _, (status, _, out) = self._play_with("/icyid3", {"Icy-MetaData": "1"})
+        self.assertEqual((status, out), (502, b""))
+
+    def _play_with(self, path, headers):
+        self.errors.clear()
+        r, entry = self.start(self.url(path))
+        return r, http_get(r.port, self.target(entry), headers=headers)
+
+    def test_icy_interval_must_be_asked_for_and_sane(self):
+        self.up.routes["/unasked"] = reply("ICY 200 OK", {"icy-metaint": "16000"}, MP3ISH)
+        _, (status, _, _) = self._play_with("/unasked", {})
+        self.assertEqual((status, self.errors), (502, ["unsupported"]))
+        for bad in ("4", "1023", "1000001", "abc", "0"):
+            self.up.routes["/tiny"] = reply("ICY 200 OK", {"icy-metaint": bad}, MP3ISH)
+            _, (status, _, _) = self._play_with("/tiny", {"Icy-MetaData": "1"})
+            self.assertEqual(status, 502, bad)
+
+    def test_hls_segments_never_ask_for_icy_and_long_lines_are_refused(self):
+        self.up.routes["/h.m3u8"] = reply("HTTP/1.1 200 OK", {"Content-Type": "application/vnd.apple.mpegurl"},
+                                          b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg.ts\n")
+        self.up.routes["/seg.ts"] = reply("HTTP/1.1 200 OK", {"Content-Type": "video/mp2t"}, b"\x47" + MP3ISH)
+        r, entry = self.start(self.url("/h.m3u8"))
+        _, _, body = http_get(r.port, self.target(entry), headers={"Icy-MetaData": "1"})
+        seg = body.decode().strip().splitlines()[-1]
+        status, _, _ = http_get(r.port, self.target(seg), headers={"Icy-MetaData": "1"})
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"Icy-MetaData", self.up.requests[-1])
+        long_name = "A" * 1000
+        text = ("#EXTM3U\n#EXT-X-TARGETDURATION:4\n" + ",".join([f'#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="{long_name}"']
+                + [f'X-N{i}="{long_name}"' for i in range(4)]) + ',URI="a.m3u8"\n')
+        self.up.routes["/long.m3u8"] = reply("HTTP/1.1 200 OK", {"Content-Type": "application/vnd.apple.mpegurl"},
+                                             text.encode())
+        _, (status, _, _) = self._play_with("/long.m3u8", {})
+        self.assertEqual((status, self.errors), (502, ["unsupported"]))
+
+    def test_icy_stripper_matches_ffmpeg_framing(self):
+        media = bytes(range(256)) * 20
+        raw = bytearray()
+        for i in range(0, len(media), 1024):
+            raw += media[i:i + 1024]
+            if len(media[i:i + 1024]) == 1024:
+                raw += bytes([2]) + b"x" * 32
+        st = relay.IcyStripper(1024)
+        out = b"".join(st.feed(bytes(raw[j:j + 7])) for j in range(0, len(raw), 7))
+        self.assertEqual(out, media)
 
     def test_id3_tagged_audio_still_plays(self):
         audio = b"ID3\x04\x00\x00\x00\x00\x01\x00" + b"\x00" * 128 + MP3ISH

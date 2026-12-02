@@ -105,9 +105,10 @@ links (station homepage, episode page, song look-up) open in your browser only w
   deadline. Only `Range`, `Icy-MetaData` and the app's User-Agent go upstream; only Content-Type (an `audio/*` or
   `video/*` media type, `application/ogg`, `application/mp4` or `application/octet-stream`, never a playlist or
   XML type), Content-Length, Content-Range, Accept-Ranges and icy-name/genre/br/metaint/description come back
-  (control characters removed, 256 characters max), so seeking and ICY song titles keep working.
-  - **Playlists and manifests are resolved by the relay, never by mpv.** A body whose start (after up to eight ID3v2
-    tags) is text or looks like a playlist, manifest or markup, or whose Content-Type is a playlist/XML/text type,
+  (control characters removed, 256 characters max; `icy-metaint` only when mpv asked for ICY metadata and
+  between 1024 and 1,000,000, else the stream is refused), so seeking and ICY song titles keep working.
+  - **Playlists and manifests are resolved by the relay, never by mpv.** A body whose start (with ICY metadata blocks removed, as FFmpeg
+    does, and after up to eight ID3v2 tags) is text or looks like a playlist, manifest or markup, or whose Content-Type is a playlist/XML/text type,
     is never passed through: `.pls`/`.m3u` entries are validated and the first entry that connects through the
     same policy is played (eight attempts in all, at most two levels; later seeks go straight to that entry); an
     **HLS** playlist (`.m3u8`) is parsed strictly and written out again from its checked parts only, with
