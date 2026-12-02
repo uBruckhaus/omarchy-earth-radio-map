@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<serviceInformation
+    xmlns="http://www.worlddab.org/schemas/spi/31"
+    xmlns:epg="http://www.worlddab.org/schemas/epgDataTypes/14"
+    xmlns:repg="http://schemas.radiodns.org/epg/11"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.worlddab.org/schemas/spi/31 spi_31.xsd"
+    creationTime="2026-12-02T12:20:35+00:00">
+    <services>
+        <serviceProvider>
+            <shortName>Bauer</shortName>
+            <mediumName>Bauer Radio</mediumName>
+            <shortDescription>Bauer Radio is the radio division of the Bauer Media Group.</shortDescription>
+            <geolocation>
+                <country>GB</country>
+            </geolocation>
+        </serviceProvider>
+                <service xml:lang="en">
+            <longName>Absolute Radio</longName>
+            <shortName>Absolute</shortName>
+            <mediumName>Absolute Radio</mediumName>
+            <mediaDescription>
+                <shortDescription>Real music matters.</shortDescription>
+            </mediaDescription>
+                        <mediaDescription>
+                <longDescription>It's all about the song, not the video; gigs, not photo shoots; built to last, not flavour of the month; something to say, not something to sell. This is real music.</longDescription>
+            </mediaDescription>
+                        <mediaDescription>
+                <multimedia width="32" height="32" mimeValue="image/png" type="logo_colour_square" url="https://listenapi.planetradio.co.uk/cdn/logos/1-1/32x32/1.png?ver=1795798213"/>
+            </mediaDescription>
+            <mediaDescription>
+                <multimedia width="112" height="32" mimeValue="image/png" type="logo_colour_rectangle" url="https://listenapi.planetradio.co.uk/cdn/logos/16-9/112x32/1.png?ver=1795798213"/>
+            </mediaDescription>
+            <mediaDescription>
+                <multimedia width="128" height="128" mimeValue="image/png" type="logo_unrestricted" url="https://listenapi.planetradio.co.uk/cdn/logos/1-1/128x128/1.png?ver=1795798213"/>
+            </mediaDescription>
+            <mediaDescription>
+                <multimedia width="320" height="240" mimeValue="image/png" type="logo_unrestricted" url="https://listenapi.planetradio.co.uk/cdn/logos/16-9/320x240/1.png?ver=1795798213"/>
+            </mediaDescription>
+            <mediaDescription>
+                <multimedia width="600" height="600" mimeValue="image/jpeg" type="logo_unrestricted" url="https://listenapi.planetradio.co.uk/cdn/logos/1-1/600x600/1.png?ver=1795798213"/>
+            </mediaDescription>
+            <geolocation>
+                <country>GB</country> 
+            </geolocation>
+
+            
+            <bearer id="dab:ce1.c185.cffd.0" cost="40"/>
+
+            
+            <bearer id="dab:ce1.c181.c1c0.0" cost="40"/>
+
+            
+            <radiodns fqdn="planetradio.co.uk" serviceIdentifier="abr"/>
+        </service>
+            </services>
+</serviceInformation>

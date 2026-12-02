@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<epg xmlns="http://www.worlddab.org/schemas/spi/31"
+     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+     xml:lang="en"
+     xsi:schemaLocation="http://www.worlddab.org/schemas/spi/31 spi_31.xsd">
+    <schedule creationTime="2026-11-30T10:43:32" originator="Global Radio">
+        <scope startTime="2026-12-02T22:00:00+00:00" stopTime="2026-12-04T01:00:00+00:00" />
+            <programme id="crid://epg.musicradio.com/programmes/8674/2562100" shortId="2562100">
+                <shortName>Ritula</shortName>
+                <mediumName>Calm Classics</mediumName>
+                <longName>Calm Classics with Ritula Shah</longName>
+                <location>
+                    <time actualDuration="PT3H" actualTime="2026-12-02T22:00:00+00:00" duration="PT3H" time="2026-12-02T22:00:00+00:00"/>
+                </location>
+                <mediaDescription>
+                    <longDescription>Ritula Shah provides the perfect soothing soundtrack to help you wind down at the end of the day.</longDescription>
+                </mediaDescription>
+                <mediaDescription>
+                    <multimedia height="320" url="http://mediaweb.musicradio.com/ArtWork/SES/7510292f-71d4-47a5-b884-ea73f105380d" width="600"/>
+                </mediaDescription>
+                <mediaDescription>
+                    <multimedia height="2048" url="http://mediaweb.musicradio.com/ArtWork/SES/579f660c-96b3-4fd2-9b04-298ef2ee1396" width="2048"/>
+                </mediaDescription>
+                <memberOf id="crid://epg.musicradio.com/programmes/8674" shortId="8674"/>
+                <link uri="https://www.classicfm.com/radio/shows-presenters/calm-classics/"/>
+            </programme>
+            <programme id="crid://epg.musicradio.com/programmes/8359/2562101" shortId="2562101">
+                <shortName>Bill O</shortName>
+                <mediumName>Bill Overton</mediumName>
+                <longName>Bill Overton</longName>
+                <location>
+                    <time actualDuration="PT3H" actualTime="2026-12-03T01:00:00+00:00" duration="PT3H" time="2026-12-03T01:00:00+00:00"/>
+                </location>
+                <mediaDescription>
+                    <longDescription>Bill Overton keeps you company all through the night with beautiful music for the early hours.</longDescription>
+                </mediaDescription>
+                <mediaDescription>
+                    <multimedia height="320" url="http://mediaweb.musicradio.com/ArtWork/SES/9dd61f80-f54c-4aa6-847e-d5f1f821bd34" width="600"/>
+                </mediaDescription>
+                <mediaDescription>
+                    <multimedia height="2048" url="http://mediaweb.musicradio.com/ArtWork/SES/327d35d0-519f-45b8-83e2-f2dfe2e3e13b" width="2048"/>
+                </mediaDescription>
+                <memberOf id="crid://epg.musicradio.com/programmes/8359" shortId="8359"/>
+                <link uri="https://www.classicfm.com/radio/shows-presenters/bill-overton/"/>
+            </programme>
+            <programme id="crid://epg.musicradio.com/programmes/8674/2562110" shortId="2562110">
+                <shortName>Ritula</shortName>
+                <mediumName>Calm Classics</mediumName>
+                <longName>Calm Classics with Ritula Shah</longName>
+                <location>
+                    <time actualDuration="PT3H" actualTime="2026-12-03T22:00:00+00:00" duration="PT3H" time="2026-12-03T22:00:00+00:00"/>
+                </location>
+                <mediaDescription>
+                    <longDescription>Ritula Shah provides the perfect soothing soundtrack to help you wind down at the end of the day.</longDescription>
+                </mediaDescription>
+                <mediaDescription>
+                    <multimedia height="320" url="http://mediaweb.musicradio.com/ArtWork/SES/7510292f-71d4-47a5-b884-ea73f105380d" width="600"/>
+                </mediaDescription>
+                <mediaDescription>
+                    <multimedia height="2048" url="http://mediaweb.musicradio.com/ArtWork/SES/579f660c-96b3-4fd2-9b04-298ef2ee1396" width="2048"/>
+                </mediaDescription>
+                <memberOf id="crid://epg.musicradio.com/programmes/8674" shortId="8674"/>
+                <link uri="https://www.classicfm.com/radio/shows-presenters/calm-classics/"/>
+            </programme>
+    </schedule>
+</epg>

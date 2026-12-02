@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<serviceInformation xmlns="http://www.worlddab.org/schemas/spi/31" xsi:schemaLocation="http://www.worlddab.org/schemas/spi/31 spi_31.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" creationTime="2026-12-02T02:30:28.078Z" originator="ARD POC RadioDNS Server" xml:lang="de">
+  <services>
+    <serviceProvider>
+      <shortName>WDR</shortName>
+      <mediumName>WDR</mediumName>
+      <longName>Westdeutscher Rundfunk</longName>
+      <mediaDescription>
+        <shortDescription>Westdeutscher Rundfunk</shortDescription>
+      </mediaDescription>
+      <link uri="https://www.wdr.de" mimeValue="text/html" description="WDR Webpage" />
+      <link uri="postal:Westdeutscher Rundfunk Köln/Appellhofplatz 1/Köln/50667/Germany 1" />
+      <link uri="tel:+49-221-220-0" />
+      <geolocation>
+        <country>de</country>
+      </geolocation>
+    </serviceProvider>
+    <service>
+      <shortName>1LIVE</shortName>
+      <mediumName>1LIVE</mediumName>
+      <longName>1LIVE</longName>
+      <mediaDescription>
+        <shortDescription>1LIVE</shortDescription>
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="32" width="32" type="logo_colour_square" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/5706441de371af4ad2006193.png" />
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="32" width="112" type="logo_colour_rectangle" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/c4fa331d5f991ddac439f1b9.png" />
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="128" width="128" type="logo_unrestricted" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/8474fc8198006217695b5ebe.png" />
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="240" width="320" type="logo_unrestricted" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/9105b6d3264f5bead53928f8.png" />
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="600" width="600" type="logo_unrestricted" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/930a1366c077a3e9740d0b80.png" />
+      </mediaDescription>
+      <genre href="urn:tva:metadata:cs:ContentCS:2011:3.6.4.1">Pop</genre>
+      <link uri="https://www1.wdr.de/radio/1live/index.html" mimeValue="text/html" />
+      <link uri="postal:Westdeutscher Rundfunk Köln/Appellhofplatz 1/Köln/50667/Germany 1" />
+      <bearer id="fm:de0.d391.*" cost="50" />
+      <bearer id="dab:de0.10ec.d391.0" cost="20" mimeValue="audio/aac" />
+      <bearer id="http://wdr-1live-live.icecast.wdr.de/wdr/1live/live/mp3/128/stream.mp3" cost="100" mimeValue="audio/mpeg" offset="2000" bitrate="128" />
+      <radiodns fqdn="dewdr.radiodns.ard.de" serviceIdentifier="ebu403dewdr" />
+    </service>
+    <service>
+      <shortName>WDR 5</shortName>
+      <mediumName>WDR 5</mediumName>
+      <longName>WDR 5</longName>
+      <mediaDescription>
+        <shortDescription>WDR 5</shortDescription>
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="32" width="32" type="logo_colour_square" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/9dc17adca89249b7c076b1e4.png" />
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="32" width="112" type="logo_colour_rectangle" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/34d809951ecf5bb2ac5f73ae.png" />
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="128" width="128" type="logo_unrestricted" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/cce5fbfefa6a9f1f9c6b933f.png" />
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="240" width="320" type="logo_unrestricted" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/3d3b04f4b6f2c2f794f30c00.png" />
+      </mediaDescription>
+      <mediaDescription>
+        <multimedia height="600" width="600" type="logo_unrestricted" mimeValue="image/png" url="http://dewdr.radiodns.ard.de/storage/41cb35d8058b8dd72243d601.png" />
+      </mediaDescription>
+      <genre href="urn:tva:metadata:cs:ContentCS:2011:1.2">Information</genre>
+      <link uri="https://www1.wdr.de/radio/wdr5/index.html" mimeValue="text/html" />
+      <link uri="postal:Westdeutscher Rundfunk Köln/Appellhofplatz 1/Köln/50667/Germany 1" />
+      <bearer id="fm:de0.d395.*" cost="50" />
+      <bearer id="dab:de0.10ec.d395.0" cost="20" mimeValue="audio/aac" />
+      <bearer id="http://wdr-wdr5-live.icecast.wdr.de/wdr/wdr5/live/mp3/128/stream.mp3" cost="100" mimeValue="audio/mpeg" offset="2000" bitrate="128" />
+      <radiodns fqdn="dewdr.radiodns.ard.de" serviceIdentifier="ebu410dewdr" />
+    </service>
+  </services>
+</serviceInformation>

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE serviceInformation [
+  <!ENTITY xxe SYSTEM "file:///etc/passwd">
+  <!ENTITY remote SYSTEM "http://169.254.169.254/latest/meta-data/">
+]>
+<serviceInformation xmlns="http://www.worlddab.org/schemas/spi/31" originator="hostile">
+  <services>
+    <service>
+      <shortName>&xxe;</shortName>
+      <mediumName>&remote;</mediumName>
+      <radiodns fqdn="hostile.example.invalid" serviceIdentifier="x1"/>
+      <bearer id="https://hostile.example.invalid/stream.mp3" cost="100"/>
+    </service>
+  </services>
+</serviceInformation>

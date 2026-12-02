@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE epg [
+  <!ENTITY a "lol">
+  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
+  <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
+  <!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">
+  <!ENTITY e "&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;">
+  <!ENTITY f "&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;">
+  <!ENTITY g "&f;&f;&f;&f;&f;&f;&f;&f;&f;&f;">
+]>
+<epg xmlns="http://www.worlddab.org/schemas/spi/31">
+  <schedule creationTime="2026-12-02T11:32:02" originator="hostile">
+    <scope startTime="2026-12-02T00:00:00+01:00" stopTime="2026-12-03T00:00:00+01:00"/>
+    <programme id="crid://example.invalid/1" shortId="1">
+      <mediumName>&g;</mediumName>
+      <location><time time="2026-12-02T20:00:00+01:00" duration="PT1H"/></location>
+    </programme>
+  </schedule>
+</epg>

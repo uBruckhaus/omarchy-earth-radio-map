@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<epg xmlns="http://www.worlddab.org/schemas/spi/31" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.worlddab.org/schemas/spi/31 http://www.worlddab.org/schemas/spi/31/spi_31.xsd">
+  <schedule creationTime="2026-12-02T11:32:02" originator="DLR">
+    <scope startTime="2026-12-02T00:00:00+01:00" stopTime="2026-12-03T00:00:00+01:00">
+      <serviceScope id="dab:de0.10bc.d210.0"/>
+    </scope>
+    <programme id="crid://dradio.de/dlf/1404075" shortId="1404075">
+      <mediumName xml:lang="de"><![CDATA[Nachrichten]]></mediumName>
+      <location>
+        <time time="2026-12-02T00:00:00+01:00" duration="PT5M"/>
+      </location>
+      <genre href="urn:tva:metadata:cs:ContentCS:2002:3.1.1"><![CDATA[Nachrichten]]></genre>
+    </programme>
+    <programme id="crid://dradio.de/dlf/1404076" shortId="1404076">
+      <mediumName xml:lang="de"><![CDATA[Deutschlandfunk]]></mediumName>
+      <longName xml:lang="de"><![CDATA[Deutschlandfunk Radionacht]]></longName>
+      <location>
+        <time time="2026-12-02T00:05:00+01:00" duration="PT5H55M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription xml:lang="de"><![CDATA[00:05-01:00 Fazit
+Kultur vom Tage
+(Wdh.)
+
+01:00-01:05 Nachrichten
+
+01:05-02:00 Im Dialog
+
+02:00-02:05 Nachrichten
+
+02:05-03:00 Im Dialog
+
+03:00-03:05 Nachrichten
+
+03:05-03:52 [...]]]></shortDescription>
+        <longDescription xml:lang="de"><![CDATA[00:05-01:00 Fazit
+Kultur vom Tage
+(Wdh.)
+
+01:00-01:05 Nachrichten
+
+01:05-02:00 Im Dialog
+
+02:00-02:05 Nachrichten
+
+02:05-03:00 Im Dialog
+
+03:00-03:05 Nachrichten
+
+03:05-03:52 Information
+
+03:52-03:57 Kalenderblatt
+
+03:57-03:59 Sternzeit
+
+04:00-04:05 Nachrichten
+
+04:05-04:55 Frühausgabe
+
+04:55-05:00 Kommentar
+
+05:00-05:05 Nachrichten
+
+05:05-05:30 Frühausgabe
+
+05:30-05:35 Nachrichten
+
+05:35-05:45 Frühausgabe
+
+05:45-05:49 Sport
+
+05:49-05:55 Frühausgabe
+
+05:55-06:00 Presseschau
+Aus deutschen Zeitungen
+
+Am Mikrofon: Sören Brinkmann]]></longDescription>
+      </mediaDescription>
+    </programme>
+    <programme id="crid://dradio.de/dlf/1404120" shortId="1404120">
+      <mediumName xml:lang="de"><![CDATA[Wissen aktuell]]></mediumName>
+      <longName xml:lang="de"><![CDATA[Wissen aktuell]]></longName>
+      <location>
+        <time time="2026-12-02T14:10:00+01:00" duration="PT50M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription xml:lang="de"><![CDATA[14:57-14:59 Sternzeit]]></shortDescription>
+        <longDescription xml:lang="de"><![CDATA[14:57-14:59 Sternzeit]]></longDescription>
+      </mediaDescription>
+      <genre href="urn:tva:metadata:cs:ContentCS:2002:3.1.6"><![CDATA[Wissenschaft]]></genre>
+    </programme>
+    <programme id="crid://dradio.de/dlf/1415366" shortId="1415366">
+      <mediumName xml:lang="de"><![CDATA[Hintergrund Wiss]]></mediumName>
+      <longName xml:lang="de"><![CDATA[Hintergrund Wissen und Bildung]]></longName>
+      <location>
+        <time time="2026-12-02T16:30:00+01:00" duration="PT30M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription><![CDATA[Schützt Bildung gegen Extremismus?]]></shortDescription>
+        <longDescription><![CDATA[Schützt Bildung gegen Extremismus?]]></longDescription>
+      </mediaDescription>
+      <genre href="urn:tva:metadata:cs:ContentCS:2002:1.3"><![CDATA[Bildung]]></genre>
+      <genre href="urn:tva:metadata:cs:ContentCS:2002:3.1.7.2"><![CDATA[Gesellschaft]]></genre>
+    </programme>
+    <programme id="crid://dradio.de/dlf/1405678" shortId="1405678">
+      <mediumName xml:lang="de"><![CDATA[Musikforum]]></mediumName>
+      <location>
+        <time time="2026-12-02T21:05:00+01:00" duration="PT55M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription><![CDATA[Musikgeschichten]]></shortDescription>
+        <longDescription><![CDATA[Musikgeschichten]]></longDescription>
+      </mediaDescription>
+      <genre href="urn:tva:metadata:cs:ContentCS:2002:3.6"><![CDATA[Musik]]></genre>
+    </programme>
+    <programme id="crid://dradio.de/dlf/1404149" shortId="1404149">
+      <mediumName xml:lang="de"><![CDATA[National- und Eu]]></mediumName>
+      <longName xml:lang="de"><![CDATA[National- und Europahymne]]></longName>
+      <location>
+        <time time="2026-12-02T23:57:00+01:00" duration="PT2M"/>
+      </location>
+    </programme>
+  </schedule>
+</epg>

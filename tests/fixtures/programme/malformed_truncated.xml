@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<epg xmlns="http://www.worlddab.org/schemas/spi/31">
+  <schedule creationTime="2026-12-02T11:32:02" originator="DLR">
+    <scope startTime="2026-12-02T00:00:00+01:00" stopTime="2026-12-03T00:00:00+01:00">
+      <serviceScope id="dab:de0.10bc.d210.0"/>
+    </scope>
+    <programme id="crid://dradio.de/dlf/1404075" shortId="1404075">
+      <mediumName xml:lang="de"><![CDATA[Nachrichten]]></mediumName>
+      <location>
+        <time time="2026-12-02T00:00:00+01:00" duration="PT5M"/>
+      </location>
+    </programme>
+    <programme id="crid://dradio.de/dlf/1404076" shortId="1404076">
+      <mediumName xml:lang="de"><![CDATA[Deutschlandfunk

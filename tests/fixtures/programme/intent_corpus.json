@@ -1,0 +1,1843 @@
+{
+ "version": 1,
+ "generated": "2026-12-02",
+ "_doc": "Shared AI-intent / rule-parser corpus (SPEC section 7). expect holds what the CODE must resolve to (absolute local dates/times in tz). Compare intent, station_keys (after fuzzy resolution; stations = canonical display names), day_from, day_to, time_from, time_to, duration_min, repeat, weekdays exactly (null = not said). keywords and schedule_ref are loose (case-insensitive; every expected keyword must appear, or a stem of it; extra keywords allowed). genres: expected genres must be included. start_utc (schedule_start only) = the resolved first fire instant (SPEC DST rules). assumed = fields the resolver had to guess (card shows 'assumed'). ambiguous_stations = several registry stations match; station_keys lists the candidates.",
+ "cases": [
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "What's on Deutschlandfunk tomorrow evening?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "18:00",
+    "time_to": "23:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Was läuft morgen Abend im Deutschlandfunk?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "18:00",
+    "time_to": "23:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "What's on BBC Radio 4 tonight?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "BBC Radio 4"
+    ],
+    "station_keys": [
+     "bbc_radio4"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "18:00",
+    "time_to": "23:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Was kommt heute Abend auf WDR 5?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "WDR 5"
+    ],
+    "station_keys": [
+     "wdr_5"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "18:00",
+    "time_to": "23:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Jazz am Wochenende",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-05",
+    "day_to": "2026-12-06",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Jazz"
+    ],
+    "genres": [
+     "jazz"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Jazz shows this weekend",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-05",
+    "day_to": "2026-12-06",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "jazz"
+    ],
+    "genres": [
+     "jazz"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Wissenschaftssendungen nächste Woche",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-07",
+    "day_to": "2026-12-13",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Wissenschaft",
+     "science"
+    ],
+    "genres": [
+     "science"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Science programmes next week",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-07",
+    "day_to": "2026-12-13",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "science"
+    ],
+    "genres": [
+     "science"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Was läuft übermorgen auf Bayern 2?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Bayern 2"
+    ],
+    "station_keys": [
+     "bayern2"
+    ],
+    "day_from": "2026-12-04",
+    "day_to": "2026-12-04",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Programm von WDR 3 am Montag",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "WDR 3"
+    ],
+    "station_keys": [
+     "wdr_3"
+    ],
+    "day_from": "2026-12-07",
+    "day_to": "2026-12-07",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "What's on Radio 3 tomorrow morning?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Radio 3"
+    ],
+    "station_keys": [
+     "bbc_radio3",
+     "rbb_radio3"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "05:00",
+    "time_to": "12:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "ambiguous_stations": true
+   },
+   "note": "'Radio 3' matches BBC Radio 3 and rbb radio3: code shows pick chips"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Klassik heute Nacht auf BR-Klassik",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "BR-Klassik"
+    ],
+    "station_keys": [
+     "br_klassik"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-03",
+    "time_from": "22:00",
+    "time_to": "05:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Klassik"
+    ],
+    "genres": [
+     "classical"
+    ]
+   },
+   "note": "night = 22-05, spans midnight so day_to is the next day"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Gibt es heute Nachmittag Hörspiele?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "12:00",
+    "time_to": "18:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Hörspiel"
+    ],
+    "genres": [
+     "drama"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Any football on 5 Live on Saturday afternoon?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "BBC Radio 5 Live"
+    ],
+    "station_keys": [
+     "bbc_5live"
+    ],
+    "day_from": "2026-12-05",
+    "day_to": "2026-12-05",
+    "time_from": "12:00",
+    "time_to": "18:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "football"
+    ],
+    "genres": [
+     "sport"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Krimis oder Hörspiele diese Woche",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-06",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Krimi",
+     "Hörspiel"
+    ],
+    "genres": [
+     "drama"
+    ]
+   },
+   "note": "this week = today .. Sunday"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Programmes about history in the next 3 days",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-04",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "history"
+    ],
+    "genres": [
+     "history"
+    ]
+   },
+   "note": "next N days = today .. today+N-1"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Was kommt heute auf Ö1?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Ö1"
+    ],
+    "station_keys": [
+     "orf_oe1"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Was läuft am Mittwoch Abend auf WDR 5?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "WDR 5"
+    ],
+    "station_keys": [
+     "wdr_5"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "18:00",
+    "time_to": "23:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   },
+   "note": "today is Wednesday and the evening is still ahead -> today"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Was läuft am Mittwochmorgen auf Bayern 2?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Bayern 2"
+    ],
+    "station_keys": [
+     "bayern2"
+    ],
+    "day_from": "2026-12-09",
+    "day_to": "2026-12-09",
+    "time_from": "05:00",
+    "time_to": "12:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   },
+   "note": "today is Wednesday but the morning window has ended -> next Wednesday"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Nachrichten auf hr-iNFO morgen früh",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "hr-iNFO"
+    ],
+    "station_keys": [
+     "hr_info"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "05:00",
+    "time_to": "12:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Nachrichten"
+    ],
+    "genres": [
+     "news"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Comedy on BBC Radio 4 Extra on Friday",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "BBC Radio 4 Extra"
+    ],
+    "station_keys": [
+     "bbc_radio4_extra"
+    ],
+    "day_from": "2026-12-04",
+    "day_to": "2026-12-04",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "comedy"
+    ],
+    "genres": [
+     "comedy"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Kindersendungen am Sonntag",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-06",
+    "day_to": "2026-12-06",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Kinder"
+    ],
+    "genres": [
+     "children"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Gibt es heute zwischen 20 und 22 Uhr ein Konzert auf SWR Kultur?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "SWR Kultur"
+    ],
+    "station_keys": [
+     "swr_kultur"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "20:00",
+    "time_to": "22:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Konzert"
+    ],
+    "genres": [
+     "classical"
+    ]
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Wann kommt die nächste Sendung über Wirtschaft im Deutschlandfunk?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "Wirtschaft"
+    ],
+    "genres": [
+     "economy"
+    ]
+   },
+   "note": "no date -> code searches the cached range (today .. +6)"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Show me the programme of Fritz",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Fritz"
+    ],
+    "station_keys": [
+     "fritz"
+    ],
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   },
+   "note": "no date -> today"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Rock on Radio X next weekend",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Radio X"
+    ],
+    "station_keys": [
+     "global_radiox_uk"
+    ],
+    "day_from": "2026-12-12",
+    "day_to": "2026-12-13",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "keywords": [
+     "rock"
+    ],
+    "genres": [
+     "rock"
+    ]
+   },
+   "note": "next weekend = the weekend after this weekend"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Start WDR 5 tomorrow at 7 for an hour",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "WDR 5"
+    ],
+    "station_keys": [
+     "wdr_5"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "07:00",
+    "time_to": "08:00",
+    "duration_min": 60,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T06:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Starte morgen um 7 Uhr WDR 5",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "WDR 5"
+    ],
+    "station_keys": [
+     "wdr_5"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "07:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T06:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Um 7 Uhr Deutschlandfunk einschalten",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "07:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T06:00:00Z"
+   },
+   "note": "'um 7' = next future 07:00; 07:00 today has passed -> tomorrow"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Play Deutschlandfunk at 7",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "07:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T06:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Every weekday at 6:30 play Deutschlandfunk",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": null,
+    "time_from": "06:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "weekdays",
+    "weekdays": null,
+    "start_utc": "2026-12-03T05:30:00Z"
+   },
+   "note": "repeating: day_from = first occurrence, day_to = null"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Jeden Werktag um halb sieben Deutschlandfunk",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": null,
+    "time_from": "06:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "weekdays",
+    "weekdays": null,
+    "start_utc": "2026-12-03T05:30:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Spiel um halb sieben Deutschlandfunk Kultur",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk Kultur"
+    ],
+    "station_keys": [
+     "dlf_kultur"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "06:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T05:30:00Z"
+   },
+   "note": "halb sieben = 06:30"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Viertel nach acht Bayern 2 starten",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Bayern 2"
+    ],
+    "station_keys": [
+     "bayern2"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "08:15",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T07:15:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Dreiviertel acht morgen Deutschlandfunk",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "07:45",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T06:45:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Viertel vor neun morgen früh BR24",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "BR24"
+    ],
+    "station_keys": [
+     "br24"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "08:45",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T07:45:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "In 20 Minuten radioeins starten",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "radioeins"
+    ],
+    "station_keys": [
+     "radioeins"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "14:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-02T13:30:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "In einer Stunde BBC World Service spielen",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "BBC World Service"
+    ],
+    "station_keys": [
+     "bbc_world_service"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "15:10",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-02T14:10:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Start NPO Radio 1 in an hour for 2 hours",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "NPO Radio 1"
+    ],
+    "station_keys": [
+     "npo_radio1"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "15:10",
+    "time_to": "17:10",
+    "duration_min": 120,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-02T14:10:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Übermorgen um 20 Uhr SWR Kultur für 90 Minuten",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "SWR Kultur"
+    ],
+    "station_keys": [
+     "swr_kultur"
+    ],
+    "day_from": "2026-12-04",
+    "day_to": "2026-12-04",
+    "time_from": "20:00",
+    "time_to": "21:30",
+    "duration_min": 90,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-04T19:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Täglich um 22 Uhr WDR 3 für eine halbe Stunde",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "WDR 3"
+    ],
+    "station_keys": [
+     "wdr_3"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": null,
+    "time_from": "22:00",
+    "time_to": "22:30",
+    "duration_min": 30,
+    "repeat": "daily",
+    "weekdays": null,
+    "start_utc": "2026-12-02T21:00:00Z"
+   },
+   "note": "22:00 today is still ahead -> first occurrence today"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Every day at 7 am play BBC Radio 4",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "BBC Radio 4"
+    ],
+    "station_keys": [
+     "bbc_radio4"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": null,
+    "time_from": "07:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "daily",
+    "weekdays": null,
+    "start_utc": "2026-12-03T06:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Every Monday and Wednesday at 8 pm play BBC Radio 3",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "BBC Radio 3"
+    ],
+    "station_keys": [
+     "bbc_radio3"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": null,
+    "time_from": "20:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "weekly",
+    "weekdays": [
+     "mon",
+     "wed"
+    ],
+    "start_utc": "2026-12-02T19:00:00Z"
+   },
+   "note": "today is Wednesday and 20:00 is ahead"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Jeden Montag und Mittwoch um 8 Uhr SWR3",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "SWR3"
+    ],
+    "station_keys": [
+     "swr3"
+    ],
+    "day_from": "2026-12-07",
+    "day_to": null,
+    "time_from": "08:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "weekly",
+    "weekdays": [
+     "mon",
+     "wed"
+    ],
+    "start_utc": "2026-12-07T07:00:00Z"
+   },
+   "note": "Wednesday 08:00 has passed -> first is Monday"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Samstags und sonntags um 9 Uhr Bayern 3",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Bayern 3"
+    ],
+    "station_keys": [
+     "bayern3"
+    ],
+    "day_from": "2026-12-05",
+    "day_to": null,
+    "time_from": "09:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "weekends",
+    "weekdays": null,
+    "start_utc": "2026-12-05T08:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Am Wochenende jeweils um 10 Uhr Ö1 für zwei Stunden",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Ö1"
+    ],
+    "station_keys": [
+     "orf_oe1"
+    ],
+    "day_from": "2026-12-05",
+    "day_to": null,
+    "time_from": "10:00",
+    "time_to": "12:00",
+    "duration_min": 120,
+    "repeat": "weekends",
+    "weekdays": null,
+    "start_utc": "2026-12-05T09:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Am Montag um 7 Uhr WDR 2 bis 9",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "WDR 2"
+    ],
+    "station_keys": [
+     "wdr_2"
+    ],
+    "day_from": "2026-12-07",
+    "day_to": "2026-12-07",
+    "time_from": "07:00",
+    "time_to": "09:00",
+    "duration_min": 120,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-07T06:00:00Z"
+   },
+   "note": "'bis 9' after a 07:00 start = 09:00"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Tomorrow at 6:30 am start Classic FM until 8",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Classic FM"
+    ],
+    "station_keys": [
+     "global_classicfm"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "06:30",
+    "time_to": "08:00",
+    "duration_min": 90,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T05:30:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Heute Abend um 8 Fritz",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Fritz"
+    ],
+    "station_keys": [
+     "fritz"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "20:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-02T19:00:00Z"
+   },
+   "note": "evening context: 8 -> 20:00"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "At 7 pm BBC Radio 2",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "BBC Radio 2"
+    ],
+    "station_keys": [
+     "bbc_radio2"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "19:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-02T18:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Morgen um sieben Uhr abends Ö1",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Ö1"
+    ],
+    "station_keys": [
+     "orf_oe1"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "19:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T18:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Heute um 7 WDR 5",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "WDR 5"
+    ],
+    "station_keys": [
+     "wdr_5"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "19:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-02T18:00:00Z",
+    "assumed": [
+     "time_from"
+    ]
+   },
+   "note": "explicit today + bare 7 already past -> 19:00, marked assumed"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Um Mitternacht SR kultur starten",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "SR kultur"
+    ],
+    "station_keys": [
+     "sr_kultur"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "00:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-02T23:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Nächste Woche Montag um 10 radioeins",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "radioeins"
+    ],
+    "station_keys": [
+     "radioeins"
+    ],
+    "day_from": "2026-12-07",
+    "day_to": "2026-12-07",
+    "time_from": "10:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-07T09:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Um neunzehn Uhr dreißig MDR KULTUR",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "MDR KULTUR"
+    ],
+    "station_keys": [
+     "mdr_kultur"
+    ],
+    "day_from": "2026-12-02",
+    "day_to": "2026-12-02",
+    "time_from": "19:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-02T18:30:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Wake me at 6:30 with BBC Radio 4 for 45 minutes",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "BBC Radio 4"
+    ],
+    "station_keys": [
+     "bbc_radio4"
+    ],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "06:30",
+    "time_to": "07:15",
+    "duration_min": 45,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T05:30:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Start Radio Paradiso tomorrow at 9",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Radio Paradiso"
+    ],
+    "station_keys": [],
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "09:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-03T08:00:00Z"
+   },
+   "note": "station not in favorites/registry: code shows 'no station found' + 'Schedule a start...'"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Freitag um 18 Uhr Bremen Zwei, eine Stunde lang",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Bremen Zwei"
+    ],
+    "station_keys": [
+     "bremen_zwei"
+    ],
+    "day_from": "2026-12-04",
+    "day_to": "2026-12-04",
+    "time_from": "18:00",
+    "time_to": "19:00",
+    "duration_min": 60,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-12-04T17:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Jeden Dienstag um 21 Uhr hr2-kultur",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "hr2-kultur"
+    ],
+    "station_keys": [
+     "hr2_kultur"
+    ],
+    "day_from": "2026-12-08",
+    "day_to": null,
+    "time_from": "21:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "weekly",
+    "weekdays": [
+     "tue"
+    ],
+    "start_utc": "2026-12-08T20:00:00Z"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Show my scheduled starts",
+   "expect": {
+    "intent": "list_schedules",
+    "stations": null,
+    "station_keys": null,
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Welche Starts habe ich geplant?",
+   "expect": {
+    "intent": "list_schedules",
+    "stations": null,
+    "station_keys": null,
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "What's scheduled for tomorrow?",
+   "expect": {
+    "intent": "list_schedules",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Delete the WDR 5 start",
+   "expect": {
+    "intent": "delete_schedule",
+    "stations": [
+     "WDR 5"
+    ],
+    "station_keys": [
+     "wdr_5"
+    ],
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "schedule_ref": "WDR 5"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Lösche den Start morgen um 7",
+   "expect": {
+    "intent": "delete_schedule",
+    "stations": null,
+    "station_keys": null,
+    "day_from": "2026-12-03",
+    "day_to": "2026-12-03",
+    "time_from": "07:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "schedule_ref": "morgen um 7"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Entferne alle Deutschlandfunk-Starts",
+   "expect": {
+    "intent": "delete_schedule",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "schedule_ref": "Deutschlandfunk"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Verschiebe den Deutschlandfunk-Start auf 8 Uhr",
+   "expect": {
+    "intent": "modify_schedule",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": null,
+    "day_to": null,
+    "time_from": "08:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "schedule_ref": "Deutschlandfunk"
+   },
+   "note": "modify: only the new values are set; day stays unchanged (null)"
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Change my BBC Radio 4 start to Friday",
+   "expect": {
+    "intent": "modify_schedule",
+    "stations": [
+     "BBC Radio 4"
+    ],
+    "station_keys": [
+     "bbc_radio4"
+    ],
+    "day_from": "2026-12-04",
+    "day_to": "2026-12-04",
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null,
+    "schedule_ref": "BBC Radio 4"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Mach den WDR 3 Start täglich",
+   "expect": {
+    "intent": "modify_schedule",
+    "stations": [
+     "WDR 3"
+    ],
+    "station_keys": [
+     "wdr_3"
+    ],
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "daily",
+    "weekdays": null,
+    "schedule_ref": "WDR 3"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Let the Classic FM start stop after 30 minutes",
+   "expect": {
+    "intent": "modify_schedule",
+    "stations": [
+     "Classic FM"
+    ],
+    "station_keys": [
+     "global_classicfm"
+    ],
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": 30,
+    "repeat": null,
+    "weekdays": null,
+    "schedule_ref": "Classic FM"
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Wie wird das Wetter morgen?",
+   "expect": {
+    "intent": "unclear",
+    "stations": null,
+    "station_keys": null,
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Tell me a joke",
+   "expect": {
+    "intent": "unclear",
+    "stations": null,
+    "station_keys": null,
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Was ist die Hauptstadt von Frankreich?",
+   "expect": {
+    "intent": "unclear",
+    "stations": null,
+    "station_keys": null,
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "asdfgh",
+   "expect": {
+    "intent": "unclear",
+    "stations": null,
+    "station_keys": null,
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   }
+  },
+  {
+   "now": "2026-12-02T14:10:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Welche Radiosender gibt es in Kanada?",
+   "expect": {
+    "intent": "unclear",
+    "stations": null,
+    "station_keys": null,
+    "day_from": null,
+    "day_to": null,
+    "time_from": null,
+    "time_to": null,
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   },
+   "note": "station discovery belongs to the existing categories, not programme/schedule"
+  },
+  {
+   "now": "2027-03-27T21:00:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Starte morgen um 2:30 Deutschlandfunk",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2027-03-28",
+    "day_to": "2027-03-28",
+    "time_from": "02:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2027-03-28T01:00:00Z",
+    "assumed": [
+     "time_from"
+    ]
+   },
+   "note": "02:30 does not exist on 2027-03-28: start_utc = first valid minute after = 03:00 CEST = 01:00Z"
+  },
+  {
+   "now": "2027-03-27T21:00:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Wake me tomorrow at 7 with WDR 5",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "WDR 5"
+    ],
+    "station_keys": [
+     "wdr_5"
+    ],
+    "day_from": "2027-03-28",
+    "day_to": "2027-03-28",
+    "time_from": "07:00",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2027-03-28T05:00:00Z"
+   },
+   "note": "offset changes overnight: 07:00 CEST = 05:00Z"
+  },
+  {
+   "now": "2027-03-27T21:00:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Every day at 2:30 play BBC World Service",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "BBC World Service"
+    ],
+    "station_keys": [
+     "bbc_world_service"
+    ],
+    "day_from": "2027-03-28",
+    "day_to": null,
+    "time_from": "02:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "daily",
+    "weekdays": null,
+    "start_utc": "2027-03-28T01:00:00Z"
+   },
+   "note": "local_time stays 02:30; first fire shifted to 03:00 CEST (01:00Z) by the gap rule"
+  },
+  {
+   "now": "2027-03-28T01:30:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "In einer Stunde Deutschlandfunk Kultur",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk Kultur"
+    ],
+    "station_keys": [
+     "dlf_kultur"
+    ],
+    "day_from": "2027-03-28",
+    "day_to": "2027-03-28",
+    "time_from": "03:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2027-03-28T01:30:00Z"
+   },
+   "note": "relative times are added in UTC: 00:30Z + 1 h = 01:30Z = 03:30 CEST"
+  },
+  {
+   "now": "2027-03-27T21:00:00+01:00",
+   "tz": "Europe/Berlin",
+   "text": "Was läuft heute Nacht im Deutschlandfunk?",
+   "expect": {
+    "intent": "search_programmes",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2027-03-27",
+    "day_to": "2027-03-28",
+    "time_from": "22:00",
+    "time_to": "05:00",
+    "duration_min": null,
+    "repeat": null,
+    "weekdays": null
+   },
+   "note": "the 22-05 window is only 6 real hours this night"
+  },
+  {
+   "now": "2026-10-24T22:00:00+02:00",
+   "tz": "Europe/Berlin",
+   "text": "Morgen um 2:30 WDR 5",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "WDR 5"
+    ],
+    "station_keys": [
+     "wdr_5"
+    ],
+    "day_from": "2026-10-25",
+    "day_to": "2026-10-25",
+    "time_from": "02:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-10-25T00:30:00Z"
+   },
+   "note": "02:30 occurs twice: first occurrence (+02:00) = 00:30Z"
+  },
+  {
+   "now": "2026-10-24T22:00:00+02:00",
+   "tz": "Europe/Berlin",
+   "text": "Tomorrow at 8 for an hour BBC Radio 4",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "BBC Radio 4"
+    ],
+    "station_keys": [
+     "bbc_radio4"
+    ],
+    "day_from": "2026-10-25",
+    "day_to": "2026-10-25",
+    "time_from": "08:00",
+    "time_to": "09:00",
+    "duration_min": 60,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-10-25T07:00:00Z"
+   },
+   "note": "08:00 CET = 07:00Z"
+  },
+  {
+   "now": "2026-10-25T01:30:00+02:00",
+   "tz": "Europe/Berlin",
+   "text": "In two hours start Deutschlandfunk",
+   "expect": {
+    "intent": "schedule_start",
+    "stations": [
+     "Deutschlandfunk"
+    ],
+    "station_keys": [
+     "dlf"
+    ],
+    "day_from": "2026-10-25",
+    "day_to": "2026-10-25",
+    "time_from": "02:30",
+    "time_to": null,
+    "duration_min": null,
+    "repeat": "once",
+    "weekdays": null,
+    "start_utc": "2026-10-25T01:30:00Z"
+   },
+   "note": "23:30Z + 2 h = 01:30Z = 02:30 CET (the second 02:30)"
+  }
+ ]
+}

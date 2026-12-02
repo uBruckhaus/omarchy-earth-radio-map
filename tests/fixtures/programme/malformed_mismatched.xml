@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<epg xmlns="http://www.worlddab.org/schemas/spi/31">
+  <schedule>
+    <programme id="crid://example.invalid/1">
+      <mediumName>Unclosed <b>tag</mediumName>
+    </programme>
+  </schedule>
+</epg>

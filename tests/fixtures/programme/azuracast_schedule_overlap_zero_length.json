@@ -1,0 +1,50 @@
+[
+ {
+  "id": 49,
+  "type": "playlist",
+  "name": "songs",
+  "title": "songs",
+  "description": "Playlist: songs",
+  "start_timestamp": 1796175600,
+  "start": "2026-12-02T07:10:00+05:30",
+  "end_timestamp": 1796214600,
+  "end": "2026-12-02T18:00:00+05:30",
+  "is_now": true
+ },
+ {
+  "id": 56,
+  "type": "playlist",
+  "name": "Udaan party ",
+  "title": "Udaan party ",
+  "description": "Playlist: Udaan party ",
+  "start_timestamp": 1796214600,
+  "start": "2026-12-02T18:00:00+05:30",
+  "end_timestamp": 1796232600,
+  "end": "2026-12-02T23:00:00+05:30",
+  "is_now": false
+ },
+ {
+  "id": 113,
+  "type": "playlist",
+  "name": "The Great Indian Monolog Wednesday 6 AM",
+  "title": "The Great Indian Monolog Wednesday 6 AM",
+  "description": "Playlist: The Great Indian Monolog Wednesday 6 AM",
+  "start_timestamp": 1796214600,
+  "start": "2026-12-02T18:00:00+05:30",
+  "end_timestamp": 1796218140,
+  "end": "2026-12-02T18:59:00+05:30",
+  "is_now": false
+ },
+ {
+  "id": 63,
+  "type": "playlist",
+  "name": "Kuch bheegey panney from yado ki kitab Wednesday 7 pm",
+  "title": "Kuch bheegey panney from yado ki kitab Wednesday 7 pm",
+  "description": "Playlist: Kuch bheegey panney from yado ki kitab Wednesday 7 pm",
+  "start_timestamp": 1796218200,
+  "start": "2026-12-02T19:00:00+05:30",
+  "end_timestamp": 1796218200,
+  "end": "2026-12-02T19:00:00+05:30",
+  "is_now": false
+ }
+]

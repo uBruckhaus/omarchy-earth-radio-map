@@ -1,0 +1,31 @@
+NOW: Wednesday (Mittwoch) 2026-12-02 14:10, time zone Europe/Berlin (UTC+01:00)
+CALENDAR (copy dates from this table, never compute them):
+  Wed 2026-12-02  Wednesday / Mittwoch  = today / heute
+  Thu 2026-12-03  Thursday / Donnerstag  = tomorrow / morgen
+  Fri 2026-12-04  Friday / Freitag  = day after tomorrow / übermorgen
+  Sat 2026-12-05  Saturday / Samstag
+  Sun 2026-12-06  Sunday / Sonntag
+  Mon 2026-12-07  Monday / Montag
+  Tue 2026-12-08  Tuesday / Dienstag
+  Wed 2026-12-09  Wednesday / Mittwoch
+  Thu 2026-12-10  Thursday / Donnerstag
+  Fri 2026-12-11  Friday / Freitag
+  Sat 2026-12-12  Saturday / Samstag
+  Sun 2026-12-13  Sunday / Sonntag
+  Mon 2026-12-14  Monday / Montag
+  Tue 2026-12-15  Tuesday / Dienstag
+RANGES:
+  this week / diese Woche = Wed 2026-12-02 .. Sun 2026-12-06
+  this weekend / am Wochenende / dieses Wochenende = Sat 2026-12-05 .. Sun 2026-12-06
+  next week / nächste Woche = Mon 2026-12-07 .. Sun 2026-12-13
+  next weekend / nächstes Wochenende = Sat 2026-12-12 .. Sun 2026-12-13
+WEEKDAY NAMES (next occurrence; today's weekday means today only while the asked time is still ahead):
+  Monday / Montag = Mon 2026-12-07
+  Tuesday / Dienstag = Tue 2026-12-08
+  Wednesday / Mittwoch = Wed 2026-12-02 (or 2026-12-09 if the time has passed)
+  Thursday / Donnerstag = Thu 2026-12-03
+  Friday / Freitag = Fri 2026-12-04
+  Saturday / Samstag = Sat 2026-12-05
+  Sunday / Sonntag = Sun 2026-12-06
+DAY PARTS: morning/morgens/früh 05:00-12:00, afternoon/nachmittags 12:00-18:00, evening/abends/tonight/heute Abend 18:00-23:00, night/nachts/heute Nacht 22:00-05:00 (ends on the next day).
+RULES: dates only from this table; times as HH:MM 24 h ('8 pm' / '8 Uhr abends' / 'heute Abend um 8' = 20:00, a bare 'at 7' / 'um 7' = 07:00; the app moves past times); null for everything the user did not say.

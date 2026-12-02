@@ -1,0 +1,4909 @@
+{
+ "version": 1,
+ "generated": "2026-12-02",
+ "_doc": "Shared programme-guide registry for Earth Radio Map and Maprisma Radio (SPEC section 6). Entries only for feeds verified live on 2026-12-02 (verified.items = programme count found for verified.checked_day). All URLs are https. Apps must restrict requests to provider.hosts (+ the same-host redirect described in provider.terms).",
+ "matching": {
+  "_doc": "Station matching (first rule that yields exactly one station wins). Lower-case everything. Use both url and url_resolved of the radio-browser station.",
+  "1_stream": "host = URL hostname; a stream_hosts entry starting with '.' is a suffix match (host ends with it), otherwise exact. path = lower-cased URL path (no query) + '/'. Match when host matches AND (stream_path_contains is empty OR one entry is a substring of path). If several stations match, take the one with the longest matching token; if still tied, no match by stream.",
+  "2_name": "normalize(name) = NFKD, drop combining marks, lower-case, replace every non [a-z0-9] run with one space, trim, then drop trailing noise tokens repeatedly: mp3 aac aacp opus ogg flac hls hd hq low mid high adaptive stream live https http and tokens matching ^\\d+(k|kbps|kbit|kbits)$ or one of the bare bitrates 24 32 48 56 64 96 112 128 160 192 256 320 (never other bare numbers: 'WDR 5', 'BBC Radio 2'). A station alias matches only when normalize(alias) == normalize(name) (no prefix matching: '1LIVE Dance Hits' or 'Capital Birmingham' are different programmes). Two stations sharing a normalized alias is a registry bug (tests should assert uniqueness per country). If the radio-browser countrycode is set it must equal the registry country (empty registry country = any).",
+  "3_homepage": "Host of homepage without a leading 'www.'/'www1.' equals a homepage_hosts entry (or is a subdomain of it) and exactly one registry station lists it.",
+  "4_none": "No match: the app may run the on-click SPI probe (SPEC 6.3) or the AzuraCast probe (provider azuracast.probe) on the station's own https host.",
+  "url_placeholders": "{date} = YYYYMMDD, {date_iso} = YYYY-MM-DD; the date is the calendar date in provider.file_timezone."
+ },
+ "genre_map": {
+  "_doc": "Map remote genre data to the intent genre enum. Apply tva rules by longest matching prefix of the code after 'urn:tva:metadata:cs:ContentCS:<year>:' (2002/2005/2011 share these top codes). Then label keywords (case/accent-folded substring of the genre text, title or ORF ressort). Unknown -> no genre. Codes marked observed were seen in live DLF/Radio Bremen data on 2026-12-02 with the label shown.",
+  "tva_content_cs": {
+   "3.1.1": "news",
+   "3.1.2": "religion",
+   "3.1.3": "politics",
+   "3.1.3.1": "politics",
+   "3.1.3.3": "economy",
+   "3.1.4": "culture",
+   "3.1.5": "culture",
+   "3.1.5.3": "history",
+   "3.1.5.4": "culture",
+   "3.1.6": "science",
+   "3.1.7": "talk",
+   "3.2": "sport",
+   "3.4": "drama",
+   "3.5.3": "comedy",
+   "3.5.3.1": "comedy",
+   "3.6": "music",
+   "3.6.1": "classical",
+   "3.6.2": "jazz",
+   "2.1.5": "talk",
+   "2.1.6": "literature",
+   "2.2.3": "documentary"
+  },
+  "observed_labels": {
+   "3.1.1": "Nachrichten",
+   "3.1.1.16": "Zeitgeschehen",
+   "3.1.2.1": "Kirche/Religion",
+   "3.1.3.1": "Politik",
+   "3.1.3.3": "Wirtschaft",
+   "3.1.5.3": "Geschichte",
+   "3.1.5.4": "Kultur",
+   "3.1.6": "Wissenschaft",
+   "3.1.7.2": "Gesellschaft",
+   "3.5": "Unterhaltung",
+   "3.5.3.1": "Comedy/Kabarett",
+   "3.6": "Musik",
+   "2.1.2": "Magazin",
+   "2.1.5": "Gespräch / Diskussion",
+   "2.1.6": "Literatur/Lesung",
+   "2.2.3": "Reportage",
+   "1.3": "Bildung"
+  },
+  "orf_ressort": {
+   "journale": "news",
+   "wissen": "science",
+   "musik": "music",
+   "kultur": "culture",
+   "gesellschaft": "talk",
+   "religion": "religion"
+  },
+  "label_keywords": {
+   "news": [
+    "nachrichten",
+    "news",
+    "journal",
+    "aktuell",
+    "tagesschau",
+    "bulletin"
+   ],
+   "science": [
+    "wissenschaft",
+    "science",
+    "forschung",
+    "wissen",
+    "quarks"
+   ],
+   "jazz": [
+    "jazz"
+   ],
+   "classical": [
+    "klassik",
+    "classical",
+    "konzert",
+    "concert",
+    "oper",
+    "opera",
+    "symphon",
+    "sinfonie"
+   ],
+   "pop": [
+    "pop",
+    "charts",
+    "hits"
+   ],
+   "rock": [
+    "rock"
+   ],
+   "electronic": [
+    "electronic",
+    "elektron",
+    "techno",
+    "house",
+    "dance",
+    "club"
+   ],
+   "talk": [
+    "gespräch",
+    "talk",
+    "interview",
+    "diskussion",
+    "debatte",
+    "phone-in",
+    "call-in"
+   ],
+   "sport": [
+    "sport",
+    "fußball",
+    "fussball",
+    "football",
+    "bundesliga",
+    "cricket",
+    "rugby"
+   ],
+   "culture": [
+    "kultur",
+    "culture",
+    "feuilleton",
+    "kunst",
+    "arts"
+   ],
+   "comedy": [
+    "comedy",
+    "kabarett",
+    "satire"
+   ],
+   "children": [
+    "kinder",
+    "children",
+    "kids",
+    "maus"
+   ],
+   "documentary": [
+    "feature",
+    "reportage",
+    "documentary",
+    "doku"
+   ],
+   "religion": [
+    "religion",
+    "kirche",
+    "andacht",
+    "gottesdienst",
+    "worship",
+    "faith"
+   ],
+   "music": [
+    "musik",
+    "music"
+   ],
+   "drama": [
+    "hörspiel",
+    "drama",
+    "krimi",
+    "play"
+   ],
+   "literature": [
+    "literatur",
+    "lesung",
+    "buch",
+    "book",
+    "poetry",
+    "lyrik"
+   ],
+   "politics": [
+    "politik",
+    "politics",
+    "parlament",
+    "parliament"
+   ],
+   "economy": [
+    "wirtschaft",
+    "economy",
+    "business",
+    "börse",
+    "finanz"
+   ],
+   "history": [
+    "geschichte",
+    "history",
+    "kalenderblatt",
+    "zeitzeichen"
+   ]
+  }
+ },
+ "providers": {
+  "dlr_spi": {
+   "type": "spi",
+   "label": "Deutschlandradio",
+   "hosts": [
+    "rdns.deutschlandradio.de"
+   ],
+   "si_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/SI.xml",
+   "file_timezone": "Europe/Berlin",
+   "days_ahead": 5,
+   "terms": "SI.xml carries NO terms attribute (no explicit licence). Public broadcaster data published for hybrid-radio receivers. Use only for display in the app, unaltered, cached, with source line 'Programme data: Deutschlandradio'. PI path is the bearer form dab/<gcc>/<eid>/<sid>/<scids>; the id/<fqdn>/<sid> form returns 404."
+  },
+  "ard_spi": {
+   "type": "spi",
+   "label": "ARD",
+   "hosts": [
+    "dewdr.radiodns.ard.de",
+    "deswr.radiodns.ard.de",
+    "debr.radiodns.ard.de",
+    "dehr.radiodns.ard.de",
+    "demdr.radiodns.ard.de",
+    "derbb.radiodns.ard.de",
+    "desr.radiodns.ard.de",
+    "derb.radiodns.ard.de"
+   ],
+   "file_timezone": "Europe/Berlin",
+   "days_ahead": 6,
+   "terms": "ARD POC RadioDNS server; SI.xml carries NO terms attribute (no explicit licence). Display only, unaltered, cached, source line 'Programme data: ARD (<broadcaster>)'. Every PI URL answers 301 to https://<same host>/storage/<b>_<sid>_<YYYY-MM-DD>_PI.xml (same-host redirect; allow it). Missing days are 404 with an S3 XML error body. NDR (dendr) and hr1/hr3/hr4 publish SI but no PI (404) - excluded."
+  },
+  "global_spi": {
+   "type": "spi",
+   "label": "Global",
+   "hosts": [
+    "epg.musicradio.com"
+   ],
+   "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+   "file_timezone": "Europe/London",
+   "days_ahead": 6,
+   "terms": "Commercial broadcaster (Global Media & Entertainment). SI.xml carries NO terms attribute. Display only, unaltered, cached, source line 'Programme data: Global'. A PI file's scope runs from 22:00 UTC the previous day to 01:00 UTC the next day (overlaps neighbours; dedupe by id)."
+  },
+  "npo_spi": {
+   "type": "spi",
+   "label": "NPO",
+   "hosts": [
+    "npo.radiodns.metadata.radio"
+   ],
+   "si_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/SI.xml",
+   "file_timezone": "Europe/Amsterdam",
+   "days_ahead": 6,
+   "terms": "Hosted by Pluxbox metadata.radio for NPO. SI.xml carries NO terms attribute. Display only, unaltered, cached, source line 'Programme data: NPO'. Namespace is http://www.worlddab.org/schemas/spi (v3.4, no /31). PI scope 01:00-01:00 local."
+  },
+  "bbc_rms": {
+   "type": "bbc_rms",
+   "label": "BBC",
+   "hosts": [
+    "rms.api.bbc.co.uk"
+   ],
+   "url_template": "https://rms.api.bbc.co.uk/v2/broadcasts/schedules/{service}/{date_iso}",
+   "file_timezone": "Europe/London",
+   "days_ahead": 7,
+   "days_back": 30,
+   "terms": "Undocumented BBC Sounds backend (no key). BBC Terms of Use for digital services apply; no explicit licence for third-party apps. Display only, unaltered, cached, source line 'Programme data: BBC'. Dates outside -30..+7 days answer HTTP 400. The BBC RadioDNS SPI (radiospi.api.bbci.co.uk) serves SI under Radio Manufacturer Terms but PI answers 401 - not usable."
+  },
+  "orf_audioapi": {
+   "type": "orf_audioapi",
+   "label": "ORF",
+   "hosts": [
+    "audioapi.orf.at"
+   ],
+   "url_template": "https://audioapi.orf.at/{channel}/api/json/4.0/broadcasts/{date}",
+   "file_timezone": "Europe/Vienna",
+   "days_ahead": 7,
+   "terms": "Public but undocumented ORF audio API (no key). No explicit licence. Display only, unaltered, cached, source line 'Programme data: ORF'. One file = one ORF broadcast day (05:00 or 06:00 local to the same time next day): for a calendar day D fetch D-1 and D."
+  },
+  "azuracast": {
+   "type": "azuracast",
+   "label": "AzuraCast",
+   "hosts": [],
+   "host_from": "stream_url",
+   "url_template": "https://{host}/api/station/{shortcode}/schedule",
+   "probe": {
+    "stream_path_regex": "^/listen/([A-Za-z0-9_-]{1,64})/",
+    "same_host_only": true
+   },
+   "file_timezone": "station",
+   "days_ahead": 1,
+   "terms": "Self-hosted AzuraCast installs expose their schedule publicly (no key). The allowed host is exactly the station's own https stream host; never follow redirects to another host. Mostly playlist blocks, rarely real shows; empty array is the common answer."
+  }
+ },
+ "stations": [
+  {
+   "key": "dlf",
+   "names": [
+    "Deutschlandfunk",
+    "DLF",
+    "Dlf",
+    "Deutschlandfunk DLF",
+    "Deutschlandradio"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "deutschlandfunk.de"
+    ],
+    "stream_hosts": [
+     "st01.sslstream.dlf.de"
+    ],
+    "stream_path_contains": [
+     "/dlf/01/"
+    ]
+   },
+   "provider": "dlr_spi",
+   "params": {
+    "si_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "d210",
+    "bearer": "dab:de0.10bc.d210.0",
+    "pi_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/dab/de0/10bc/d210/0/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 32
+   }
+  },
+  {
+   "key": "dlf_kultur",
+   "names": [
+    "Deutschlandfunk Kultur",
+    "Dlf Kultur",
+    "DLF Kultur",
+    "Deutschlandradio Kultur",
+    "Deutschlandfunk Kultur DLF"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "deutschlandfunkkultur.de"
+    ],
+    "stream_hosts": [
+     "st02.sslstream.dlf.de"
+    ],
+    "stream_path_contains": [
+     "/dlf/02/"
+    ]
+   },
+   "provider": "dlr_spi",
+   "params": {
+    "si_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "d220",
+    "bearer": "dab:de0.10bc.d220.0",
+    "pi_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/dab/de0/10bc/d220/0/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 31
+   }
+  },
+  {
+   "key": "dlf_nova",
+   "names": [
+    "Deutschlandfunk Nova",
+    "Dlf Nova",
+    "DLF Nova",
+    "DRadio Wissen",
+    "Deutschlandfunk Nova DLF"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "deutschlandfunknova.de"
+    ],
+    "stream_hosts": [
+     "st03.sslstream.dlf.de"
+    ],
+    "stream_path_contains": [
+     "/dlf/03/"
+    ]
+   },
+   "provider": "dlr_spi",
+   "params": {
+    "si_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "d230",
+    "bearer": "dab:de0.10bc.d230.0",
+    "pi_url": "https://rdns.deutschlandradio.de/radiodns/spi/3.1/dab/de0/10bc/d230/0/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "wdr_1live",
+   "names": [
+    "1LIVE",
+    "1Live",
+    "1 LIVE",
+    "Einslive",
+    "WDR 1LIVE",
+    "WDR 1Live",
+    "Eins Live"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "einslive.de",
+     "1live.de"
+    ],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/1live/live/",
+     "/radio/1live/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu403dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu403dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "wdr_1live_diggi",
+   "names": [
+    "1LIVE diggi",
+    "1LIVE DIGGI",
+    "WDR 1Live Diggi",
+    "1Live Diggi"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "1livediggi.de"
+    ],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/1live/diggi/",
+     "/radio/1livediggi/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu404dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu404dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "wdr_maus",
+   "names": [
+    "Die Maus",
+    "WDR Maus",
+    "WDR Die Maus",
+    "Radio Maus"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/diemaus/live/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu405dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu405dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 16
+   }
+  },
+  {
+   "key": "wdr_cosmo",
+   "names": [
+    "WDR Cosmo",
+    "WDRcosmo",
+    "COSMO",
+    "Cosmo",
+    "Cosmo WDR"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/cosmo/live/",
+     "/cosmo/coslive/",
+     "/radio/cosmo/",
+     "/2027997/cosmo/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu406dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu406dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 13
+   }
+  },
+  {
+   "key": "wdr_2",
+   "names": [
+    "WDR 2",
+    "WDR2",
+    "WDR 2 Rheinland",
+    "WDR2 Rheinland"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "wdr2.de"
+    ],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr2/rheinland/",
+     "/radio/wdr2rhld/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu407dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu407dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "wdr_2_ruhrgebiet",
+   "names": [
+    "WDR 2 Ruhrgebiet",
+    "WDR2 Ruhrgebiet"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr2/ruhrgebiet/",
+     "/radio/wdr2ruhrgb/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu413dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu413dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "wdr_2_rheinruhr",
+   "names": [
+    "WDR 2 Rhein und Ruhr",
+    "WDR2 Rhein und Ruhr",
+    "WDR 2 Rhein-Ruhr"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr2/rheinruhr/",
+     "/radio/wdr2rr/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu414dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu414dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "wdr_2_bergischesland",
+   "names": [
+    "WDR 2 Bergisches Land",
+    "WDR2 Bergisches Land"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr2/bergischesland/",
+     "/radio/wdr2bld/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu465dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu465dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "wdr_2_owl",
+   "names": [
+    "WDR 2 Ostwestfalen-Lippe",
+    "WDR2 Ostwestfalen-Lippe",
+    "WDR 2 OWL"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr2/ostwestfalenlippe/",
+     "/radio/wdr2owl/",
+     "/wdr2ostwestfalenlippe/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu466dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu466dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "wdr_2_aachen",
+   "names": [
+    "WDR 2 Aachen und Region",
+    "WDR2 Aachen und Region",
+    "WDR 2 Aachen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr2/aachenundregion/",
+     "/radio/wdr2ac/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu467dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu467dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "wdr_2_muensterland",
+   "names": [
+    "WDR 2 Münsterland",
+    "WDR2 Münsterland"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr2/muensterland/",
+     "/radio/wdr2mld/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu468dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu468dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "wdr_2_suedwestfalen",
+   "names": [
+    "WDR 2 Südwestfalen",
+    "WDR2 Südwestfalen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr2/suedwestfalen/",
+     "/radio/wdr2swf/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu469dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu469dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "wdr_3",
+   "names": [
+    "WDR 3",
+    "WDR3",
+    "WDR 3 HQ"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "wdr3.de"
+    ],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr3/live/",
+     "/radio/wdr3/",
+     "/radio/wdr3hd/",
+     "/2027994/wdr3/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu408dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu408dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 21
+   }
+  },
+  {
+   "key": "wdr_4",
+   "names": [
+    "WDR 4",
+    "WDR4",
+    "WDR 4 Ruhrgebiet",
+    "WDR4 Ruhrgebiet"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "wdr4.de"
+    ],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr4/live/",
+     "/2027995/wdr4/",
+     "/radio/wdr4ruhrgb/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu552dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu552dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "wdr_4_rheinruhr",
+   "names": [
+    "WDR 4 Rhein und Ruhr",
+    "WDR4 Rhein und Ruhr",
+    "WDR 4 Rhein-Ruhr"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/radio/wdr4rr/",
+     "/wdr4/rheinruhr/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu409dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu409dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "wdr_4_rheinland",
+   "names": [
+    "WDR 4 Rheinland",
+    "WDR4 Rheinland"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/radio/wdr4rhld/",
+     "/wdr4/rheinland/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu550dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu550dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "wdr_4_muensterland",
+   "names": [
+    "WDR 4 Münsterland",
+    "WDR4 Münsterland"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/radio/wdr4mld/",
+     "/wdr4muensterland/",
+     "/wdr4/muensterland/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu551dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu551dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "wdr_4_aachen",
+   "names": [
+    "WDR 4 Aachen und Region",
+    "WDR4 Aachen und Region",
+    "WDR 4 Aachen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/radio/wdr4ac/",
+     "/wdr4/aachenundregion/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu553dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu553dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "wdr_4_suedwestfalen",
+   "names": [
+    "WDR 4 Südwestfalen",
+    "WDR4 Südwestfalen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/radio/wdr4swf/",
+     "/wdr4/suedwestfalen/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu555dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu555dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "wdr_4_owl",
+   "names": [
+    "WDR 4 Ostwestfalen-Lippe",
+    "WDR4 Ostwestfalen-Lippe",
+    "WDR 4 OWL"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/radio/wdr4owl/",
+     "/wdr4/ostwestfalenlippe/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu556dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu556dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "wdr_5",
+   "names": [
+    "WDR 5",
+    "WDR5"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "wdr5.de"
+    ],
+    "stream_hosts": [
+     "icecast.wdr.de",
+     ".icecast.wdr.de",
+     ".icecastssl.wdr.de",
+     "wdr-radio.ard-mcdn.de",
+     "wdrhf.akamaized.net",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/wdr5/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu410dewdr",
+    "pi_url": "https://dewdr.radiodns.ard.de/radiodns/spi/3.1/id/dewdr.radiodns.ard.de/ebu410dewdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 27
+   }
+  },
+  {
+   "key": "swr1_bw",
+   "names": [
+    "SWR1 Baden-Württemberg",
+    "SWR1 BW",
+    "SWR 1 BW",
+    "SWR1"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr1bw/",
+     "/swr/swr1/bw/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu376deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu376deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "swr1_rp",
+   "names": [
+    "SWR1 Rheinland-Pfalz",
+    "SWR1 RP",
+    "SWR 1 RP"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr1rp/",
+     "/swr/swr1/rp/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu394deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu394deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "swr_kultur",
+   "names": [
+    "SWR Kultur",
+    "SWR2",
+    "SWR 2"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr2/",
+     "/swrkultur/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu377deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu377deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 38
+   }
+  },
+  {
+   "key": "swr3",
+   "names": [
+    "SWR3",
+    "SWR 3"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "swr3.de"
+    ],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr3/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu378deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu378deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "dasding",
+   "names": [
+    "DASDING",
+    "Dasding",
+    "SWR Dasding",
+    "Dasding vom hr",
+    "DASDING vom SR"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "dasding.de"
+    ],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/dasding/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu379deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu379deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "swr_aktuell",
+   "names": [
+    "SWR Aktuell",
+    "SWR Info"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swraktuell/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu380deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu380deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "swr4_bw",
+   "names": [
+    "SWR4 Baden-Württemberg",
+    "SWR4 BW",
+    "SWR 4 BW",
+    "SWR4 Stuttgart",
+    "SWR4"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4bw/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu381deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu381deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_heilbronn",
+   "names": [
+    "SWR4 Heilbronn",
+    "SWR 4 Heilbronn"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4hn/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu382deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu382deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_baden",
+   "names": [
+    "SWR4 Baden",
+    "SWR4 Karlsruhe",
+    "SWR 4 Karlsruhe"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4ka/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu383deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu383deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_kurpfalz",
+   "names": [
+    "SWR4 Kurpfalz",
+    "SWR4 Mannheim",
+    "SWR 4 Mannheim"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4ma/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu384deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu384deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_ulm",
+   "names": [
+    "SWR4 Ulm",
+    "SWR 4 Ulm"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4ul/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu385deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu385deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_bodensee",
+   "names": [
+    "SWR4 Bodensee",
+    "SWR4 Friedrichshafen",
+    "SWR 4 Friedrichshafen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4fn/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu386deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu386deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_suedbaden",
+   "names": [
+    "SWR4 Südbaden",
+    "SWR4 Freiburg",
+    "SWR 4 Freiburg"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4fr/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu387deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu387deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_tuebingen",
+   "names": [
+    "SWR4 Tübingen",
+    "SWR 4 Tübingen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4tu/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu388deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu388deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_rp",
+   "names": [
+    "SWR4 Rheinland-Pfalz",
+    "SWR4 RP",
+    "SWR 4 RP",
+    "SWR4 Mainz"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4rp/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu389deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu389deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_kaiserslautern",
+   "names": [
+    "SWR4 Kaiserslautern",
+    "SWR 4 Kaiserslautern"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4kl/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu390deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu390deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_koblenz",
+   "names": [
+    "SWR4 Koblenz",
+    "SWR 4 Koblenz"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4ko/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu391deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu391deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_ludwigshafen",
+   "names": [
+    "SWR4 Ludwigshafen",
+    "SWR 4 Ludwigshafen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4lu/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu392deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu392deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "swr4_trier",
+   "names": [
+    "SWR4 Trier",
+    "SWR 4 Trier"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.swr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/swr4tr/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu393deswr",
+    "pi_url": "https://deswr.radiodns.ard.de/radiodns/spi/3.1/id/deswr.radiodns.ard.de/ebu393deswr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "bayern1",
+   "names": [
+    "Bayern 1",
+    "BAYERN 1",
+    "Bayern 1 Oberbayern",
+    "Bayern 1 Obb",
+    "Bayern1"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/br1/obb/",
+     "/radio/b1obb/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu354debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu354debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 17
+   }
+  },
+  {
+   "key": "bayern1_franken",
+   "names": [
+    "Bayern 1 Franken"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/br1/franken/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu364debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu364debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 17
+   }
+  },
+  {
+   "key": "bayern1_mainfranken",
+   "names": [
+    "Bayern 1 Mainfranken",
+    "Bayern 1 Main"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/br1/mainfranken/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu365debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu365debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 17
+   }
+  },
+  {
+   "key": "bayern1_nbopf",
+   "names": [
+    "Bayern 1 Niederbayern Oberpfalz",
+    "Bayern 1 Niederbayern / Oberpfalz",
+    "Bayern 1 Nby/Opf"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/br1/nbopf/",
+     "/bayern1nbopf_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu366debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu366debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 17
+   }
+  },
+  {
+   "key": "bayern1_schwaben",
+   "names": [
+    "Bayern 1 Schwaben"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/br1/schwaben/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu367debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu367debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 17
+   }
+  },
+  {
+   "key": "bayern2",
+   "names": [
+    "Bayern 2",
+    "BAYERN 2",
+    "Bayern2"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/br2/live/",
+     "/radio/b2/",
+     "/bayern2_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu355debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu355debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 35
+   }
+  },
+  {
+   "key": "bayern3",
+   "names": [
+    "Bayern 3",
+    "BAYERN 3",
+    "Bayern3"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "bayern3.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/br3/live/",
+     "/radio/b3/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu357debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu357debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "br_klassik",
+   "names": [
+    "BR-Klassik",
+    "BR Klassik",
+    "Bayern Klassik",
+    "BR Bayern 4 Klassik",
+    "Bayern 4 Klassik"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "br-klassik.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/brklassik/",
+     "/br-klassik_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu358debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu358debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 27
+   }
+  },
+  {
+   "key": "br24",
+   "names": [
+    "BR24",
+    "BR 24",
+    "B5 aktuell",
+    "BR24 Radio"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/br24/live/",
+     "/radio/br24/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu359debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu359debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 14
+   }
+  },
+  {
+   "key": "br_heimat",
+   "names": [
+    "BR Heimat"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "br-radio.ard-mcdn.de",
+     "streams.br.de"
+    ],
+    "stream_path_contains": [
+     "/brheimat/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu363debr",
+    "pi_url": "https://debr.radiodns.ard.de/radiodns/spi/3.1/id/debr.radiodns.ard.de/ebu363debr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 31
+   }
+  },
+  {
+   "key": "hr2_kultur",
+   "names": [
+    "hr2-kultur",
+    "hr2 Kultur",
+    "hr2",
+    "HR2"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "hr2.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "hlshr2.akamaized.net",
+     "hlshrinfo.akamaized.net"
+    ],
+    "stream_path_contains": [
+     "/hr/hr2/",
+     "/2016534/hr2/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dehr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu370dehr",
+    "pi_url": "https://dehr.radiodns.ard.de/radiodns/spi/3.1/id/dehr.radiodns.ard.de/ebu370dehr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 21
+   }
+  },
+  {
+   "key": "hr_info",
+   "names": [
+    "hr-iNFO",
+    "hr-info",
+    "hr INFO",
+    "HR Info",
+    "hr-inforadio"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "hr-inforadio.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com",
+     "hlshr2.akamaized.net",
+     "hlshrinfo.akamaized.net"
+    ],
+    "stream_path_contains": [
+     "/hr/hrinfo/",
+     "/hr/hrinfo-sued/",
+     "/2016539/hrinfo/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://dehr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu374dehr",
+    "pi_url": "https://dehr.radiodns.ard.de/radiodns/spi/3.1/id/dehr.radiodns.ard.de/ebu374dehr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "mdr_jump",
+   "names": [
+    "MDR JUMP",
+    "MDR Jump",
+    "JUMP"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "jumpradio.de",
+     "mdrjump.de"
+    ],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284320/0/",
+     "/mdr-284320-0-hls/",
+     "/streams/284320-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu427demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu427demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 6
+   }
+  },
+  {
+   "key": "mdr_sputnik",
+   "names": [
+    "MDR SPUTNIK",
+    "MDR Sputnik",
+    "SPUTNIK"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "sputnik.de"
+    ],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284330/0/",
+     "/mdr-284330-0-hls/",
+     "/streams/284330-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu428demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu428demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "mdr_aktuell",
+   "names": [
+    "MDR AKTUELL",
+    "MDR Aktuell",
+    "MDR Info"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "mdraktuell.de"
+    ],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284340/0/",
+     "/mdr-284340-0-hls/",
+     "/streams/284340-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu429demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu429demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 24
+   }
+  },
+  {
+   "key": "mdr_kultur",
+   "names": [
+    "MDR KULTUR",
+    "MDR Kultur",
+    "MDR Figaro",
+    "MDR KULTUR - Das Radio"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284310/0/",
+     "/mdr-284310-0-hls/",
+     "/streams/284310-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu430demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu430demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 12
+   }
+  },
+  {
+   "key": "mdr_sachsen",
+   "names": [
+    "MDR SACHSEN",
+    "MDR Sachsen",
+    "MDR Sachsen Dresden",
+    "MDR Sachsenradio"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "sachsenradio.de"
+    ],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284280/0/",
+     "/mdr-284280-0-hls/",
+     "/streams/284280-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu431demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu431demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "mdr_sachsen_bautzen",
+   "names": [
+    "MDR Sachsen Bautzen",
+    "MDR SACHSEN Bautzen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284280/1/",
+     "/mdr-284280-1-hls/",
+     "/streams/284280-1_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu434demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu434demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "mdr_sachsen_chemnitz",
+   "names": [
+    "MDR Sachsen Chemnitz",
+    "MDR SACHSEN Chemnitz"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284280/2/",
+     "/mdr-284280-2-hls/",
+     "/streams/284280-2_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu433demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu433demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "mdr_sachsen_leipzig",
+   "names": [
+    "MDR Sachsen Leipzig",
+    "MDR SACHSEN Leipzig"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284280/3/",
+     "/mdr-284280-3-hls/",
+     "/streams/284280-3_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu432demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu432demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "mdr_sorbisch",
+   "names": [
+    "MDR Sachsen Sorbisches Programm",
+    "MDR Radijo Sakska",
+    "MDR SAKSKA Serbski rozhłós"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/990100/0/",
+     "/mdr-990100-0-hls/",
+     "/streams/990100-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu435demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu435demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "mdr_sachsen_anhalt",
+   "names": [
+    "MDR SACHSEN-ANHALT",
+    "MDR Sachsen-Anhalt",
+    "MDR Sachsen-Anhalt Magdeburg",
+    "MDR Sachen Anhalt"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284290/0/",
+     "/mdr-284290-0-hls/",
+     "/streams/284290-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu437demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu437demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 7
+   }
+  },
+  {
+   "key": "mdr_sachsen_anhalt_dessau",
+   "names": [
+    "MDR Sachsen-Anhalt Dessau",
+    "MDR SACHSEN-ANHALT Dessau"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284290/1/",
+     "/mdr-284290-1-hls/",
+     "/streams/284290-1_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu438demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu438demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 7
+   }
+  },
+  {
+   "key": "mdr_sachsen_anhalt_halle",
+   "names": [
+    "MDR Sachsen-Anhalt Halle",
+    "MDR SACHSEN-ANHALT Halle"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284290/2/",
+     "/mdr-284290-2-hls/",
+     "/streams/284290-2_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu448demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu448demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "mdr_sachsen_anhalt_stendal",
+   "names": [
+    "MDR Sachsen-Anhalt Stendal",
+    "MDR SACHSEN-ANHALT Stendal"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284290/3/",
+     "/mdr-284290-3-hls/",
+     "/streams/284290-3_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu439demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu439demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 7
+   }
+  },
+  {
+   "key": "mdr_thueringen",
+   "names": [
+    "MDR THÜRINGEN",
+    "MDR Thüringen",
+    "MDR Thüringen Mitte-West"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284300/0/",
+     "/mdr-284300-0-hls/",
+     "/streams/284300-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu440demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu440demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "mdr_thueringen_ost",
+   "names": [
+    "MDR Thüringen Ost",
+    "MDR THÜRINGEN Ost"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284300/1/",
+     "/mdr-284300-1-hls/",
+     "/streams/284300-1_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu441demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu441demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "mdr_thueringen_nord",
+   "names": [
+    "MDR Thüringen Nord",
+    "MDR THÜRINGEN Nord"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284300/2/",
+     "/mdr-284300-2-hls/",
+     "/streams/284300-2_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu442demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu442demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "mdr_thueringen_sued",
+   "names": [
+    "MDR Thüringen Süd",
+    "MDR THÜRINGEN Süd"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/284300/3/",
+     "/mdr-284300-3-hls/",
+     "/streams/284300-3_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu443demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu443demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "mdr_tweens",
+   "names": [
+    "MDR TWEENS",
+    "MDR Tweens"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/991101/0/",
+     "/mdr-991101-0-hls/",
+     "/streams/991101-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu444demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu444demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "mdr_schlagerwelt_sachsen",
+   "names": [
+    "MDR Schlagerwelt Sachsen",
+    "MDR SCHLAGERWELT Sachsen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/990801/0/",
+     "/mdr-990801-0-hls/",
+     "/streams/990801-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu445demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu445demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "mdr_schlagerwelt_sachsen_anhalt",
+   "names": [
+    "MDR Schlagerwelt Sachsen-Anhalt",
+    "MDR SCHLAGERWELT Sachsen-Anhalt",
+    "MDR Schlagerwelt"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/990701/0/",
+     "/mdr-990701-0-hls/",
+     "/streams/990701-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu446demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu446demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "mdr_schlagerwelt_thueringen",
+   "names": [
+    "MDR Schlagerwelt Thüringen",
+    "MDR SCHLAGERWELT Thüringen"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".cast.mdr.de",
+     ".sslcast.mdr.de",
+     "radio-hls.mdr.de",
+     "mdr-radio-hls.akamaized.net",
+     "avw.mdr.de",
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/mdr/990601/0/",
+     "/mdr-990601-0-hls/",
+     "/streams/990601-0_"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu447demdr",
+    "pi_url": "https://demdr.radiodns.ard.de/radiodns/spi/3.1/id/demdr.radiodns.ard.de/ebu447demdr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "rbb_888",
+   "names": [
+    "rbb 88.8",
+    "rbb88.8",
+    "RBB 88.8 Radio Berlin",
+    "Radio Berlin 88,8",
+    "rbb 88,8"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "rbb888.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/rbb/rbb888/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu449derbb",
+    "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu449derbb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "rbb_radio3",
+   "names": [
+    "radio3",
+    "radio3 vom rbb",
+    "rbbKultur",
+    "rbb Kultur",
+    "radiodrei"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "radiodrei.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/rbb/rbbkultur/",
+     "/rbb/radio3/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu450derbb",
+    "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu450derbb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 18
+   }
+  },
+  {
+   "key": "rbb_inforadio",
+   "names": [
+    "rbb24 Inforadio",
+    "Inforadio",
+    "Inforadio vom rbb",
+    "rbb INFOradio",
+    "rbb 24 Inforadio",
+    "InfoRadio Berlin"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "inforadio.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/rbb/inforadio/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu451derbb",
+    "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu451derbb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 7
+   }
+  },
+  {
+   "key": "antenne_brandenburg",
+   "names": [
+    "Antenne Brandenburg",
+    "Antenne Brandenburg vom rbb"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "antennebrandenburg.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/rbb/antennebrandenburg/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu452derbb",
+    "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu452derbb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 7
+   }
+  },
+  {
+   "key": "fritz",
+   "names": [
+    "Fritz",
+    "Fritz vom rbb",
+    "radio fritz"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "fritz.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/rbb/fritz/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu453derbb",
+    "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu453derbb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "radioeins",
+   "names": [
+    "radioeins",
+    "Radio Eins",
+    "radioeins vom rbb"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "radioeins.de"
+    ],
+    "stream_hosts": [
+     ".rndfnk.com"
+    ],
+    "stream_path_contains": [
+     "/rbb/radioeins/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu454derbb",
+    "pi_url": "https://derbb.radiodns.ard.de/radiodns/spi/3.1/id/derbb.radiodns.ard.de/ebu454derbb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "sr1",
+   "names": [
+    "SR 1",
+    "SR1",
+    "SR 1 Europawelle",
+    "SR1 Europawelle"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.sr.de",
+     "sr.audiostream.io"
+    ],
+    "stream_path_contains": [
+     "/sr/sr1/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu418desr",
+    "pi_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/id/desr.radiodns.ard.de/ebu418desr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 14
+   }
+  },
+  {
+   "key": "sr_kultur",
+   "names": [
+    "SR kultur",
+    "SR Kultur",
+    "SR 2",
+    "SR2",
+    "SR 2 KulturRadio"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.sr.de",
+     "sr.audiostream.io"
+    ],
+    "stream_path_contains": [
+     "/sr/sr2/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu419desr",
+    "pi_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/id/desr.radiodns.ard.de/ebu419desr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 18
+   }
+  },
+  {
+   "key": "sr3",
+   "names": [
+    "SR 3",
+    "SR3",
+    "SR 3 Saarlandwelle",
+    "SR3 Saarlandwelle"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.sr.de",
+     "sr.audiostream.io"
+    ],
+    "stream_path_contains": [
+     "/sr/sr3/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu420desr",
+    "pi_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/id/desr.radiodns.ard.de/ebu420desr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 18
+   }
+  },
+  {
+   "key": "antenne_saar",
+   "names": [
+    "Antenne Saar",
+    "AntenneSaar"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "liveradio.sr.de",
+     "sr.audiostream.io"
+    ],
+    "stream_path_contains": [
+     "/sr/as/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu421desr",
+    "pi_url": "https://desr.radiodns.ard.de/radiodns/spi/3.1/id/desr.radiodns.ard.de/ebu421desr/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 25
+   }
+  },
+  {
+   "key": "bremen_eins",
+   "names": [
+    "Bremen Eins",
+    "Bremen 1",
+    "Radio Bremen 1",
+    "Radio Bremen Eins"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "bremeneins.de"
+    ],
+    "stream_hosts": [
+     "icecast.radiobremen.de"
+    ],
+    "stream_path_contains": [
+     "/rb/bremeneins/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu422derb",
+    "pi_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/id/derb.radiodns.ard.de/ebu422derb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "bremen_zwei",
+   "names": [
+    "Bremen Zwei",
+    "Bremen 2",
+    "Radio Bremen 2",
+    "Radio Bremen Zwei"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "bremenzwei.de"
+    ],
+    "stream_hosts": [
+     "icecast.radiobremen.de"
+    ],
+    "stream_path_contains": [
+     "/rb/bremenzwei/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu423derb",
+    "pi_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/id/derb.radiodns.ard.de/ebu423derb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "bremen_vier",
+   "names": [
+    "Bremen Vier",
+    "Bremen 4",
+    "Radio Bremen 4",
+    "Radio Bremen Vier"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "bremenvier.de"
+    ],
+    "stream_hosts": [
+     "icecast.radiobremen.de"
+    ],
+    "stream_path_contains": [
+     "/rb/bremenvier/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu424derb",
+    "pi_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/id/derb.radiodns.ard.de/ebu424derb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "bremen_next",
+   "names": [
+    "Bremen NEXT",
+    "Bremen Next",
+    "Radio Bremen Next"
+   ],
+   "country": "DE",
+   "match": {
+    "homepage_hosts": [
+     "bremennext.de"
+    ],
+    "stream_hosts": [
+     "icecast.radiobremen.de"
+    ],
+    "stream_path_contains": [
+     "/rb/bremennext/"
+    ]
+   },
+   "provider": "ard_spi",
+   "params": {
+    "si_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "ebu425derb",
+    "pi_url": "https://derb.radiodns.ard.de/radiodns/spi/3.1/id/derb.radiodns.ard.de/ebu425derb/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 7
+   }
+  },
+  {
+   "key": "bbc_radio1",
+   "names": [
+    "BBC Radio 1",
+    "BBC Radio One"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_one/",
+     "/bbc_radio_one."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_one"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 17
+   }
+  },
+  {
+   "key": "bbc_1xtra",
+   "names": [
+    "BBC Radio 1Xtra",
+    "BBC 1Xtra",
+    "1Xtra"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_1xtra/",
+     "/bbc_1xtra."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_1xtra"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 20
+   }
+  },
+  {
+   "key": "bbc_radio1_dance",
+   "names": [
+    "BBC Radio 1 Dance"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_one_dance/",
+     "/bbc_radio_one_dance."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_one_dance"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 12
+   }
+  },
+  {
+   "key": "bbc_radio2",
+   "names": [
+    "BBC Radio 2",
+    "BBC Radio Two"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_two/",
+     "/bbc_radio_two."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_two"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 14
+   }
+  },
+  {
+   "key": "bbc_radio3",
+   "names": [
+    "BBC Radio 3",
+    "BBC Radio Three"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_three/",
+     "/bbc_radio_three."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_three"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 12
+   }
+  },
+  {
+   "key": "bbc_radio4",
+   "names": [
+    "BBC Radio 4",
+    "BBC Radio Four",
+    "BBC Radio 4 FM"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_fourfm/",
+     "/bbc_radio_fourfm."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_fourfm"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 40
+   }
+  },
+  {
+   "key": "bbc_radio4_extra",
+   "names": [
+    "BBC Radio 4 Extra",
+    "BBC Radio Four Extra"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_four_extra/",
+     "/bbc_radio_four_extra."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_four_extra"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 55
+   }
+  },
+  {
+   "key": "bbc_5live",
+   "names": [
+    "BBC Radio 5 Live",
+    "BBC Radio 5",
+    "BBC 5 Live",
+    "BBC Radio Five Live"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_five_live/",
+     "/bbc_radio_five_live."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_five_live"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 12
+   }
+  },
+  {
+   "key": "bbc_5live_sports_extra",
+   "names": [
+    "BBC Radio 5 Sports Extra",
+    "BBC Radio 5 Live Sports Extra",
+    "5 Sports Extra"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_five_live_sports_extra/",
+     "/bbc_radio_five_live_sports_extra."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_five_live_sports_extra"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "bbc_6music",
+   "names": [
+    "BBC Radio 6 Music",
+    "BBC 6 Music",
+    "BBC 6Music",
+    "6 Music"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_6music/",
+     "/bbc_6music."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_6music"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 15
+   }
+  },
+  {
+   "key": "bbc_asian_network",
+   "names": [
+    "BBC Asian Network"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_asian_network/",
+     "/bbc_asian_network."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_asian_network"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 21
+   }
+  },
+  {
+   "key": "bbc_world_service",
+   "names": [
+    "BBC World Service",
+    "BBC World Service English",
+    "World Service"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_world_service/",
+     "/bbc_world_service."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_world_service"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 80
+   }
+  },
+  {
+   "key": "bbc_scotland",
+   "names": [
+    "BBC Radio Scotland"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_scotland_fm/",
+     "/bbc_radio_scotland_fm."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_scotland_fm"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "bbc_wales",
+   "names": [
+    "BBC Radio Wales"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_wales_fm/",
+     "/bbc_radio_wales_fm."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_wales_fm"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 14
+   }
+  },
+  {
+   "key": "bbc_cymru",
+   "names": [
+    "BBC Radio Cymru"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_cymru/",
+     "/bbc_radio_cymru."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_cymru"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 13
+   }
+  },
+  {
+   "key": "bbc_ulster",
+   "names": [
+    "BBC Radio Ulster"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_radio_ulster/",
+     "/bbc_radio_ulster."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_radio_ulster"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 21
+   }
+  },
+  {
+   "key": "bbc_london",
+   "names": [
+    "BBC Radio London",
+    "BBC London"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".bbcmedia.co.uk",
+     "as-hls-ww-live.akamaized.net",
+     "as-hls-uk-live.akamaized.net",
+     "as-hls-ww.live.cf.md.bbci.co.uk",
+     "as-hls-uk.live.cf.md.bbci.co.uk",
+     "a.files.bbci.co.uk"
+    ],
+    "stream_path_contains": [
+     "/bbc_london/",
+     "/bbc_london."
+    ]
+   },
+   "provider": "bbc_rms",
+   "params": {
+    "service": "bbc_london"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "orf_oe1",
+   "names": [
+    "Ö1",
+    "OE1",
+    "ORF Ö1",
+    "ORF OE1",
+    "Österreich 1",
+    "Ö1 ORF"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "oe1.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/oe1-q",
+     "/u/oe1/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "oe1"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 52
+   }
+  },
+  {
+   "key": "orf_oe3",
+   "names": [
+    "Ö3",
+    "OE3",
+    "Hitradio Ö3",
+    "ORF Hitradio Ö3",
+    "ORF Ö3"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "oe3.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/oe3-q",
+     "/u/oe3/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "oe3"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "orf_fm4",
+   "names": [
+    "FM4",
+    "ORF FM4",
+    "FM4 ORF"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "fm4.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/fm4-q",
+     "/u/fm4/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "fm4"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 12
+   }
+  },
+  {
+   "key": "orf_wien",
+   "names": [
+    "Radio Wien",
+    "ORF Radio Wien"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "wien.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/wie-q",
+     "/u/wie/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "wie"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "orf_noe",
+   "names": [
+    "Radio Niederösterreich",
+    "ORF Radio Niederösterreich",
+    "Radio NÖ",
+    "ORF Radio NÖ"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "noe.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/noe-q",
+     "/u/noe/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "noe"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "orf_bgl",
+   "names": [
+    "Radio Burgenland",
+    "ORF Radio Burgenland"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "burgenland.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/bgl-q",
+     "/u/bgl/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "bgl"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "orf_ooe",
+   "names": [
+    "Radio Oberösterreich",
+    "ORF Radio Oberösterreich",
+    "Radio OÖ"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "ooe.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/ooe-q",
+     "/u/ooe/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "ooe"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "orf_sbg",
+   "names": [
+    "Radio Salzburg",
+    "ORF Radio Salzburg",
+    "ORF - Radio Salzburg"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "salzburg.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/sbg-q",
+     "/u/sbg/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "sbg"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "orf_ktn",
+   "names": [
+    "Radio Kärnten",
+    "ORF Radio Kärnten"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "kaernten.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/ktn-q",
+     "/u/ktn/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "ktn"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "orf_stm",
+   "names": [
+    "Radio Steiermark",
+    "ORF Radio Steiermark"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "steiermark.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/stm-q",
+     "/u/stm/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "stm"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  },
+  {
+   "key": "orf_tir",
+   "names": [
+    "Radio Tirol",
+    "ORF Radio Tirol",
+    "ORF Tirol"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "tirol.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/tir-q",
+     "/u/tir/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "tir"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "orf_vbg",
+   "names": [
+    "Radio Vorarlberg",
+    "ORF Radio Vorarlberg"
+   ],
+   "country": "AT",
+   "match": {
+    "homepage_hosts": [
+     "vorarlberg.orf.at"
+    ],
+    "stream_hosts": [
+     ".ors-shoutcast.at",
+     ".mdn.ors.at"
+    ],
+    "stream_path_contains": [
+     "/vbg-q",
+     "/u/vbg/"
+    ]
+   },
+   "provider": "orf_audioapi",
+   "params": {
+    "channel": "vbg"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "global_classicfm",
+   "names": [
+    "Classic FM",
+    "Classic FM UK",
+    "ClassicFM"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [
+     "classicfm.com"
+    ],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/classicfm/",
+     "/classicfmmp3/",
+     "/classicfmhd/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "classicfm",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/classicfm/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "global_capital_uk",
+   "names": [
+    "Capital",
+    "Capital UK",
+    "Capital FM",
+    "Capital FM UK"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/capitaluk/",
+     "/capitalukmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "capitaluk",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/capitaluk/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_capital_london",
+   "names": [
+    "Capital London",
+    "Capital FM London"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/capital/",
+     "/capitalmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "capitallondon",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/capitallondon/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_capital_xtra",
+   "names": [
+    "Capital XTRA",
+    "Capital Xtra UK",
+    "Capital XTRA UK"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/capitalxtranational/",
+     "/capitalxtranationalmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "capitalxtrauk",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/capitalxtrauk/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_heart_uk",
+   "names": [
+    "Heart",
+    "Heart UK",
+    "Heart FM"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/heartuk/",
+     "/heartukmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "heartuk",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/heartuk/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_heart_london",
+   "names": [
+    "Heart London",
+    "Heart FM London"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/heartlondon/",
+     "/heartlondonmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "heartlondon",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/heartlondon/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_lbc_uk",
+   "names": [
+    "LBC",
+    "LBC UK",
+    "LBC Radio"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [
+     "lbc.co.uk"
+    ],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/lbcuk/",
+     "/lbcukmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "lbcuk",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/lbcuk/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "global_lbc_london",
+   "names": [
+    "LBC London"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/lbclondon/",
+     "/lbclondonmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "lbclondon",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/lbclondon/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "global_radiox_uk",
+   "names": [
+    "Radio X",
+    "Radio X UK"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [
+     "radiox.co.uk"
+    ],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/radioxuk/",
+     "/radioxukmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "radioxuk",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/radioxuk/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_radiox_london",
+   "names": [
+    "Radio X London"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/radioxlondon/",
+     "/radioxlondonmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "radioxlondon",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/radioxlondon/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_smooth_uk",
+   "names": [
+    "Smooth",
+    "Smooth UK",
+    "Smooth Radio",
+    "Smooth Radio UK"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [
+     "smoothradio.com"
+    ],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/smoothuk/",
+     "/smoothukmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "smoothuk",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/smoothuk/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_smooth_london",
+   "names": [
+    "Smooth London",
+    "Smooth Radio London"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/smoothlondon/",
+     "/smoothlondonmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "smoothlondon",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/smoothlondon/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "global_gold_uk",
+   "names": [
+    "Gold",
+    "Gold Radio",
+    "Gold Radio UK",
+    "Gold UK"
+   ],
+   "country": "GB",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     ".musicradio.com",
+     "icecast.thisisdax.com"
+    ],
+    "stream_path_contains": [
+     "/gold/",
+     "/goldmp3/"
+    ]
+   },
+   "provider": "global_spi",
+   "params": {
+    "si_url": "https://epg.musicradio.com/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "goldlondon",
+    "pi_url": "https://epg.musicradio.com/radiodns/spi/3.1/id/rdns.musicradio.com/goldlondon/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 7
+   }
+  },
+  {
+   "key": "npo_radio1",
+   "names": [
+    "NPO Radio 1",
+    "NPO Radio 1 NL"
+   ],
+   "country": "NL",
+   "match": {
+    "homepage_hosts": [
+     "nporadio1.nl",
+     "radio1.nl"
+    ],
+    "stream_hosts": [
+     "icecast.omroep.nl"
+    ],
+    "stream_path_contains": [
+     "/radio1-bb-",
+     "/radio1-sb-"
+    ]
+   },
+   "provider": "npo_spi",
+   "params": {
+    "si_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "nporadio1",
+    "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/nporadio1/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 16
+   }
+  },
+  {
+   "key": "npo_radio2",
+   "names": [
+    "NPO Radio 2",
+    "NPO 2"
+   ],
+   "country": "NL",
+   "match": {
+    "homepage_hosts": [
+     "nporadio2.nl"
+    ],
+    "stream_hosts": [
+     "icecast.omroep.nl"
+    ],
+    "stream_path_contains": [
+     "/radio2-bb-",
+     "/radio2-sb-"
+    ]
+   },
+   "provider": "npo_spi",
+   "params": {
+    "si_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "nporadio2",
+    "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/nporadio2/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "npo_3fm",
+   "names": [
+    "NPO 3FM",
+    "3FM"
+   ],
+   "country": "NL",
+   "match": {
+    "homepage_hosts": [
+     "npo3fm.nl"
+    ],
+    "stream_hosts": [
+     "icecast.omroep.nl"
+    ],
+    "stream_path_contains": [
+     "/3fm-bb-",
+     "/3fm-sb-"
+    ]
+   },
+   "provider": "npo_spi",
+   "params": {
+    "si_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "npo3fm",
+    "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/npo3fm/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "npo_klassiek",
+   "names": [
+    "NPO Klassiek",
+    "NPO Radio 4"
+   ],
+   "country": "NL",
+   "match": {
+    "homepage_hosts": [
+     "nporadio4.nl",
+     "npoklassiek.nl"
+    ],
+    "stream_hosts": [
+     "icecast.omroep.nl"
+    ],
+    "stream_path_contains": [
+     "/radio4-bb-",
+     "/radio4-sb-"
+    ]
+   },
+   "provider": "npo_spi",
+   "params": {
+    "si_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "nporadio4",
+    "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/nporadio4/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 11
+   }
+  },
+  {
+   "key": "npo_radio5",
+   "names": [
+    "NPO Radio 5"
+   ],
+   "country": "NL",
+   "match": {
+    "homepage_hosts": [
+     "nporadio5.nl"
+    ],
+    "stream_hosts": [
+     "icecast.omroep.nl"
+    ],
+    "stream_path_contains": [
+     "/radio5-bb-",
+     "/radio5-sb-"
+    ]
+   },
+   "provider": "npo_spi",
+   "params": {
+    "si_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "nporadio5",
+    "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/nporadio5/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "npo_blend",
+   "names": [
+    "NPO Blend",
+    "NPO BLEND"
+   ],
+   "country": "NL",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "icecast.omroep.nl"
+    ],
+    "stream_path_contains": [
+     "/npoblend-"
+    ]
+   },
+   "provider": "npo_spi",
+   "params": {
+    "si_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "npoblend",
+    "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/npoblend/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 7
+   }
+  },
+  {
+   "key": "npo_funx",
+   "names": [
+    "NPO FunX",
+    "FunX",
+    "NPO FunX NL"
+   ],
+   "country": "NL",
+   "match": {
+    "homepage_hosts": [
+     "funx.nl"
+    ],
+    "stream_hosts": [
+     "icecast.omroep.nl"
+    ],
+    "stream_path_contains": [
+     "/funx-bb-",
+     "/funx-sb-"
+    ]
+   },
+   "provider": "npo_spi",
+   "params": {
+    "si_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/SI.xml",
+    "service_identifier": "npofunx",
+    "pi_url": "https://npo.radiodns.metadata.radio/radiodns/spi/3.1/id/npo.radiodns.metadata.radio/npofunx/{date}_PI.xml"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 9
+   }
+  },
+  {
+   "key": "azuracast_bgp_west_coast",
+   "names": [
+    "West Coast – G-Funk & Hip-Hop",
+    "West Coast"
+   ],
+   "country": "",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "r.bgp.rodeo"
+    ],
+    "stream_path_contains": [
+     "/listen/west_coast/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "r.bgp.rodeo",
+    "shortcode": "west_coast",
+    "url": "https://r.bgp.rodeo/api/station/west_coast/schedule"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "azuracast_isekoi_chill",
+   "names": [
+    "ISEKOI Radio | Chill Zone",
+    "ISEKOI Radio Chill Zone"
+   ],
+   "country": "",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "public.isekoi-radio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/chill/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "public.isekoi-radio.com",
+    "shortcode": "chill",
+    "url": "https://public.isekoi-radio.com/api/station/chill/schedule"
+   },
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  }
+ ]
+}

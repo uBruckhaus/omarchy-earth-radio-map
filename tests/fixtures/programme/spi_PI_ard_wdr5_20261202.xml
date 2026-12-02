@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<epg xmlns="http://www.worlddab.org/schemas/spi/31" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.worlddab.org/schemas/spi/31 http://www.worlddab.org/schemas/spi/31/spi_31.xsd">
+  <schedule creationTime="2026-12-02T12:56:15+01:00" originator="WDR.de">
+    <scope startTime="2026-12-02T00:00:00+01:00" stopTime="2026-12-03T00:00:00+01:00">
+      <serviceScope id="dab:de0.10ec.d395.0"/>
+      <serviceScope id="http://wdr-wdr5-live.icecast.wdr.de/wdr/wdr5/live/mp3/128/stream.mp3"/>
+    </scope>
+    <programme id="crid://WDR.de/WDR+5/10627189" shortId="10627189">
+      <mediumName><![CDATA[WDR aktuell]]></mediumName>
+      <location>
+        <time time="2026-12-02T06:00:00+01:00" duration="PT5M" actualTime="2026-12-02T06:00:00+01:00" actualDuration="PT5M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription><![CDATA[WDR aktuell liefert die Nachrichten aus Nordrhein-Westfalen, Deutschland und der Welt. Aktuelle Informationen aus Politik, Wirtschaft, Kultur und Weltgeschehen,...]]></shortDescription>
+      </mediaDescription>
+    </programme>
+    <programme id="crid://WDR.de/WDR+5/10627190" shortId="10627190">
+      <mediumName><![CDATA[Morgenecho]]></mediumName>
+      <location>
+        <time time="2026-12-02T06:05:00+01:00" duration="PT3H40M" actualTime="2026-12-02T06:05:00+01:00" actualDuration="PT3H40M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription><![CDATA[Moderation: Uwe Schulz]]></shortDescription>
+      </mediaDescription>
+    </programme>
+    <programme id="crid://WDR.de/WDR+5/10627202" shortId="10627202">
+      <mediumName><![CDATA[WDR 5 Quarks - W]]></mediumName>
+      <longName><![CDATA[WDR 5 Quarks - Wissenschaft und mehr]]></longName>
+      <location>
+        <time time="2026-12-02T15:05:00+01:00" duration="PT1H55M" actualTime="2026-12-02T15:05:00+01:00" actualDuration="PT1H55M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription><![CDATA[Moderation: Shanli Anwar]]></shortDescription>
+      </mediaDescription>
+    </programme>
+    <programme id="crid://WDR.de/WDR+5/10627214" shortId="10627214">
+      <mediumName><![CDATA[WDR aktuell]]></mediumName>
+      <location>
+        <time time="2026-12-02T22:00:00+01:00" duration="PT3M" actualTime="2026-12-02T22:00:00+01:00" actualDuration="PT3M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription><![CDATA[WDR aktuell liefert die Nachrichten aus Nordrhein-Westfalen, Deutschland und der Welt. Aktuelle Informationen aus Politik, Wirtschaft, Kultur und Weltgeschehen,...]]></shortDescription>
+      </mediaDescription>
+    </programme>
+    <programme id="crid://WDR.de/WDR+5/10627215" shortId="10627215">
+      <mediumName><![CDATA[ARD Infonacht]]></mediumName>
+      <location>
+        <time time="2026-12-02T22:03:00+01:00" duration="PT7H57M" actualTime="2026-12-02T22:03:00+01:00" actualDuration="PT7H57M"/>
+      </location>
+      <mediaDescription>
+        <shortDescription><![CDATA[Darin: 
+zur vollen Stunde WDR aktuell]]></shortDescription>
+      </mediaDescription>
+    </programme>
+  </schedule>
+</epg>

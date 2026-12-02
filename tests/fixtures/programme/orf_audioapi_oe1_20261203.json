@@ -1,0 +1,272 @@
+[
+ {
+  "href": "https://audioapi.orf.at/oe1/api/json/4.0/broadcast/851885/20261203",
+  "station": "oe1",
+  "entity": "Broadcast",
+  "id": 252124,
+  "broadcastDay": 20261203,
+  "programKey": "851885",
+  "program": "6",
+  "programTitle": null,
+  "title": "Ö1 Frühjournal",
+  "subtitle": null,
+  "ressort": "journale",
+  "state": "S",
+  "isOnDemand": true,
+  "isGeoProtected": false,
+  "isAdFree": false,
+  "start": 1796274000000,
+  "startISO": "2026-12-03T06:00:00+01:00",
+  "startOffset": -3600000,
+  "scheduledStart": 1796274000000,
+  "scheduledStartISO": "2026-12-03T06:00:00+01:00",
+  "scheduledStartOffset": -3600000,
+  "end": 1796274600000,
+  "endISO": "2026-12-03T06:10:00+01:00",
+  "endOffset": -3600000,
+  "scheduledEnd": 1796274600000,
+  "scheduledEndISO": "2026-12-03T06:10:00+01:00",
+  "scheduledEndOffset": -3600000,
+  "niceTime": 1796274000000,
+  "niceTimeISO": "2026-12-03T06:00:00+01:00",
+  "niceTimeOffset": -3600000,
+  "description": null,
+  "pressRelease": "<p><a href=\"https://sound.orf.at/podcast/oe1/oe1-journale\">Journal-Podcast abonnieren</a></p>",
+  "akm": "",
+  "moderator": null,
+  "url": "https://oe1.orf.at/journal",
+  "urlText": "Ö1 Frühjournal",
+  "images": [
+   {
+    "alt": "Ö1 Journale",
+    "mode": "external",
+    "text": "Ö1 Journale",
+    "category": "imgprog-fallback",
+    "hashCode": 1286911497,
+    "versions": [
+     {
+      "path": "https://oe1.orf.at/i/header_retina/d/journale.jpg",
+      "width": 1750,
+      "hashCode": 547444647
+     },
+     {
+      "path": "https://oe1.orf.at/i/square/d/journale.jpg",
+      "width": 984,
+      "hashCode": 2011015477
+     },
+     {
+      "path": "https://oe1.orf.at/i/header/d/journale.jpg",
+      "width": 875,
+      "hashCode": 767296580
+     }
+    ],
+    "copyright": "ORF"
+   }
+  ],
+  "tags": [],
+  "oe1tags": []
+ },
+ {
+  "href": "https://audioapi.orf.at/oe1/api/json/4.0/broadcast/851886/20261203",
+  "station": "oe1",
+  "entity": "Broadcast",
+  "id": 252125,
+  "broadcastDay": 20261203,
+  "programKey": "851886",
+  "program": "4",
+  "programTitle": null,
+  "title": "Guten Morgen mit Ö1",
+  "subtitle": "<p>Durch die Sendung führt Till Köppel. Die Musikauswahl stammt von Martina Stummer.</p>",
+  "ressort": "musik",
+  "state": "S",
+  "isOnDemand": true,
+  "isGeoProtected": false,
+  "isAdFree": false,
+  "start": 1796274600000,
+  "startISO": "2026-12-03T06:10:00+01:00",
+  "startOffset": -3600000,
+  "scheduledStart": 1796274600000,
+  "scheduledStartISO": "2026-12-03T06:10:00+01:00",
+  "scheduledStartOffset": -3600000,
+  "end": 1796277420000,
+  "endISO": "2026-12-03T06:57:00+01:00",
+  "endOffset": -3600000,
+  "scheduledEnd": 1796277420000,
+  "scheduledEndISO": "2026-12-03T06:57:00+01:00",
+  "scheduledEndOffset": -3600000,
+  "niceTime": 1796274600000,
+  "niceTimeISO": "2026-12-03T06:10:00+01:00",
+  "niceTimeOffset": -3600000,
+  "description": null,
+  "pressRelease": null,
+  "akm": "Komponist/Komponistin: Johann Friedrich Fasch<br/>Titel: Concerto à 8 in D-Dur FWV Leitung: D1  \"Trompetenkonzert\"<br/>*  Allegro - 1.Satz<br/>Titel: Concerto à 8 in D-Dur FWV Leitung: D1  \"Trompetenkonzert\"<br/>Solist/Solistin: Mark Bennett /Trompete<br/>Solist/Solistin: Paul Goodwin /Oboe I<br/>Solist/Solistin: Lorraine Wood /Oboe II<br/>Orchester: The English Concert<br/>Länge: 02:13 min<br/>Label: DG 4828278<br/><br/>Komponist/Komponistin: James Lord Pierpont<br/>Bearbeiter/Bearbeiterin: Bernhard Macheiner<br/>Titel: Jingle Bells Rock / Bearbeitung für Trompetenensemble<br/>Titel: Jingle Bells Rock / Bearbeitung für Trompetenensemble<br/>Solist/Solistin: Leonhard Leeb /Trompete<br/>Solist/Solistin: Gernot Kahofer /Trompete<br/>Solist/Solistin: Manuel Lichtenwöhrer /Trompete<br/>Solist/Solistin: Thomas Mair /Percussion<br/>Solist/Solistin: Bernhard Macheiner /Orgel<br/>Länge: 02:23 min<br/>Label: Ars Produktion ARS38292<br/><br/>Komponist/Komponistin: Ludwig van Beethoven/1770 - 1827<br/>Vorlage: August von Kotzebue<br/>Titel: Türkischer Marsch (Marcia alla turca) aus \"Die Ruinen von Athen\" op.113, Musik zu Kotzebues Festspiel<br/>Titel: Türkischer Marsch (Marcia Alla Turca) Aus \"Die Ruinen Von Athen\" Op.113, Musik Zu Kotzebues Festspie<br/>Orchester: ORF Radio Symphonieorchester Wien<br/>Leitung: Dennis Russell Davies<br/>Länge: 02:08 min<br/>Label: ORF RSO CD 001 Promotion CD<br/><br/>Komponist/Komponistin: Wolfgang Amadeus Mozart/1756 - 1791<br/>Bearbeiter/Bearbeiterin: Edvard Grieg/1843 - 1907<br/>Titel: Sonate für Klavier Nr.16 in C-Dur KV 545 / Bearbeitung für 2 Klaviere < frei ergänzte Begleitung eines zweiten Klaviers v.E.Grieg ><br/>*  Allegro - 1.Satz<br/>Populartitel: Sonata facile<br/>Titel: Sonate für Klavier Nr.16 in C-Dur KV 545 / Bearbeitung für 2 Klaviere < frei ergänzte Begleitung<br/>Solist/Solistin: Martha Argerich /Klavier<br/>Solist/Solistin: Piotr Anderszewski /Klavier<br/>Länge: 04:41 min<br/>Label: EMI Classics 3584722 (3 CD)<br/><br/>Komponist/Komponistin: Alexander Glasunow/1865 - 1936<br/>Titel: Symphonie Nr.5 in B-Dur op.55<br/>*  Scherzo - 2.Satz<br/>Titel: Symphonie Nr.5 in B-Dur op.55<br/>Orchester: Philharmonia Orchestra<br/>Leitung: Yondani Butt<br/>Länge: 04:41 min<br/>Label: ASV CD DCA 1051<br/><br/>Komponist/Komponistin: Florence Price<br/>Bearbeiter/Bearbeiterin: Wolfgang Döner /Arrangement<br/>Gesamttitel: Neujahrskonzert 2026 <br/>Titel: Rainbow Waltz / Bearbeitung für Orchester von Wolfgang Dörner<br/>Gesamttitel: Neujahrskonzert 2026<br/>Orchester: Wiener Philharmoniker<br/>Leitung: Yannick Nézet-Séguin<br/>Länge: 03:25 min<br/>Label: Sony Classical 19802996662<br/><br/>Komponist/Komponistin: Antonio Vivaldi<br/>Titel: Concerto für Violine, Streicher und B.c. in E-Dur RV 271, \"L'Amoroso\"<br/>*  Allegro - 3.Satz<br/>Titel: Concerto für Violine, Streicher und B.c. in E-Dur RV 271, \"L'Amoroso\"<br/>Solist/Solistin: Rachel Podger /Violine<br/>Ausführende: Brecon/Baroque<br/>Leitung: Rachel Podger<br/>Länge: 03:33 min<br/>Label: Channel Classics CCSSA40318<br/><br/>Komponist/Komponistin: Maddalena Laura Lombardini Sirmen<br/>Titel: Streichquartett Nr.4 in B-Dur op.3/4<br/>*  Minuetto - 2.Satz<br/>Titel: Streichquartett Nr.4 in B-Dur op.3/4<br/>Ausführende: Lombardini Quartett<br/>Ausführender/Ausführende: Elisabeth Wiesbauer /Violine<br/>Ausführender/Ausführende: Gloria Ternes /Violine<br/>Ausführender/Ausführende: Rosi Haberl /Viola<br/>Ausführender/Ausführende: Cecilia Sipos /Violoncello<br/>Länge: 02:00 min<br/>Label: cpo 555 4882<br/><br/>Komponist/Komponistin: Leopold Mozart/1719 - 1787<br/>Titel: Musikalische Schlittenfahrt - für Orchester<br/>Titel: Musikalische Schlittenfahrt - Für Orchester<br/>Orchester: INSO Lemberg<br/>Leitung: Gunhard Mattes<br/>Länge: 03:41 min<br/>Label: Novalis 1501832<br/><br/>Komponist/Komponistin: Cecile Chaminade/1857 - 1944<br/>Titel: Pierrette, op.41 < Air de ballet > für Klavier : Allegretto<br/>Titel: Pierrette, op.41 < Air de ballet > für Klavier : Allegretto<br/>Solist/Solistin: Eric Parkin /Klavier<br/>Länge: 02:39 min<br/>Label: Chandos CHAN 8888<br/><br/>Komponist/Komponistin: Peter Iljitsch Tschaikowsky/1840 - 1893<br/>Bearbeiter/Bearbeiterin: Alexander Gauk /Arrangement/1893 - 1963<br/>Titel: DIE JAHRESZEITEN op.37a - 12 Charakterstücke für Klavier / Bearbeitung für Orchester<br/>*  Nr.12 Dezember : Weihnachten - Tempo di valse<br/>Anderssprachiger Titel: Wremena goda<br/>Titel: DIE JAHRESZEITEN op.37a - 12 Charakterstücke für Klavier / Bearbeitung für Orchester<br/>Orchester: Detroit Symphony Orchestra<br/>Leitung: Neeme Järvi<br/>Länge: 04:37 min<br/>Label: Chandos CHAN 9514",
+  "moderator": "Till Köppel; Martina Stummer",
+  "url": "https://oe1.orf.at/gutenmorgen",
+  "urlText": "Guten Morgen mit Ö1",
+  "images": [
+   {
+    "alt": "Till Köppel im Ö1 Studio mit einem Wecker",
+    "mode": "external",
+    "text": "Ö1 Sendungsbild",
+    "category": "imgprog",
+    "hashCode": 349666493,
+    "versions": [
+     {
+      "path": "https://oe1.orf.at/i/header_retina/31/8f/318ffd19d40e04bdbaf485e58b64df0564d54054.jpg",
+      "width": 1750,
+      "hashCode": 978659246
+     },
+     {
+      "path": "https://oe1.orf.at/i/square/31/8f/318ffd19d40e04bdbaf485e58b64df0564d54054.jpg",
+      "width": 984,
+      "hashCode": 1533785540
+     },
+     {
+      "path": "https://oe1.orf.at/i/header/31/8f/318ffd19d40e04bdbaf485e58b64df0564d54054.jpg",
+      "width": 875,
+      "hashCode": 309758411
+     }
+    ],
+    "copyright": "ORF/JOSEPH SCHIMMER"
+   }
+  ],
+  "tags": [],
+  "oe1tags": []
+ },
+ {
+  "href": "https://audioapi.orf.at/oe1/api/json/4.0/broadcast/851892/20261203",
+  "station": "oe1",
+  "entity": "Broadcast",
+  "id": 252131,
+  "broadcastDay": 20261203,
+  "programKey": "851892",
+  "program": "10",
+  "programTitle": "Vom Leben der Natur",
+  "title": "Bodenschutz als zentrales Anliegen",
+  "subtitle": "<p>Die Projektleiterin Ulrike Feichtinger vom Klimabündnis Österreich spricht über die kurzen Wege in lebendigen Ortskernen.</p>",
+  "ressort": "wissen",
+  "state": "S",
+  "isOnDemand": true,
+  "isGeoProtected": false,
+  "isAdFree": false,
+  "start": 1796284500000,
+  "startISO": "2026-12-03T08:55:00+01:00",
+  "startOffset": -3600000,
+  "scheduledStart": 1796284500000,
+  "scheduledStartISO": "2026-12-03T08:55:00+01:00",
+  "scheduledStartOffset": -3600000,
+  "end": 1796284800000,
+  "endISO": "2026-12-03T09:00:00+01:00",
+  "endOffset": -3600000,
+  "scheduledEnd": 1796284800000,
+  "scheduledEndISO": "2026-12-03T09:00:00+01:00",
+  "scheduledEndOffset": -3600000,
+  "niceTime": 1796284500000,
+  "niceTimeISO": "2026-12-03T08:55:00+01:00",
+  "niceTimeOffset": -3600000,
+  "description": "<p>Wer durch die Lande fährt, bemerkt in den Ortschaften meistens eines: sie sind leer. Es sind kaum Menschen unterwegs. An den Ortsrändern wiederum spielt es sich ab: Fachmarktzentren, Supermärkte, Betriebsstätten. Sukzessive fressen sich Gebäude und Straßen in die Landschaft. Wertvoller natürlicher Boden geht verloren. </p><p>In Österreich werden pro Tag 6,5 Hektar gewachsener Boden verbraucht, teilweise sogar versiegelt. Das kann so nicht weitergehen, hat sich die Klimabündnis GmbH gedacht und als Gegenmodell das Projekt Kernstück entwickelt. Da geht es um Ortszentren. Statt draußen vor der Stadt Flächen für Straßen und Gebäude zu verschwenden, zeigen ein paar Gemeinden wie sie ihre Zentren stärken. </p><p>Am Westufer des Obertrumer Sees liegt die Salzburger Gemeinde Seeham. Sie hat für ihr Gemeindezentrum einen alten verfallenden Bauernhof mitten im Ort restauriert. Die Weinviertler Gemeinde Zellerndorf hat eine aufgelassene Ziegelfabrik revitalisiert. Villach wiederum hat sein Ortszentrum mit Bäumen schattiger gemacht und Gallneukirchen im Mühlviertel u.a. Schmetterlingswiesen angelegt.</p><p>Bodenschutz hat viel mit menschlichen Beziehungen zu tun, resümiert die Projektverantwortliche Ulrike Feichtinger vom Klimabündnis Österreich. Das dokumentiert auch der Film Kernstück.</p>",
+  "pressRelease": "<p>Gesprächspartnerin:<br/>DIin Dr.in Ulrike Feichtinger, Projektleiterin,Klimabündnis GmbH<br/><a href=\"https://www.klimabuendnis.at/ansprechperson/di-dr-in-ulrike-feichtinger/ \">Ulrike Feichtinger</a></p><p>Im Internet ist der rund einstündige<br/>[www.bodenbuendnis.at/kernstueck/ Film Kernstück]<br/>zu sehen; er wird für Vorführungen auch verliehen.<br/><a href=\"https://www.bmluk.gv.at/service/veranstaltungen/landwirtschaft/weltbodentag.html\">Internationaler Weltbodentag</a> am 5. Dezember.</p><p><a href=\"https://sound.orf.at/podcast/oe1/oe1-vom-leben-der-natur\">Podcast abonnieren</a></p>",
+  "akm": "",
+  "moderator": "Ilse Huber",
+  "url": "https://oe1.orf.at/vomlebendernatur",
+  "urlText": "Vom Leben der Natur",
+  "images": [
+   {
+    "alt": "Luftaufnahme (Drohnenaufnahme) der Gemeinde Hof bei Salzburg",
+    "mode": "external",
+    "text": "Ö1 Sendungsbild",
+    "category": "imgprog",
+    "hashCode": 748090487,
+    "versions": [
+     {
+      "path": "https://oe1.orf.at/i/header_retina/29/52/29520ce32a61658c0d092bfc29c7d9e13f6130d6.jpg",
+      "width": 1750,
+      "hashCode": 1515260212
+     },
+     {
+      "path": "https://oe1.orf.at/i/square/29/52/29520ce32a61658c0d092bfc29c7d9e13f6130d6.jpg",
+      "width": 984,
+      "hashCode": 997184574
+     },
+     {
+      "path": "https://oe1.orf.at/i/header/29/52/29520ce32a61658c0d092bfc29c7d9e13f6130d6.jpg",
+      "width": 875,
+      "hashCode": 846359377
+     }
+    ],
+    "copyright": "APA-IMAGES/LAURIN CHRISTL"
+   }
+  ],
+  "tags": [],
+  "oe1tags": [
+   "Nachhaltig leben"
+  ]
+ },
+ {
+  "href": "https://audioapi.orf.at/oe1/api/json/4.0/broadcast/851930/20261203",
+  "station": "oe1",
+  "entity": "Broadcast",
+  "id": 252169,
+  "broadcastDay": 20261203,
+  "programKey": "851930",
+  "program": "314",
+  "programTitle": null,
+  "title": "Ö1 Nachtmusik",
+  "subtitle": null,
+  "ressort": "musik",
+  "state": "S",
+  "isOnDemand": true,
+  "isGeoProtected": false,
+  "isAdFree": false,
+  "start": 1796356980000,
+  "startISO": "2026-12-04T05:03:00+01:00",
+  "startOffset": -3600000,
+  "scheduledStart": 1796356980000,
+  "scheduledStartISO": "2026-12-04T05:03:00+01:00",
+  "scheduledStartOffset": -3600000,
+  "end": 1796360400000,
+  "endISO": "2026-12-04T06:00:00+01:00",
+  "endOffset": -3600000,
+  "scheduledEnd": 1796360400000,
+  "scheduledEndISO": "2026-12-04T06:00:00+01:00",
+  "scheduledEndOffset": -3600000,
+  "niceTime": 1796356980000,
+  "niceTimeISO": "2026-12-04T05:03:00+01:00",
+  "niceTimeOffset": -3600000,
+  "description": null,
+  "pressRelease": null,
+  "akm": "",
+  "moderator": "Sarah Schulmeister",
+  "url": "https://oe1.orf.at/nachtmusik",
+  "urlText": "Ö1 Nachtmusik",
+  "images": [
+   {
+    "alt": "Ö1 Musik",
+    "mode": "external",
+    "text": "Ö1 Musik",
+    "category": "imgprog-fallback",
+    "hashCode": 1052416941,
+    "versions": [
+     {
+      "path": "https://oe1.orf.at/i/header_retina/d/musik.jpg",
+      "width": 1750,
+      "hashCode": 1482859472
+     },
+     {
+      "path": "https://oe1.orf.at/i/square/d/musik.jpg",
+      "width": 984,
+      "hashCode": 1241279746
+     },
+     {
+      "path": "https://oe1.orf.at/i/header/d/musik.jpg",
+      "width": 875,
+      "hashCode": 321420205
+     }
+    ],
+    "copyright": "ORF"
+   }
+  ],
+  "tags": [],
+  "oe1tags": []
+ }
+]

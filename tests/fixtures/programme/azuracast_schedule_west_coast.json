@@ -1,0 +1,62 @@
+[
+ {
+  "id": 47,
+  "type": "playlist",
+  "name": "Party",
+  "title": "Party",
+  "description": "Playlist: Party",
+  "start_timestamp": 1796202000,
+  "start": "2026-12-02T10:00:00+01:00",
+  "end_timestamp": 1796220000,
+  "end": "2026-12-02T15:00:00+01:00",
+  "is_now": true
+ },
+ {
+  "id": 48,
+  "type": "playlist",
+  "name": "Party",
+  "title": "Party",
+  "description": "Playlist: Party",
+  "start_timestamp": 1796220000,
+  "start": "2026-12-02T15:00:00+01:00",
+  "end_timestamp": 1796234400,
+  "end": "2026-12-02T19:00:00+01:00",
+  "is_now": false
+ },
+ {
+  "id": 46,
+  "type": "playlist",
+  "name": "G-Funk",
+  "title": "G-Funk",
+  "description": "Playlist: G-Funk",
+  "start_timestamp": 1796234400,
+  "start": "2026-12-02T19:00:00+01:00",
+  "end_timestamp": 1796248800,
+  "end": "2026-12-02T23:00:00+01:00",
+  "is_now": false
+ },
+ {
+  "id": 49,
+  "type": "playlist",
+  "name": "Reflective",
+  "title": "Reflective",
+  "description": "Playlist: Reflective",
+  "start_timestamp": 1796248800,
+  "start": "2026-12-02T23:00:00+01:00",
+  "end_timestamp": 1796259600,
+  "end": "2026-12-03T02:00:00+01:00",
+  "is_now": false
+ },
+ {
+  "id": 50,
+  "type": "playlist",
+  "name": "Reflective",
+  "title": "Reflective",
+  "description": "Playlist: Reflective",
+  "start_timestamp": 1796259600,
+  "start": "2026-12-03T02:00:00+01:00",
+  "end_timestamp": 1796274000,
+  "end": "2026-12-03T06:00:00+01:00",
+  "is_now": false
+ }
+]

@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maprisma.invalid/radio-programme/intent_schema.json",
+  "title": "ProgrammeIntent",
+  "description": "Pass-1 intent for the Ask AI 'Programme & schedule' category (SPEC section 7). One flat object. Every field is required; a field the user did not mention is null. Dates are copied from the calendar table in the prompt, never computed. Times are 24-hour local wall-clock times. Never invent programmes or stations.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "intent",
+    "stations",
+    "day_from",
+    "day_to",
+    "time_from",
+    "time_to",
+    "duration_min",
+    "repeat",
+    "weekdays",
+    "keywords",
+    "genres",
+    "schedule_ref",
+    "when_text"
+  ],
+  "properties": {
+    "intent": {
+      "type": "string",
+      "enum": ["search_programmes", "schedule_start", "list_schedules", "delete_schedule", "modify_schedule", "unclear"],
+      "description": "unclear = not about programmes or scheduled starts."
+    },
+    "stations": {
+      "type": ["array", "null"],
+      "maxItems": 5,
+      "items": {"type": "string", "minLength": 1, "maxLength": 80},
+      "description": "Station names as the user said them (or the matching name from the known-stations list). null when no station is named."
+    },
+    "day_from": {
+      "type": ["string", "null"],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "description": "First day (YYYY-MM-DD) copied from the calendar table. For a start: the (first) start day."
+    },
+    "day_to": {
+      "type": ["string", "null"],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "description": "Last day (YYYY-MM-DD) of a range, copied from the calendar table. Same as day_from for a single day."
+    },
+    "time_from": {
+      "type": ["string", "null"],
+      "pattern": "^\\d{2}:\\d{2}$",
+      "description": "Start of the time window or the start time, HH:MM 24-hour."
+    },
+    "time_to": {
+      "type": ["string", "null"],
+      "pattern": "^\\d{2}:\\d{2}$",
+      "description": "End of the time window or the stop time, HH:MM 24-hour."
+    },
+    "duration_min": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 720,
+      "description": "How long to play, in minutes, only when the user says so. null = keep playing."
+    },
+    "repeat": {
+      "type": ["string", "null"],
+      "enum": ["once", "daily", "weekdays", "weekends", "weekly", null],
+      "description": "Repetition of a start. weekdays = Mon-Fri, weekends = Sat-Sun, weekly = the days in weekdays."
+    },
+    "weekdays": {
+      "type": ["array", "null"],
+      "maxItems": 7,
+      "uniqueItems": true,
+      "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+      "description": "Only for repeat=weekly: the days of the week."
+    },
+    "keywords": {
+      "type": ["array", "null"],
+      "maxItems": 8,
+      "items": {"type": "string", "minLength": 1, "maxLength": 40},
+      "description": "Topic words to search programme titles/descriptions for, in the user's language plus English/German equivalents."
+    },
+    "genres": {
+      "type": ["array", "null"],
+      "maxItems": 5,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["news", "science", "jazz", "classical", "pop", "rock", "electronic", "talk", "sport", "culture", "comedy", "children", "documentary", "religion", "music", "drama", "literature", "politics", "economy", "history"]
+      }
+    },
+    "schedule_ref": {
+      "type": ["string", "null"],
+      "maxLength": 120,
+      "description": "For list/delete/modify: the words that identify the existing scheduled start (station, time, label)."
+    },
+    "when_text": {
+      "type": ["string", "null"],
+      "maxLength": 120,
+      "description": "The exact time/date words from the request (e.g. 'morgen um 7', 'this weekend'), for cross-checking."
+    }
+  }
+}

@@ -268,15 +268,27 @@ def look_up(agent: str, prompt: str, schema: dict, *, plugin: str, task: str, fa
                             result_of=result_of)
 
 
+FIRST_JSON_TRIES = 256   # "{" positions first_json() tries at most (each try may read the whole text)
+
+
 def first_json(text: str, key: str) -> dict:
-    """The first JSON object in text that has `key` (agents wrap JSON in prose or code fences)."""
+    """The first JSON object in text that has `key` (agents wrap JSON in prose or code fences).
+
+    Bounded for hostile replies: at most FIRST_JSON_TRIES starting points, and JSON nested too deeply
+    for the decoder (RecursionError) ends the search; both raise ValueError like any other reply
+    without a usable answer."""
     decoder = json.JSONDecoder()
     start = text.find("{")
-    while start != -1:
+    tries = 0
+    while start != -1 and tries < FIRST_JSON_TRIES:
+        tries += 1
         try:
             value, _end = decoder.raw_decode(text, start)
             if isinstance(value, dict) and key in value:
                 return value
+        except RecursionError:
+            # every "{" inside is nested just as deeply: retrying each of them is quadratic
+            break
         except ValueError:
             pass
         start = text.find("{", start + 1)
@@ -1360,6 +1372,29 @@ def _ask_agent(helper_id, prompt, schema, timeout, web, stopped, home, env) -> t
     return answer, usage
 
 
+def _schema_name(schema) -> str:
+    title = schema.get("title") if isinstance(schema, dict) else None
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", title if isinstance(title, str) else "").strip("_")[:64]
+    return name or "answer"
+
+
+def _server_body(kind, model, messages, schema, temperature=None) -> tuple[str, dict]:
+    """(path, body) of one chat request. With a schema: temperature 0 and the server's structured
+    output (Ollama `format: <schema>`, llama.cpp / LM Studio `response_format: json_schema`, strict)."""
+    if temperature is None:
+        temperature = 0 if schema is not None else 0.2
+    if kind == "ollama":
+        body = {"model": model, "stream": False, "messages": messages, "options": {"temperature": temperature}}
+        if schema is not None:
+            body["format"] = schema
+        return "/api/chat", body
+    body = {"model": model, "stream": False, "temperature": temperature, "messages": messages}
+    if schema is not None:
+        body["response_format"] = {"type": "json_schema",
+                                   "json_schema": {"name": _schema_name(schema), "schema": schema, "strict": True}}
+    return "/v1/chat/completions", body
+
+
 def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str, Usage | None]:
     if not _NAME.match(model or ""):
         raise AskError("unknown local model")
@@ -1367,12 +1402,7 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
     local = LocalModel(kind, model, "127.0.0.1", port)
     messages = ([{"role": "system", "content": _schema_hint(schema)}] if schema is not None else []) + [
         {"role": "user", "content": prompt}]
-    if kind == "ollama":
-        path, body = "/api/chat", {"model": model, "stream": False, "messages": messages,
-                                   "options": {"temperature": 0.2}}
-    else:
-        path, body = "/v1/chat/completions", {"model": model, "stream": False, "temperature": 0.2,
-                                              "messages": messages}
+    path, body = _server_body(kind, model, messages, schema)   # with a schema: structured output
     deadline = time.monotonic() + timeout
     before = _prepare_local(local, env, stopped)
     try:
@@ -1381,6 +1411,11 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
             if left <= 0:
                 raise AskError("no answer in time")
             code, data = local_http("POST", port, path, body, timeout=left, cancel=stopped)
+            if code == 400 and schema is not None and ("format" in body or "response_format" in body):
+                # A server (or version) that refuses this schema as a grammar: ask once more with the
+                # schema only in the system message, as for agents.
+                path, body = _server_body(kind, model, messages, None, temperature=0)
+                continue
             if code != 503:                      # 503: still loading the model
                 break
             time.sleep(1)
@@ -1418,7 +1453,8 @@ def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str,
     """One answer as text from any helper id of helpers(): an agent through its one-shot argv
     without tools (web=True: web search/fetch for the agents that can, Helper.web), a local model
     through its server's chat completion (loopback only). schema: the answer should be one JSON
-    object matching it (said in the prompt; Codex also gets it as --output-schema). The run and its
+    object matching it (said in the prompt; Codex also gets it as --output-schema; local servers get it
+    as structured output at temperature 0, and once more as a prompt hint only if they refuse it). The run and its
     tokens go into the shared log (local models: cost 0); result_of(answer) -> short text, as in
     look_up (its error is raised as it is). cancel: a threading.Event or a callable; set, the
     agent's process group is killed or the HTTP request closed. Raises AskError."""

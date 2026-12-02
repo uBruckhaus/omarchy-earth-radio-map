@@ -1,0 +1,232 @@
+{
+ "$schema": "https://rms.api.bbc.co.uk/docs/swagger.json#/definitions/BroadcastsResponse",
+ "data": [
+  {
+   "type": "broadcast_summary",
+   "id": "p0pm4cfn",
+   "urn": "urn:bbc:radio:episode:m0034xvn",
+   "start": "2026-12-01T23:30:00Z",
+   "end": "2026-12-02T00:00:00Z",
+   "service_id": "bbc_radio_fourfm",
+   "duration": 1800,
+   "network": {
+    "id": "bbc_radio_four",
+    "key": "radio4",
+    "short_title": "Radio 4",
+    "logo_url": "https://sounds.files.bbci.co.uk/3.12.0/networks/bbc_radio_four/{type}_{size}.{format}",
+    "network_type": "master_brand"
+   },
+   "titles": {
+    "primary": "Today in Parliament",
+    "secondary": "01/12/2026",
+    "tertiary": ""
+   },
+   "synopses": {
+    "short": "News, views and features on today's stories in Parliament",
+    "medium": "News, views and features on today's stories in Parliament",
+    "long": null
+   },
+   "image_url": "https://ichef.bbci.co.uk/images/ic/{recipe}/p0m6l4lf.jpg",
+   "container": {
+    "type": "brand",
+    "id": "b006qtqd",
+    "urn": "urn:bbc:radio:brand:b006qtqd",
+    "title": "Today in Parliament",
+    "activities": []
+   },
+   "playable_item": {
+    "type": "playable_item",
+    "id": "m0034xvm",
+    "urn": "urn:bbc:radio:episode:m0034xvn",
+    "network": {
+     "id": "bbc_radio_four",
+     "key": "radio4",
+     "short_title": "Radio 4",
+     "logo_url": "https://sounds.files.bbci.co.uk/3.12.0/networks/bbc_radio_four/{type}_{size}.{format}",
+     "network_type": "master_brand"
+    },
+    "titles": {
+     "primary": "Today in Parliament",
+     "secondary": "01/12/2026",
+     "tertiary": null,
+     "entity_title": "01/12/2026"
+    },
+    "synopses": {
+     "short": "News, views and features on today's stories in Parliament",
+     "medium": "News, views and features on today's stories in Parliament",
+     "long": null
+    },
+    "image_url": "https://ichef.bbci.co.uk/images/ic/{recipe}/p0m6l4lf.jpg",
+    "duration": {
+     "value": 1680,
+     "label": "28 mins"
+    },
+    "progress": null,
+    "container": {
+     "type": "brand",
+     "id": "b006qtqd",
+     "urn": "urn:bbc:radio:brand:b006qtqd",
+     "title": "Today in Parliament",
+     "synopses": {
+      "short": "News, views and features on today's stories in Parliament",
+      "medium": "News, views and features on today's stories in Parliament",
+      "long": null
+     },
+     "activities": []
+    },
+    "download": {
+     "type": "drm",
+     "quality_variants": {
+      "low": {
+       "bitrate": 96,
+       "file_url": null,
+       "file_size": 24000000,
+       "label": "24 MB"
+      },
+      "medium": {
+       "bitrate": 128,
+       "file_url": null,
+       "file_size": 31000000,
+       "label": "31 MB"
+      },
+      "high": {
+       "bitrate": 320,
+       "file_url": null,
+       "file_size": 75000000,
+       "label": "75 MB"
+      }
+     }
+    },
+    "availability": {
+     "from": "2026-12-02T00:00:00Z",
+     "to": "2027-01-01T00:00:00Z",
+     "label": "Available for 29 days"
+    },
+    "release": {
+     "date": "2026-12-01T00:00:00Z",
+     "label": "01 Dec 2026"
+    },
+    "guidance": {
+     "competition_warning": false,
+     "warnings": null
+    },
+    "activities": [],
+    "uris": [
+     {
+      "type": "latest",
+      "id": null,
+      "label": "Latest",
+      "uri": "/v2/programmes/playable?container=b006qtqd&sort=sequential&type=episode&experience=domestic"
+     }
+    ],
+    "play_context": null,
+    "recommendation": null
+   }
+  },
+  {
+   "type": "broadcast_summary",
+   "id": "p0pm4cg1",
+   "urn": "urn:bbc:radio:episode:m0034xvv",
+   "start": "2026-12-02T01:00:00Z",
+   "end": "2026-12-02T05:00:00Z",
+   "service_id": "bbc_radio_fourfm",
+   "duration": 14400,
+   "network": {
+    "id": "bbc_radio_four",
+    "key": "radio4",
+    "short_title": "Radio 4",
+    "logo_url": "https://sounds.files.bbci.co.uk/3.12.0/networks/bbc_radio_four/{type}_{size}.{format}",
+    "network_type": "master_brand"
+   },
+   "titles": {
+    "primary": "Selection of BBC World Service Programmes",
+    "secondary": "02/12/2026",
+    "tertiary": ""
+   },
+   "synopses": {
+    "short": "BBC Radio 4 joins the BBC World Service.",
+    "medium": "BBC Radio 4 joins the BBC World Service.",
+    "long": null
+   },
+   "image_url": "https://ichef.bbci.co.uk/images/ic/{recipe}/p0fnmsh3.jpg",
+   "container": {
+    "type": "brand",
+    "id": "b006s54y",
+    "urn": "urn:bbc:radio:brand:b006s54y",
+    "title": "Selection of BBC World Service Programmes",
+    "activities": []
+   },
+   "playable_item": null
+  },
+  {
+   "type": "broadcast_summary",
+   "id": "p0pm4cmn",
+   "urn": "urn:bbc:radio:episode:m0034xx5",
+   "start": "2026-12-02T19:00:00Z",
+   "end": "2026-12-02T19:15:00Z",
+   "service_id": "bbc_radio_fourfm",
+   "duration": 900,
+   "network": {
+    "id": "bbc_radio_four",
+    "key": "radio4",
+    "short_title": "Radio 4",
+    "logo_url": "https://sounds.files.bbci.co.uk/3.12.0/networks/bbc_radio_four/{type}_{size}.{format}",
+    "network_type": "master_brand"
+   },
+   "titles": {
+    "primary": "The Archers",
+    "secondary": "02/12/2026",
+    "tertiary": ""
+   },
+   "synopses": {
+    "short": "Neil faces some tough questions.",
+    "medium": "Neil faces some tough questions, and Amber offers the benefit of her experience.",
+    "long": null
+   },
+   "image_url": "https://ichef.bbci.co.uk/images/ic/{recipe}/p0n3nsm2.jpg",
+   "container": {
+    "type": "brand",
+    "id": "b006qpgr",
+    "urn": "urn:bbc:radio:brand:b006qpgr",
+    "title": "The Archers",
+    "activities": []
+   },
+   "playable_item": null
+  },
+  {
+   "type": "broadcast_summary",
+   "id": "p0pm4cnm",
+   "urn": "urn:bbc:radio:episode:m0034xxm",
+   "start": "2026-12-02T23:30:00Z",
+   "end": "2026-12-03T00:00:00Z",
+   "service_id": "bbc_radio_fourfm",
+   "duration": 1800,
+   "network": {
+    "id": "bbc_radio_four",
+    "key": "radio4",
+    "short_title": "Radio 4",
+    "logo_url": "https://sounds.files.bbci.co.uk/3.12.0/networks/bbc_radio_four/{type}_{size}.{format}",
+    "network_type": "master_brand"
+   },
+   "titles": {
+    "primary": "Today in Parliament",
+    "secondary": "02/12/2026",
+    "tertiary": ""
+   },
+   "synopses": {
+    "short": "News, views and features on today's stories in Parliament",
+    "medium": "News, views and features on today's stories in Parliament",
+    "long": null
+   },
+   "image_url": "https://ichef.bbci.co.uk/images/ic/{recipe}/p0m6l4lf.jpg",
+   "container": {
+    "type": "brand",
+    "id": "b006qtqd",
+    "urn": "urn:bbc:radio:brand:b006qtqd",
+    "title": "Today in Parliament",
+    "activities": []
+   },
+   "playable_item": null
+  }
+ ]
+}
