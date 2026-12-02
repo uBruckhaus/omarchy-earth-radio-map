@@ -92,12 +92,13 @@ def verify_signature(data: bytes, sig: bytes, *, allowed_signers: str = ALLOWED_
         sig_path.write_bytes(sig)
         argv = [binary, "-Y", "verify", "-f", str(signers), "-I", PRINCIPAL, "-n", NAMESPACE, "-s", str(sig_path)]
         try:
-            proc = run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=VERIFY_TIMEOUT,
-                       env={"PATH": SAFE_PATH, "LC_ALL": "C"}, check=False)
+            # no output is read (nothing unbounded): the exit code is the answer
+            proc = run(argv, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=VERIFY_TIMEOUT, env={"PATH": SAFE_PATH, "LC_ALL": "C"}, check=False)
         except (OSError, subprocess.SubprocessError) as err:
             raise GuideError("signature", str(err)[:200]) from None
         if proc.returncode != 0:
-            raise GuideError("signature", (proc.stderr or b"")[:200].decode("utf-8", "replace"))
+            raise GuideError("signature", f"ssh-keygen refused the signature (exit {proc.returncode})")
 
 
 # --------------------------------------------------------------------------- validation

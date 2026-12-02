@@ -341,6 +341,7 @@ class ValidationTest(unittest.TestCase):
         self.assertEqual(argv[5:9], ["-I", "guides@radio", "-n", "radio-guides"])
         self.assertEqual((kw["input"], kw["timeout"]), (b"data", 10.0))
         self.assertNotIn("shell", kw)
+        self.assertEqual((kw["stdout"], kw["stderr"]), (subprocess.DEVNULL, subprocess.DEVNULL))   # nothing read
 
 
 def st(uuid: str, cc: str, votes: int = 0) -> RadioStation:

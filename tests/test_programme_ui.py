@@ -188,5 +188,11 @@ class AgyRound1UiTest(unittest.TestCase):
         self.assertNotIn("property int schedNextEpoch", qml)
 
 
+class ClockToggleStyleTest(unittest.TestCase):
+    def test_a_switched_on_clock_toggle_is_visibly_on(self):
+        css = (ROOT / "ui" / "theme.py").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.erm-icon-btn:checked,\s*\.erm-icon-btn\.active \{\{")
+
+
 if __name__ == "__main__":
     unittest.main()

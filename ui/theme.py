@@ -480,6 +480,7 @@ class ThemeManager:
             color: {fg};
             border-color: {border_strong};
         }}
+        .erm-icon-btn:checked,
         .erm-icon-btn.active {{
             color: {accent_readable};
             border-color: {accent};

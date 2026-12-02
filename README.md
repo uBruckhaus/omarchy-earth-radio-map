@@ -69,7 +69,7 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 
 ## Network & attribution
 
-Every web request (directory, Topic Search, map tiles) goes through one client, `radio/net.py` → `fetch()`
+Every web request (directory, Topic Search, map tiles, programme guides, guide lists) goes through one client, `radio/net.py` → `fetch()`
 (audio goes through its streaming twin `open_stream()` behind the local relay, see “Audio streams” below):
 HTTPS only, the host is resolved once and the request is refused when **any** answer is not a public address
 (private, loopback, link-local, CGNAT, NAT64/6to4/Teredo, multicast, reserved), the connection goes to that
@@ -154,7 +154,7 @@ links (station homepage, episode page, song look-up) open in your browser only w
   - **NPR Composer** (`api.composer.nprstations.org`, the station schedule widget of US public radio): KUNC,
     WUSF, KSUT, WCLK (times are the station's local time)
   - **AzuraCast** (the station's own stream host over HTTPS, `/api/station/<id>/schedule`): only for a
-    station whose stream URL has the AzuraCast form (22 are listed in the registry, others are probed when you
+    station whose stream URL has the AzuraCast form (24 are listed in the registry, others are probed when you
     open their **Programme…**), never another host.
 
   The data is shown unaltered (only markup and control characters removed, long descriptions cut at 600
@@ -194,6 +194,8 @@ links (station homepage, episode page, song look-up) open in your browser only w
 ## Requirements
 
 - `python3` with PyGObject (`GTK 4.0`, `python-cairo`) and `mpv` (optional `python-numpy` for GPU-like shaded 3D Atlas raycasting; falls back cleanly to a pure-Cairo vector globe if absent).
+- Optional: `ssh-keygen` (OpenSSH) to verify guide-list updates, `notify-send` (libnotify) for scheduled-start
+  notifications while the window is hidden, systemd user session for starts while the app is closed.
 
 ## Maintainer notes
 
@@ -238,6 +240,22 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   (`plugin_ai.py` → `helpers()`): `~/.pi/agent/models.json` and `settings.json`, `~/.hermes/config.yaml` (model
   names only, own regular files), `/proc/net/tcp` and `tcp6` (who listens on the local LLM ports), and whether
   an agent's sign-in file exists (never its contents).
+- **Outbound hosts** (every request through `radio/net.py` → `fetch()`, see *Network & attribution*; nothing
+  runs in the background): Radio Browser mirrors, the Topic Search providers and the map tile servers as before,
+  and new in 0.7.0:
+  - only when you open **Programme…** or ask in **Programme & schedule** (`radio/programme.py` →
+    `ProgrammeService.fetch_file()`, 1 MiB, 8 s, redirects only to the same host, at most 4 requests per host and
+    60 files per Ask): `rdns.deutschlandradio.de`, `de{wdr,swr,br,hr,mdr,rbb,sr,rb}.radiodns.ard.de`,
+    `epg.musicradio.com`, `npo.radiodns.metadata.radio`, `spi.playsr.com`, `rms.api.bbc.co.uk`,
+    `audioapi.orf.at`, `program.abcradio.net.au` (at most 4 pages per day), `api.composer.nprstations.org`, and
+    an AzuraCast station's own stream host (`/api/station/<shortcode>/schedule`, port 443 only). The hosts come
+    from the provider entries of the registry; every URL is rebuilt from a checked template and checked again
+    before the request.
+  - only on **Check for updates** / **Update** / **Update all** in Settings (`radio/guides.py` →
+    `GuideUpdater`): `raw.githubusercontent.com/uBruckhaus/omarchy-earth-radio-map/main/guides/` (no redirects,
+    index 64 KiB, signature 4 KiB, continent file 1 MiB), then the Radio Browser country lists of that continent
+    (`radio/radio_browser.py` → `fetch_continent()`, at most 60 countries × 250 stations). The repository's own
+    `guides/` folder is that published data (signed, never code); the plugin never reads it from its checkout.
 - **Signals and the singleton** (`earth-radio-map-toggle`): `SIGUSR1` only to a process that is this user's,
   whose `/proc/<pid>/exe` is the toggle's own Python, whose script argument resolves to this plugin's own
   `earth_radio_app.py` and whose start time matches the record. Requests are passed as a NUL-separated private
@@ -269,13 +287,16 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
   - `ssh-keygen -Y verify` (`radio/guides.py` → `verify_signature()`), only after you click Check / Update in
     *Programme guides & stations*: fixed argv (no shell), the index on stdin, the signature and a one-line
-    allowed-signers file in a private temporary folder, `PATH=/usr/bin:/bin`, 10 s.
+    allowed-signers file in a private temporary folder, `PATH=/usr/bin:/bin`, 10 s; its output is not read,
+    only the exit code counts.
   - `notify-send` (`radio/notify.py`, argv after `--`, text stripped of control characters and `<>&` escaped) for
     “Scheduled start: …”, “Missed scheduled start: … at …” (one per check) and “Scheduled start failed: …” while
     the window is hidden; a scheduled start never shows or raises the window.
   - `systemctl --user` (`radio/schedules.py` → `default_systemctl_runner()`, 15 s each, output discarded):
-    `daemon-reload`, `enable` and `restart omarchy-earth-radio-map-schedule.timer` after a schedule change, and
-    `disable --now` of that timer when no start is left. No other unit is ever touched by it.
+    `daemon-reload`, `enable` and `restart omarchy-earth-radio-map-schedule.timer` when the unit files change, and
+    `disable --now` of that timer plus `daemon-reload` when no start is left. It runs when the app starts, after
+    every schedule change or start (debounced) and at quit when a sync is still pending, only for the installed
+    plugin. No other unit is ever touched by it.
   - `wl-paste` for pastes into text fields (`ui/input_guard.py`, see below); `hyprctl` (read-only, output
     capped at 64 KiB) and `grim` for F12, only when the focused window is this app's own; `mise which <agent>`
     only when a mise shim for that agent exists.

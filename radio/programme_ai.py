@@ -790,8 +790,12 @@ def undo_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> bool:
 
 def schedule_hit(store: ScheduleStore, station: RadioStation, hit: ProgrammeHit, tz: _dt.tzinfo, *,
                  stop_at_end: bool) -> ScheduleEntry:
-    """"Schedule" on a search hit: a once start at the programme's start (source "ai" + ProgrammeRef)."""
+    """"Schedule" on a search hit: a once start at the programme's start (source "ai" + ProgrammeRef);
+    a programme that already has a start (e.g. from its Programme dialog) is not scheduled twice."""
     it = hit.item
+    existing = store.find_programme_entry(it.provider, it.id)
+    if existing is not None:
+        return existing
     ref = ProgrammeRef.create(provider=it.provider, id=it.id, title=it.title, start_at=it.start_utc,
                               end_at=it.end_utc)
     duration = min(MAX_DURATION_MIN, max(1, it.duration_min)) if stop_at_end else 0

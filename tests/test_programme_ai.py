@@ -342,6 +342,8 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual((entry.source, entry.label, entry.programme.id), ("ai", hit.item.title, hit.item.id))
         self.assertEqual(entry.duration_min, hit.item.duration_min)
         self.assertEqual(entry.next_fire_epoch, hit.item.start_utc)
+        again = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)       # no second start
+        self.assertEqual((again.id, len(self.store.entries())), (entry.id, 1))
 
     def test_unknown_station_or_reference_never_touches_other_starts(self):
         dlf = self.ask("Starte morgen um 7 Uhr Deutschlandfunk").entry

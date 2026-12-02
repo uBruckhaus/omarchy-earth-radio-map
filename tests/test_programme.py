@@ -531,10 +531,13 @@ class NewProvidersTest(unittest.TestCase):
              "program": {"name": "Gap Show", "hosts": [{"name": ""}, {"name": "Ann"}]}},
             {"_id": "a2", "date": "2027-03-15", "start_time": "05:00", "end_time": "06:00",
              "program": {"name": "Tomorrow"}},
-            {"_id": "a3", "date": "2027-03-14", "start_time": "25:00", "program": {"name": "Bad"}}]}
+            {"_id": "a3", "date": "2027-03-14", "start_time": "25:00", "program": {"name": "Bad"}},
+            {"_id": "a4", "date": "2027-03-14", "start_time": "05:00", "end_time": "06:00",
+             "program": {"name": "Odd hosts", "hosts": {"name": "x"}}}]}
         src = self.reg.source_for_key("npr_kunc")
         items = programme.parse_file(src, json.dumps(doc).encode(), self.reg, "", dt.date(2027, 3, 14))
-        self.assertEqual([(hm(i.start_utc), i.title, i.subtitle) for i in items], [("03-14T09:00Z", "Gap Show", "Ann")])
+        self.assertEqual([(hm(i.start_utc), i.title, i.subtitle) for i in items],
+                         [("03-14T09:00Z", "Gap Show", "Ann"), ("03-14T11:00Z", "Odd hosts", "")])
 
     def test_station_zone_and_continent_validation(self):
         base = {"providers": {"abc": {"type": "abc_au", "hosts": ["program.abcradio.net.au"],

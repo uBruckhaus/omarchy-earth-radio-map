@@ -979,7 +979,8 @@ def parse_npr_composer(raw: bytes, registry: Registry, *, ucs: str, day: _dt.dat
         if hm_end is not None:
             end_day = day + _dt.timedelta(days=1) if hm_end <= hm_start else day
             en = resolve_local(end_day, hm_end[0], hm_end[1], zone)
-        hosts = [clean_text(h.get("name"), 60) for h in (program.get("hosts") or [])[:10] if isinstance(h, dict)]
+        raw_hosts = program.get("hosts") if isinstance(program.get("hosts"), list) else []
+        hosts = [clean_text(h.get("name"), 60) for h in raw_hosts[:10] if isinstance(h, dict)]
         fmt = clean_text(program.get("program_format"), 60)
         items.append(ProgrammeItem(f"composer:{ucs}:{oid}", "", st, en, title, ", ".join(h for h in hosts if h),
                                    clean_text(program.get("program_desc"), MAX_DESC, multiline=True),
