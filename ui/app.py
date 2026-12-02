@@ -2879,11 +2879,11 @@ class EarthRadioApp(Gtk.Application):
             if st is None:
                 self._show_toast(_("This station is not in your favorites or the loaded list yet."), 3200)
                 return None
-            entry = guarded(programme_ai.schedule_hit, store, st, hit, tz,
-                            stop_at_end=bool(self.settings_store.get(STOP_AT_END_KEY)))
-            if entry is not None:
-                self._on_schedule_entry_saved(entry, True)
-            return entry
+            result = guarded(programme_ai.schedule_hit, store, st, hit, tz,
+                             stop_at_end=bool(self.settings_store.get(STOP_AT_END_KEY)))
+            if result is not None and result.mode != "existing":
+                self._on_schedule_entry_saved(result.entry, True)
+            return result
 
         def open_programme(hit):
             st = station_for(hit)
@@ -2904,7 +2904,7 @@ class EarthRadioApp(Gtk.Application):
 
         actions = ProgrammeCardActions(
             schedule_hit=schedule_hit,
-            undo_entry=lambda entry_id: bool(guarded(store.delete_entry, entry_id)),
+            undo_hit=lambda result: bool(guarded(programme_ai.undo_hit_schedule, store, result)),
             open_programme=open_programme,
             play_hit=play_hit,
             can_play=lambda hit: station_for(hit) is not None,

@@ -19,7 +19,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Pango
 
 from radio.i18n import N_, _
-from radio.programme_ai import ProgrammeAnswer, ProgrammeHit
+from radio.programme_ai import HitSchedule, ProgrammeAnswer, ProgrammeHit
 from radio.schedule_text import format_date, format_time, format_when, repeat_label
 from radio.schedules import ScheduleEntry
 
@@ -39,8 +39,8 @@ ERRORS = {
 
 @dataclass
 class ProgrammeCardActions:
-    schedule_hit: Callable[[ProgrammeHit], ScheduleEntry | None]
-    undo_entry: Callable[[str], bool]
+    schedule_hit: Callable[[ProgrammeHit], HitSchedule | None]
+    undo_hit: Callable[[HitSchedule], bool]
     open_programme: Callable[[ProgrammeHit], None]
     play_hit: Callable[[ProgrammeHit], None]
     can_play: Callable[[ProgrammeHit], bool]
@@ -282,22 +282,25 @@ def _fill_schedule(holder: Gtk.Box, h: ProgrammeHit, actions: ProgrammeCardActio
         child = nxt
 
     def schedule() -> None:
-        entry = actions.schedule_hit(h)
-        if entry is None:
+        result = actions.schedule_hit(h)
+        if result is None:
             return
-        holder_clear_and_undo(entry)
+        holder_clear_and_undo(result)
 
-    def holder_clear_and_undo(entry: ScheduleEntry) -> None:
+    def holder_clear_and_undo(result: HitSchedule) -> None:
         c = holder.get_first_child()
         while c is not None:
             n = c.get_next_sibling()
             holder.remove(c)
             c = n
-        done = _label("✓ " + _("Scheduled"), "erm-station-meta", wrap=False)
-        holder.append(done)
+        if result.mode == "existing":
+            # Scheduled before (e.g. in the Programme dialog): nothing changed here, so no Undo.
+            holder.append(_label("✓ " + _("Already scheduled"), "erm-station-meta", wrap=False))
+            return
+        holder.append(_label("✓ " + _("Scheduled"), "erm-station-meta", wrap=False))
 
         def undo() -> None:
-            if actions.undo_entry(entry.id):
+            if actions.undo_hit(result):
                 _fill_schedule(holder, h, actions)
 
         holder.append(_button(_("Undo"), undo))

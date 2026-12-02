@@ -36,7 +36,7 @@ from urllib.parse import urljoin, urlsplit
 
 MAX_URL_CHARS = 2048
 MAX_HEADER_BYTES = 64 * 1024
-USER_AGENT = "EarthRadioMap/0.7.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.7.1 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 
 _URL_SAFE_RE = re.compile(r"[\x21-\x7e]+")
 

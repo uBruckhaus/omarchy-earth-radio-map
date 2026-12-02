@@ -788,19 +788,41 @@ def undo_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> bool:
 # --------------------------------------------------------------------------- app helpers
 
 
+@dataclass(frozen=True)
+class HitSchedule:
+    """What "Schedule" on a search hit did: ``created`` a start, ``enabled`` a switched-off start for
+    this programme, or found an ``existing`` enabled one (nothing changed, so nothing to undo)."""
+    entry: ScheduleEntry
+    mode: str
+
+
 def schedule_hit(store: ScheduleStore, station: RadioStation, hit: ProgrammeHit, tz: _dt.tzinfo, *,
-                 stop_at_end: bool) -> ScheduleEntry:
-    """"Schedule" on a search hit: a once start at the programme's start (source "ai" + ProgrammeRef);
-    a programme that already has a start (e.g. from its Programme dialog) is not scheduled twice."""
+                 stop_at_end: bool) -> HitSchedule:
+    """"Schedule" on a search hit: a once start at the programme's start (source "ai" + ProgrammeRef).
+    A programme that already has a start on this station (e.g. from its Programme dialog) is not
+    scheduled twice: an enabled one is reported as it is, a switched-off one is switched on."""
     it = hit.item
-    existing = store.find_programme_entry(it.provider, it.id)
+    existing = store.find_programme_entry(it.provider, it.id, station_uuid=station.uuid)
     if existing is not None:
-        return existing
+        if existing.enabled:
+            return HitSchedule(existing, "existing")
+        return HitSchedule(store.set_enabled(existing.id, True), "enabled")
     ref = ProgrammeRef.create(provider=it.provider, id=it.id, title=it.title, start_at=it.start_utc,
                               end_at=it.end_utc)
     duration = min(MAX_DURATION_MIN, max(1, it.duration_min)) if stop_at_end else 0
-    return store.create_entry(station=station, recurrence=Recurrence.once(it.start_utc, tz), label=it.title,
-                              duration_min=duration, source="ai", programme=ref)
+    return HitSchedule(store.create_entry(station=station, recurrence=Recurrence.once(it.start_utc, tz),
+                                          label=it.title, duration_min=duration, source="ai", programme=ref),
+                       "created")
+
+
+def undo_hit_schedule(store: ScheduleStore, result: HitSchedule) -> bool:
+    """Undo only what ``schedule_hit`` changed: delete a start it created, switch one it enabled off."""
+    if result.mode == "created":
+        return store.delete_entry(result.entry.id) is not None
+    if result.mode == "enabled":
+        store.set_enabled(result.entry.id, False)
+        return True
+    return False
 
 
 class StationResolver:

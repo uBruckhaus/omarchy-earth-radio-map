@@ -20,7 +20,7 @@ import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 from radio import programme_ai as pai  # noqa: E402
 from radio.ask_ai import AskError  # noqa: E402
 from radio.programme import REGISTRY_PATH, ProgrammeItem, ProgrammeService, fold, load_registry  # noqa: E402
-from radio.schedules import ScheduleStore  # noqa: E402
+from radio.schedules import ProgrammeRef, Recurrence, ScheduleStore  # noqa: E402
 from radio.station import RadioStation  # noqa: E402
 from radio.when_parser import FIELDS, StationIndex, calendar_table, parse_request, resolve  # noqa: E402
 from tests.test_programme import FakeFetch, epoch, fixture  # noqa: E402
@@ -338,12 +338,51 @@ class ActionsTest(unittest.TestCase):
         self.assertIn(("My Village FM", "fav:uuid-fav"), resolver.index_entries([fav]))
         ans = self.ask("Was läuft heute Abend auf WDR 5?")
         hit = next(h for h in ans.search.hits if h.item.start_utc > self.clock[0])
-        entry = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=True)
+        made = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=True)
+        entry = made.entry
+        self.assertEqual(made.mode, "created")
         self.assertEqual((entry.source, entry.label, entry.programme.id), ("ai", hit.item.title, hit.item.id))
         self.assertEqual(entry.duration_min, hit.item.duration_min)
         self.assertEqual(entry.next_fire_epoch, hit.item.start_utc)
         again = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)       # no second start
-        self.assertEqual((again.id, len(self.store.entries())), (entry.id, 1))
+        self.assertEqual((again.mode, again.entry.id, len(self.store.entries())), ("existing", entry.id, 1))
+        # Undo after "Schedule" on an already scheduled programme changes nothing (it made nothing).
+        self.assertFalse(pai.undo_hit_schedule(self.store, again))
+        self.assertTrue(self.store.get(entry.id).enabled)
+        # Undo of the first click deletes the start it created.
+        self.assertTrue(pai.undo_hit_schedule(self.store, made))
+        self.assertEqual(self.store.entries(), [])
+
+    def test_schedule_hit_keeps_a_start_made_elsewhere(self):
+        """A start from the Programme dialog survives Schedule + Undo in Ask AI; a switched-off one is
+        switched on (and off again by Undo); a start on another station does not count."""
+        ans = self.ask("Was läuft heute Abend auf WDR 5?")
+        hit = next(h for h in ans.search.hits if h.item.start_utc > self.clock[0])
+        it = hit.item
+        ref = ProgrammeRef.create(provider=it.provider, id=it.id, title=it.title, start_at=it.start_utc,
+                                  end_at=it.end_utc)
+        dialog = self.store.create_entry(station=WDR5, recurrence=Recurrence.once(it.start_utc, BERLIN),
+                                         label=it.title, source="programme", programme=ref)
+        res = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)
+        self.assertEqual((res.mode, res.entry.id), ("existing", dialog.id))
+        self.assertFalse(pai.undo_hit_schedule(self.store, res))
+        self.assertIsNotNone(self.store.get(dialog.id))
+
+        self.store.set_enabled(dialog.id, False)
+        res = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)
+        self.assertEqual((res.mode, res.entry.id, len(self.store.entries())), ("enabled", dialog.id, 1))
+        self.assertTrue(self.store.get(dialog.id).enabled)
+        self.assertEqual(self.store.get(dialog.id).next_fire_epoch, it.start_utc)
+        self.assertTrue(pai.undo_hit_schedule(self.store, res))
+        kept = self.store.get(dialog.id)
+        self.assertIsNotNone(kept)
+        self.assertFalse(kept.enabled)
+
+        other = station("uuid-sim", "WDR 5 (simulcast)", "https://wdr5.example.net/live.mp3")
+        res = pai.schedule_hit(self.store, other, hit, BERLIN, stop_at_end=False)
+        self.assertEqual(res.mode, "created")
+        self.assertEqual(res.entry.station.uuid, "uuid-sim")
+        self.assertEqual(len(self.store.entries()), 2)
 
     def test_unknown_station_or_reference_never_touches_other_starts(self):
         dlf = self.ask("Starte morgen um 7 Uhr Deutschlandfunk").entry

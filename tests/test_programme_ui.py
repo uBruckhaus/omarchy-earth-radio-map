@@ -85,6 +85,24 @@ class ProgrammeModelTest(unittest.TestCase):
             self.model.schedule(on_air, stop_at_end=False)
         self.assertEqual(ctx.exception.code, "past")
 
+    def test_toggle_state_ignores_the_same_programme_on_another_station(self):
+        """Simulcasts can share (provider, id): only this station's start, an enabled one first, counts."""
+        from radio.schedules import ProgrammeRef, Recurrence
+        guide = self.model.load(dt.date(2026, 12, 2))
+        item = self.model.split(guide.items)[2][0]
+        ref = ProgrammeRef.create(provider=item.provider, id=item.id, title=item.title, start_at=item.start_utc,
+                                  end_at=item.end_utc)
+        other = RadioStation.from_api_dict({"stationuuid": "uuid-sim", "name": "WDR 5 Simulcast", "countrycode": "DE",
+                                            "url": "https://sim.example.net/wdr5.mp3"})
+        self.store.create_entry(station=other, recurrence=Recurrence.once(item.start_utc, BERLIN), label=item.title,
+                                source="programme", programme=ref)
+        self.assertIsNone(self.model.scheduled(item))
+        off = self.model.schedule(item, stop_at_end=False)
+        self.store.set_enabled(off.id, False)
+        on = self.store.create_entry(station=wdr5(), recurrence=Recurrence.once(item.start_utc, BERLIN),
+                                     label=item.title, source="ai", programme=ref)
+        self.assertEqual(self.model.scheduled(item).id, on.id)
+
     def test_no_guide_station(self):
         other = RadioStation.from_api_dict({"stationuuid": "x", "name": "Indie FM", "url": "https://x.example/s.mp3"})
         model = ProgrammeModel(station=other, service=self.service, store=self.store, tz=BERLIN)

@@ -104,8 +104,7 @@ class ProgrammeModel:
         return max(0.0, min(1.0, (self.clock() - item.start_utc) / span))
 
     def scheduled(self, item: ProgrammeItem) -> ScheduleEntry | None:
-        entry = self.store.find_programme_entry(item.provider, item.id)
-        return entry if entry is not None and entry.station.uuid == self.station.uuid else None
+        return self.store.find_programme_entry(item.provider, item.id, station_uuid=self.station.uuid)
 
     def can_schedule(self, item: ProgrammeItem) -> bool:
         return item.start_utc > self.clock() + 30

@@ -630,11 +630,20 @@ class ScheduleStore:
     def earliest_fire(self) -> int:
         return earliest_fire(self.load())
 
-    def find_programme_entry(self, provider: str, programme_id: str) -> ScheduleEntry | None:
+    def find_programme_entry(self, provider: str, programme_id: str, *,
+                             station_uuid: str | None = None) -> ScheduleEntry | None:
+        """The start made for this programme (on ``station_uuid`` when given); an enabled one first.
+        Simulcast items can share (provider, id) across stations, so callers pass the station."""
+        found: ScheduleEntry | None = None
         for entry in self.entries():
-            if entry.programme and entry.programme.provider == provider and entry.programme.id == programme_id:
+            if not (entry.programme and entry.programme.provider == provider and entry.programme.id == programme_id):
+                continue
+            if station_uuid is not None and entry.station.uuid != station_uuid:
+                continue
+            if entry.enabled:
                 return entry
-        return None
+            found = found or entry
+        return found
 
     def conflicts(self, fire_epoch: int, *, exclude_id: str = "") -> list[ScheduleEntry]:
         """Enabled entries whose next start falls into the same minute (a warning, never a block)."""
