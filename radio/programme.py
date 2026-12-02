@@ -787,7 +787,7 @@ class ProgrammeService:
                  fetcher: Fetcher | None = None, clock: Callable[[], float] = time.time,
                  zone: Callable[[], _dt.tzinfo] = local_zone, lang: str = "") -> None:
         self.registry = registry or load_registry()
-        self._cache_path = cache_path
+        self._cache_path = Path(cache_path) if cache_path is not None else None
         self._fetch = fetcher or net.fetch
         self._clock = clock
         self._zone = zone

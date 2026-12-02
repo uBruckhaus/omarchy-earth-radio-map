@@ -47,7 +47,7 @@ class ScheduleDraft:
     """The editor's form values and their validation, without any widgets (unit tested)."""
 
     def __init__(self, *, store: ScheduleStore, tz: _dt.tzinfo, station: RadioStation | None,
-                 entry: ScheduleEntry | None = None) -> None:
+                 entry: ScheduleEntry | None = None, start_at: int | None = None, duration_min: int = 0) -> None:
         self.store = store
         self.tz = tz
         self.entry = entry
@@ -60,6 +60,12 @@ class ScheduleDraft:
         self.days: set[int] = set()
         self.duration_min = 0
         self.label = ""
+        if entry is None and start_at:
+            # prefill from Ask AI ("Schedule a start…" after a request the app could not finish)
+            local = _dt.datetime.fromtimestamp(start_at, tz)
+            self.date = local.date()
+            self.hour, self.minute = local.hour, local.minute
+            self.duration_min = max(0, int(duration_min or 0))
         if entry is not None:
             rec = entry.recurrence
             self.kind = rec.kind
@@ -139,13 +145,16 @@ class ScheduleEditor(Gtk.Window):
         entry: ScheduleEntry | None = None,
         search_stations: Callable[[str], list[RadioStation]],
         on_saved: Callable[[ScheduleEntry, bool], None],
+        start_at: int | None = None,
+        duration_min: int = 0,
     ) -> None:
         title = _("Edit scheduled start") if entry is not None else _("Schedule a start")
         super().__init__(transient_for=parent, modal=True, title=title)
         self.add_css_class("erm-window")
         self.set_default_size(460, -1)
         self.set_resizable(False)
-        self._draft = ScheduleDraft(store=store, tz=tz, station=station, entry=entry)
+        self._draft = ScheduleDraft(store=store, tz=tz, station=station, entry=entry, start_at=start_at,
+                                    duration_min=duration_min)
         self._search_stations = search_stations
         self._on_saved = on_saved
         self._syncing = False

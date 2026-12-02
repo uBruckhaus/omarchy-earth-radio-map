@@ -38,12 +38,13 @@ from typing import Any, Callable, Iterable
 from .ask_ai import AskError, AskRunner, _contains_url, _escape_delimiters
 from .i18n import LANGUAGE_NAMES
 from .programme import (
-    MAX_FILES_PER_ASK, GuideSource, ProgrammeItem, ProgrammeService, fold, load_registry,
+    MAX_FILES_PER_ASK, GuideSource, ProgrammeItem, ProgrammeService, Registry, fold, load_registry, normalize_name,
 )
 from .schedules import (
-    Recurrence, ScheduleEntry, ScheduleError, ScheduleStore, UndoToken, local_zone_name, resolve_local,
+    MAX_DURATION_MIN, ProgrammeRef, Recurrence, ScheduleEntry, ScheduleError, ScheduleStore, UndoToken,
+    local_zone_name, resolve_local,
 )
-from .station import RadioStation, sanitize_text
+from .station import RadioStation, is_safe_stream_url, sanitize_text
 from .when_parser import (
     DAY_CODES, FIELDS, INTENTS, REPEATS, ParseFacts, Resolved, StationIndex, calendar_table, cross_check,
     parse_request, resolve,
@@ -654,6 +655,14 @@ class AskContext:
     cancel: threading.Event | None = None
 
 
+def _station_label(key: str, index: StationIndex, *, country: bool = False) -> str:
+    """The registry's name (pick chips add the country: "radio3 (DE)"), else the name as indexed."""
+    reg = load_registry().by_key(key)
+    if reg is not None:
+        return f"{reg.display_name} ({reg.country})" if country else reg.display_name
+    return index.display.get(key, key)
+
+
 def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation | None = None,
                       pick_key: str | None = None, pick_entry: str | None = None) -> ProgrammeAnswer:
     """Interpret (unless ``interp`` is given: a chip pick re-runs without a new AI call) and act."""
@@ -666,11 +675,12 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
         return ans
     tz = ctx.now.tzinfo
     keys = [pick_key] if pick_key else list(res.station_keys or [])
-    names = {k: ctx.index.display.get(k, k) for c in res.candidates for k in c}
+    names = {k: _station_label(k, ctx.index) for k in set(keys) | {k for c in res.candidates for k in c}}
+    chips = {k: _station_label(k, ctx.index, country=True) for k in names}
 
     if res.intent in ("search_programmes", "schedule_start") and not pick_key and res.ambiguous:
         ans.kind = "pick_station"
-        ans.candidates = [(k, names.get(k, k)) for k in keys][:8]
+        ans.candidates = [(k, chips.get(k, k)) for k in keys][:8]
         ans.plan = start_plan(res, tz)
         return ans
 
@@ -765,3 +775,67 @@ def undo_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> bool:
     if ans.kind == "modified" and ans.before is not None:
         return undo_modify(store, ans.before)
     return False
+
+
+# --------------------------------------------------------------------------- app helpers
+
+
+def schedule_hit(store: ScheduleStore, station: RadioStation, hit: ProgrammeHit, tz: _dt.tzinfo, *,
+                 stop_at_end: bool) -> ScheduleEntry:
+    """"Schedule" on a search hit: a once start at the programme's start (source "ai" + ProgrammeRef)."""
+    it = hit.item
+    ref = ProgrammeRef.create(provider=it.provider, id=it.id, title=it.title, start_at=it.start_utc,
+                              end_at=it.end_utc)
+    duration = min(MAX_DURATION_MIN, max(1, it.duration_min)) if stop_at_end else 0
+    return store.create_entry(station=station, recurrence=Recurrence.once(it.start_utc, tz), label=it.title,
+                              duration_min=duration, source="ai", programme=ref)
+
+
+class StationResolver:
+    """Registry key <-> playable RadioStation, over pools snapshotted on the main thread (favorites,
+    history, the loaded directory, search hits). Favorites without a guide get the key "fav:<uuid>"."""
+
+    def __init__(self, registry: Registry, pools: list[list[RadioStation]]) -> None:
+        self.registry = registry
+        self.pools = pools
+        self._key_cache: dict[str, str] = {}
+
+    def key_of(self, station: RadioStation) -> str:
+        got = self._key_cache.get(station.uuid)
+        if got is None:
+            src = self.registry.match(station)
+            got = src.key if src is not None and self.registry.by_key(src.key) else "fav:" + station.uuid
+            self._key_cache[station.uuid] = got
+        return got
+
+    def lookup(self, key: str) -> RadioStation | None:
+        if key.startswith("fav:"):
+            uuid = key[4:]
+            for pool in self.pools:
+                for st in pool:
+                    if st.uuid == uuid and is_safe_stream_url(st.stream_url):
+                        return st
+            return None
+        reg = self.registry.by_key(key)
+        if reg is None:
+            return None
+        names = {normalize_name(n) for n in reg.names}
+        hosts = tuple(reg.stream_hosts)
+        for pool in self.pools:
+            for st in pool:
+                if st.is_on_demand or not is_safe_stream_url(st.stream_url):
+                    continue
+                url = (st.stream_url or "").lower()
+                if normalize_name(st.display_name) not in names and not any(h in url for h in hosts):
+                    continue
+                if self.key_of(st) == key:
+                    return st
+        return None
+
+    def index_entries(self, favorites: list[RadioStation]) -> list[tuple[str, str]]:
+        """Station names for the request parser: the registry aliases plus every favorite's name."""
+        out = [(n, s.key) for s in self.registry.stations for n in s.names]
+        for st in favorites:
+            if st.display_name:
+                out.append((st.display_name, self.key_of(st)))
+        return out

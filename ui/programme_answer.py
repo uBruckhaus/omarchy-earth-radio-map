@@ -1,0 +1,300 @@
+"""Answer card of the Ask AI category "Programme & schedule" (SPEC §7).
+
+Search results are grouped by day (time, station, title, description snippet) with "Schedule"
+(creates the start at once; the row then offers Undo), "Programme…" and "Play now" (while on air).
+Starts, lists, deletions and changes show what was done with Undo / Edit / "Open schedule"; fields the
+code had to guess carry an "assumed" mark. All remote text is set with ``set_text`` (never markup).
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, Pango
+
+from radio.i18n import N_, _
+from radio.programme_ai import ProgrammeAnswer, ProgrammeHit
+from radio.schedule_text import format_date, format_time, format_when, repeat_label
+from radio.schedules import ScheduleEntry
+
+from .programme_dialog import day_label, source_line
+
+MAX_ROWS_SHOWN = 60
+ASSUMED_LABELS = {"day_from": N_("day"), "time_from": N_("time"), "time_to": N_("stop time")}
+ERRORS = {
+    "past": N_("That time has already passed."),
+    "time": N_("No start time was found in the request."),
+    "duration": N_("The stop time must be between 1 minute and 12 hours after the start."),
+    "days": N_("Which days should it repeat on?"),
+    "full": N_("There are too many scheduled starts."),
+    "station": N_("This station cannot be scheduled."),
+}
+
+
+@dataclass
+class ProgrammeCardActions:
+    schedule_hit: Callable[[ProgrammeHit], ScheduleEntry | None]
+    undo_entry: Callable[[str], bool]
+    open_programme: Callable[[ProgrammeHit], None]
+    play_hit: Callable[[ProgrammeHit], None]
+    can_play: Callable[[ProgrammeHit], bool]
+    undo_answer: Callable[[ProgrammeAnswer], bool]
+    edit_entry: Callable[[ScheduleEntry], None]
+    open_schedule: Callable[[], None]
+    pick_station: Callable[[ProgrammeAnswer, str], None]
+    pick_entry: Callable[[ProgrammeAnswer, str], None]
+    schedule_manual: Callable[[ProgrammeAnswer], None]
+
+
+def _label(text: str, *classes: str, wrap: bool = True, lines: int = 0) -> Gtk.Label:
+    lbl = Gtk.Label(label="")
+    lbl.set_use_markup(False)
+    lbl.set_text(text)
+    lbl.set_xalign(0.0)
+    for c in classes:
+        lbl.add_css_class(c)
+    if wrap:
+        lbl.set_wrap(True)
+        lbl.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if lines:
+        lbl.set_lines(lines)
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+    return lbl
+
+
+def _button(text: str, cb: Callable[[], None], *, accent: bool = False) -> Gtk.Button:
+    btn = Gtk.Button(label=text)
+    btn.add_css_class("erm-btn")
+    if accent:
+        btn.add_css_class("accent")
+    btn.set_focus_on_click(False)
+    btn.connect("clicked", lambda _b: cb())
+    return btn
+
+
+def entry_line(entry: ScheduleEntry, tz: _dt.tzinfo) -> str:
+    """"Thu 3 Dec, 07:00–08:00 · Deutschlandfunk · Once"."""
+    fire = entry.next_fire_epoch or entry.recurrence.start_at
+    when = format_when(fire, tz) if fire else entry.recurrence.local_time
+    if entry.duration_min and fire:
+        when += "–" + format_time(fire + entry.duration_min * 60, tz)
+    return f"{when} · {entry.station.display_name} · {repeat_label(entry.recurrence)}"
+
+
+def build_card(ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActions,
+               now: Callable[[], float] = time.time) -> Gtk.Widget:
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    interp = ans.interp
+    if interp.used_rules:
+        note = _("Understood without AI.")
+        if interp.ai_note and interp.ai_note != "invalid":
+            note = _("The AI helper did not answer ({0}). Understood without AI.").format(interp.ai_note[:80])
+        elif interp.ai_note == "invalid":
+            note = _("The AI answer could not be used. Understood without AI.")
+        box.append(_label(note, "erm-station-meta"))
+    kind = ans.kind
+    if kind == "search":
+        _search(box, ans, tz, actions, now)
+    elif kind in ("scheduled", "modified"):
+        title = _("Scheduled: {0}") if kind == "scheduled" else _("Changed: {0}")
+        box.append(_label(title.format(entry_line(ans.entry, tz)), "erm-station-name"))
+        _assumed(box, ans)
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        undo = _button(_("Undo"), lambda: None)
+        undo.connect("clicked", lambda b: _undo_clicked(b, ans, actions))
+        row.append(undo)
+        row.append(_button(_("Edit"), lambda: actions.edit_entry(ans.entry)))
+        row.append(_button(_("Open schedule"), actions.open_schedule))
+        box.append(row)
+    elif kind == "list":
+        if ans.entries:
+            for e in ans.entries[:30]:
+                box.append(_label(entry_line(e, tz), "erm-row"))
+        else:
+            box.append(_label(_("No scheduled starts."), "erm-station-meta"))
+        box.append(_button(_("Open schedule"), actions.open_schedule))
+    elif kind == "deleted":
+        box.append(_label(_("Deleted:"), "erm-station-name"))
+        for e in ans.entries[:30]:
+            box.append(_label(entry_line(e, tz), "erm-station-meta"))
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        undo = _button(_("Undo"), lambda: None)
+        undo.connect("clicked", lambda b: _undo_clicked(b, ans, actions))
+        row.append(undo)
+        row.append(_button(_("Open schedule"), actions.open_schedule))
+        box.append(row)
+    elif kind == "pick_station":
+        box.append(_label(_("Several stations match. Which one do you mean?"), "erm-station-name"))
+        box.append(_chips([(name, lambda k=key: actions.pick_station(ans, k)) for key, name in ans.candidates]))
+    elif kind == "pick_entry":
+        box.append(_label(_("Several scheduled starts match. Which one?"), "erm-station-name"))
+        box.append(_chips([(entry_line(e, tz), lambda i=e.id: actions.pick_entry(ans, i)) for e in ans.entries]))
+    elif kind in ("no_station", "no_guide", "need_editor"):
+        if kind == "no_station":
+            msg = (_("No station found for “{0}”.").format(ans.message) if ans.message
+                   else _("No station found."))
+        elif kind == "no_guide":
+            msg = (_("No programme guide for {0}.").format(ans.message) if ans.message
+                   else _("None of these stations has a programme guide."))
+        else:
+            msg = _(ERRORS.get(ans.message, ERRORS["time"]))
+        box.append(_label(msg, "erm-station-name"))
+        if kind != "no_guide" or ans.resolved.intent == "schedule_start":
+            box.append(_button(_("Schedule a start…"), lambda: actions.schedule_manual(ans), accent=True))
+    elif kind == "nothing":
+        box.append(_label(_("No matching scheduled start found."), "erm-station-name"))
+        box.append(_button(_("Open schedule"), actions.open_schedule))
+    else:
+        box.append(_label(_("This does not look like a question about programmes or scheduled starts."),
+                          "erm-station-name"))
+    return box
+
+
+def _undo_clicked(btn: Gtk.Button, ans: ProgrammeAnswer, actions: ProgrammeCardActions) -> None:
+    if actions.undo_answer(ans):
+        btn.set_label(_("Undone"))
+        btn.set_sensitive(False)
+
+
+def _assumed(box: Gtk.Box, ans: ProgrammeAnswer) -> None:
+    fields = [_(ASSUMED_LABELS[k]) for k in ans.assumed if k in ASSUMED_LABELS]
+    if fields:
+        lbl = _label(_("Assumed: {0} — please check.").format(", ".join(fields)), "erm-tag-badge", "warn",
+                     wrap=False)
+        lbl.set_halign(Gtk.Align.START)
+        box.append(lbl)
+
+
+def _chips(items: list[tuple[str, Callable[[], None]]]) -> Gtk.Widget:
+    flow = Gtk.FlowBox()
+    flow.set_selection_mode(Gtk.SelectionMode.NONE)
+    flow.set_max_children_per_line(3)
+    flow.set_row_spacing(6)
+    flow.set_column_spacing(6)
+    for text, cb in items[:12]:
+        btn = Gtk.Button()
+        lbl = _label(text, wrap=False)
+        lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        lbl.set_max_width_chars(40)
+        btn.set_child(lbl)
+        btn.add_css_class("erm-ask-action-chip")
+        btn.set_focus_on_click(False)
+        btn.connect("clicked", lambda _b, c=cb: c())
+        flow.append(btn)
+    return flow
+
+
+def _search(box: Gtk.Box, ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActions,
+            now: Callable[[], float]) -> None:
+    res = ans.search
+    hits = res.hits if res else []
+    summary = _("{0} programmes").format(len(hits)) if hits else _("No matching programmes found.")
+    if res and res.searched:
+        summary += " · " + _("{0} stations searched").format(res.searched)
+    if res and res.skipped:
+        summary += " · " + _("{0} more left out (limit per question)").format(res.skipped)
+    box.append(_label(summary, "erm-station-meta"))
+    _assumed(box, ans)
+    ranked = sorted((h for h in hits if h.rank), key=lambda h: h.rank)
+    today = _dt.datetime.fromtimestamp(now(), tz).date()
+    if ranked:
+        box.append(_label(_("Best matches"), "erm-section-title", wrap=False))
+        for h in ranked:
+            box.append(_hit_row(h, tz, actions, now, show_day=True, today=today))
+    shown = 0
+    day = None
+    more = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    more.set_visible(False)
+    for h in hits:
+        if h.rank:
+            continue
+        target = box if shown < MAX_ROWS_SHOWN else more
+        d = _dt.datetime.fromtimestamp(h.item.start_utc, tz).date()
+        if d != day:
+            day = d
+            target.append(_label(day_label(d, today) if (d - today).days < 2 else format_date(h.item.start_utc, tz),
+                                 "erm-section-title", wrap=False))
+        target.append(_hit_row(h, tz, actions, now))
+        shown += 1
+    if shown > MAX_ROWS_SHOWN:
+        btn = Gtk.Button(label=_("Show all ({0})").format(shown))
+        btn.add_css_class("erm-btn")
+        btn.set_halign(Gtk.Align.START)
+        btn.connect("clicked", lambda b: (more.set_visible(True), b.set_visible(False)))
+        box.append(btn)
+        box.append(more)
+    if res and res.sources:
+        box.append(_label(source_line(", ".join(res.sources)), "erm-attribution"))
+
+
+def _hit_row(h: ProgrammeHit, tz: _dt.tzinfo, actions: ProgrammeCardActions, now: Callable[[], float], *,
+             show_day: bool = False, today: _dt.date | None = None) -> Gtk.Widget:
+    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    row.add_css_class("erm-row")
+    it = h.item
+    when = f"{format_time(it.start_utc, tz)}–{format_time(it.end_utc, tz)}"
+    if show_day and today is not None:
+        d = _dt.datetime.fromtimestamp(it.start_utc, tz).date()
+        when = f"{day_label(d, today) if (d - today).days < 2 else format_date(it.start_utc, tz)}\n{when}"
+    t = _label(when, "erm-sched-time", wrap=False)
+    t.set_valign(Gtk.Align.START)
+    row.append(t)
+    col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    col.set_hexpand(True)
+    col.append(_label(it.title, "erm-station-name"))
+    meta = h.station_name + (f" · {it.subtitle}" if it.subtitle else "")
+    col.append(_label(meta, "erm-station-meta", lines=1))
+    if h.reason:
+        col.append(_label(h.reason, "erm-tag-badge", wrap=True))
+    if it.description:
+        col.append(_label(it.description, "erm-station-meta", lines=2))
+    row.append(col)
+    btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+    btns.set_valign(Gtk.Align.START)
+    on_air = it.on_air(now())
+    if it.start_utc > now() + 30:
+        holder = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        _fill_schedule(holder, h, actions)
+        btns.append(holder)
+    btns.append(_button(_("Programme…"), lambda: actions.open_programme(h)))
+    if on_air and actions.can_play(h):
+        btns.append(_button(_("Play now"), lambda: actions.play_hit(h), accent=True))
+    row.append(btns)
+    return row
+
+
+def _fill_schedule(holder: Gtk.Box, h: ProgrammeHit, actions: ProgrammeCardActions) -> None:
+    child = holder.get_first_child()
+    while child is not None:
+        nxt = child.get_next_sibling()
+        holder.remove(child)
+        child = nxt
+
+    def schedule() -> None:
+        entry = actions.schedule_hit(h)
+        if entry is None:
+            return
+        holder_clear_and_undo(entry)
+
+    def holder_clear_and_undo(entry: ScheduleEntry) -> None:
+        c = holder.get_first_child()
+        while c is not None:
+            n = c.get_next_sibling()
+            holder.remove(c)
+            c = n
+        done = _label("✓ " + _("Scheduled"), "erm-station-meta", wrap=False)
+        holder.append(done)
+
+        def undo() -> None:
+            if actions.undo_entry(entry.id):
+                _fill_schedule(holder, h, actions)
+
+        holder.append(_button(_("Undo"), undo))
+
+    holder.append(_button(_("Schedule"), schedule, accent=True))

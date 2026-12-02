@@ -324,6 +324,24 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual((everything.kind, len(everything.entries)), ("deleted", 2))
         self.assertEqual(self.ask("Delete the WDR 5 start").kind, "nothing")
 
+    def test_schedule_hit_and_resolver(self):
+        fav = station("uuid-fav", "My Village FM", "https://stream.village.example/live.mp3")
+        other = station("uuid-x", "Deutschlandfunk Mirror", "https://st01.sslstream.dlf.de/dlf/01/64/aac/stream.aac")
+        resolver = pai.StationResolver(REG, [[fav], [other, WDR5]])
+        self.assertEqual(resolver.key_of(WDR5), "wdr_5")
+        self.assertEqual(resolver.key_of(fav), "fav:uuid-fav")
+        self.assertIs(resolver.lookup("wdr_5"), WDR5)
+        self.assertIs(resolver.lookup("fav:uuid-fav"), fav)
+        self.assertIs(resolver.lookup("dlf"), other)           # same stream host + path token
+        self.assertIsNone(resolver.lookup("bbc_radio4"))
+        self.assertIn(("My Village FM", "fav:uuid-fav"), resolver.index_entries([fav]))
+        ans = self.ask("Was läuft heute Abend auf WDR 5?")
+        hit = next(h for h in ans.search.hits if h.item.start_utc > self.clock[0])
+        entry = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=True)
+        self.assertEqual((entry.source, entry.label, entry.programme.id), ("ai", hit.item.title, hit.item.id))
+        self.assertEqual(entry.duration_min, hit.item.duration_min)
+        self.assertEqual(entry.next_fire_epoch, hit.item.start_utc)
+
     def test_unclear(self):
         self.assertEqual(self.ask("Tell me a joke").kind, "unclear")
 

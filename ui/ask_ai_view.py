@@ -30,7 +30,10 @@ CATEGORY_SPECS: tuple[tuple[str, str, str], ...] = (
     ("stations", "🌍", N_("Station finder")),
     ("now_playing", "🎵", N_("Now playing")),
     ("briefing", "📋", N_("Listening briefing")),
+    ("programme", "📅", N_("Programme & schedule")),
 )
+# "programme" is answered by radio/programme_ai.py (an intent + guide data), not by ask_radio_ai
+VIEW_CATEGORIES: tuple[str, ...] = ASK_CATEGORIES + ("programme",)
 
 
 def _category_description(cat: str) -> str:
@@ -41,6 +44,11 @@ def _category_description(cat: str) -> str:
     if cat == "stations":
         return _(
             "Describe a mood, genre, or region to discover matching radio categories and station filters."
+        )
+    if cat == "programme":
+        return _(
+            "Find programmes in the guides of public stations and schedule, list, move or delete starts. "
+            "Works without an AI helper, too."
         )
     if cat == "now_playing":
         return _(
@@ -58,6 +66,8 @@ def _category_placeholder(cat: str) -> str:
         return _("Describe a mood, genre, city, or vibe (e.g. late-night Tokyo jazz)…")
     if cat == "now_playing":
         return _("Ask about the current station, artist, or episode…")
+    if cat == "programme":
+        return _("What's on tonight? Start a station tomorrow at 7…")
     return _("Enter a topic for a multi-angle listening briefing…")
 
 
@@ -73,6 +83,13 @@ def _category_examples(cat: str, ctx: dict[str, Any] | None) -> list[str]:
             _("Late-night mellow jazz and lo-fi radio stations in HD"),
             _("Public news and culture stations in France and Switzerland"),
             _("Upbeat indie rock and electronic stations from Europe"),
+        ]
+    if cat == "programme":
+        return [
+            _("What's on Deutschlandfunk tomorrow evening?"),
+            _("Science programmes this week"),
+            _("Start WDR 5 tomorrow at 7 for an hour"),
+            _("Show my scheduled starts"),
         ]
     if cat == "now_playing":
         if isinstance(ctx, dict) and ctx.get("mode") == "on_demand" and isinstance(ctx.get("contribution"), dict):
@@ -152,6 +169,7 @@ class AskAiView(Gtk.Box):
         self._context: dict[str, Any] = {}
         self._last_question: str = ""
         self._last_answer: RadioAiAnswer | None = None
+        self._last_widget: Gtk.Widget | None = None    # a programme answer card (ui/programme_answer.py)
         self._last_error: str | None = None
 
         self._cat_btns: dict[str, Gtk.Button] = {}
@@ -403,7 +421,7 @@ class AskAiView(Gtk.Box):
 
     def open_with(self, category: str, prompt: str = "") -> None:
         if not self._running:
-            if category in ASK_CATEGORIES:
+            if category in VIEW_CATEGORIES:
                 self._category = category
                 self._sync_category_ui()
             if prompt:
@@ -469,6 +487,11 @@ class AskAiView(Gtk.Box):
         ):
             self._rebuild_examples()
 
+    def set_status(self, text: str) -> None:
+        """Progress text while running (e.g. "Loading programmes 3/12…")."""
+        if self._running and not self._cancelling and text:
+            self._composer_hint.set_text(text)
+
     def set_running(self, running: bool, *, cancelling: bool = False) -> None:
         self._running = bool(running)
         self._cancelling = bool(cancelling) if self._running else False
@@ -486,6 +509,15 @@ class AskAiView(Gtk.Box):
     def set_answer(self, question: str, answer: RadioAiAnswer) -> None:
         self._last_question = (question or "").strip()
         self._last_answer = answer
+        self._last_widget = None
+        self.set_error(None)
+        self._rebuild_answer()
+
+    def set_widget_answer(self, question: str, widget: Gtk.Widget) -> None:
+        """Shows a ready-made answer body (programme & schedule card) under the question."""
+        self._last_question = (question or "").strip()
+        self._last_answer = None
+        self._last_widget = widget
         self.set_error(None)
         self._rebuild_answer()
 
@@ -508,7 +540,7 @@ class AskAiView(Gtk.Box):
         self._sync_helper_ui()
 
     def _set_category(self, cat: str) -> None:
-        if cat not in ASK_CATEGORIES:
+        if cat not in VIEW_CATEGORIES:
             return
         self._category = cat
         self._sync_category_ui()
@@ -527,6 +559,8 @@ class AskAiView(Gtk.Box):
         )
         self._entry.set_placeholder_text(_category_placeholder(self._category))
         self._rebuild_examples()
+        if not self._running and hasattr(self, "_helper_pill"):
+            self._sync_helper_ui()
 
     def _rebuild_examples(self) -> None:
         child = self._examples_flow.get_first_child()
@@ -637,9 +671,12 @@ class AskAiView(Gtk.Box):
             self._helper_pill.add_css_class("warn")
             self._token_banner.set_visible(False)
             if not self._running:
-                self._composer_hint.set_text(
-                    _("Sign in to an AI agent or start a local LLM in Settings › AI.")
-                )
+                if self._category == "programme":
+                    self._composer_hint.set_text(_("No AI helper: requests are understood with built-in rules."))
+                else:
+                    self._composer_hint.set_text(
+                        _("Sign in to an AI agent or start a local LLM in Settings › AI.")
+                    )
             return
 
         name = str(helper.get("name") or helper.get("id") or "AI")
@@ -733,6 +770,7 @@ class AskAiView(Gtk.Box):
             return
         self._entry.set_text("")
         self._last_question = ""
+        self._last_widget = None
         self._last_answer = None
         self.set_error(None)
         self._rebuild_answer()
@@ -746,6 +784,10 @@ class AskAiView(Gtk.Box):
             child = nxt
 
         ans = self._last_answer
+        if ans is None and self._last_widget is not None:
+            self._answer_box.append(self._widget_card())
+            self._answer_box.set_visible(True)
+            return
         if ans is None:
             self._answer_box.set_visible(False)
             return
@@ -850,7 +892,35 @@ class AskAiView(Gtk.Box):
         self._answer_box.append(card)
         self._answer_box.set_visible(True)
 
+    def _widget_card(self) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.add_css_class("erm-ask-answer")
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        q_lbl = Gtk.Label(label="")
+        q_lbl.set_use_markup(False)
+        q_lbl.set_text(f"📅 {self._last_question or _('Programme & schedule')}")
+        q_lbl.add_css_class("erm-station-name")
+        q_lbl.set_xalign(0.0)
+        q_lbl.set_hexpand(True)
+        q_lbl.set_wrap(True)
+        head.append(q_lbl)
+        clr_btn = Gtk.Button(label="✕")
+        clr_btn.add_css_class("erm-collapse-btn")
+        clr_btn.set_focus_on_click(False)
+        clr_btn.set_tooltip_text(_("Clear"))
+        clr_btn.connect("clicked", lambda _b: self._clear_answer_only())
+        head.append(clr_btn)
+        card.append(head)
+        widget = self._last_widget
+        parent = widget.get_parent() if widget is not None else None
+        if parent is not None:
+            parent.remove(widget)
+        if widget is not None:
+            card.append(widget)
+        return card
+
     def _clear_answer_only(self) -> None:
+        self._last_widget = None
         self._last_answer = None
         self._last_question = ""
         self._rebuild_answer()

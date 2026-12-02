@@ -42,7 +42,9 @@ from radio.i18n import _, current_language, set_language
 from radio.map_skins import MAP_SKINS, MapSkin, skin_from_id
 from radio.mpris import MprisService
 from radio.mpv_player import MpvPlayer, PlaybackSnapshot
+from radio import programme_ai
 from radio.programme import ProgrammeService
+from radio.when_parser import StationIndex
 from radio.playlist_io import (
     create_custom_station,
     export_json_file,
@@ -91,7 +93,8 @@ from .favorites_panel import FavoritesPanel
 from .input_guard import guard_text_field
 from .now_playing_bar import NowPlayingBar
 from .osm_map import OsmMapWidget
-from .programme_dialog import ProgrammeDialog
+from .programme_answer import ProgrammeCardActions, build_card as build_programme_card
+from .programme_dialog import STOP_AT_END_KEY, ProgrammeDialog, _error_text as programme_error_text
 from .schedule_editor import ScheduleEditor
 from .schedule_page import SchedulePage
 from .settings_page import SettingsPage
@@ -2557,6 +2560,9 @@ class EarthRadioApp(Gtk.Application):
     def _on_ask_ai_submit(self, category: str, prompt: str) -> None:
         if self._ask_ai_view is None or self._ask_runner.busy or self._ask_cancelling:
             return
+        if category == "programme":
+            self._on_programme_ask(prompt)
+            return
         helper = self._active_ai_helper()
         if helper is None:
             if self._ai_helpers_loading:
@@ -2606,7 +2612,141 @@ class EarthRadioApp(Gtk.Application):
 
         self._ask_worker_thread = run_in_background(worker, done)
 
+    # --- Ask AI: Programme & schedule (radio/programme_ai.py; works without a helper, too) ---
+
+    def _on_programme_ask(self, prompt: str, *, interp: Any = None, pick_key: str | None = None,
+                          pick_entry: str | None = None) -> None:
+        view = self._ask_ai_view
+        if view is None or (self._ask_worker_thread is not None and self._ask_worker_thread.is_alive()):
+            return
+        helper = self._active_ai_helper() if interp is None else None
+        helper_id = str(helper.get("id") or "") if helper else ""
+        service = self.programme_service
+        registry = service.registry
+        favorites = list(self.favorites_store.items)
+        pools = [favorites, [h.station for h in self.history_store.items], list(self._all_stations),
+                 list(self._remote_hits)]
+        resolver = programme_ai.StationResolver(registry, pools)
+        tz = local_zone()
+        cancel = threading.Event()
+        self._programme_cancel = cancel
+        self._ask_ai_gen += 1
+        gen = self._ask_ai_gen
+        self._ask_cancelling = False
+        view.set_error(None)
+        view.set_running(True)
+        if not helper_id:
+            view.set_status(_("Reading the request…"))
+
+        def progress(done: int, total: int) -> None:
+            GLib.idle_add(lambda: (view.set_status(_("Loading programmes {0}/{1}…").format(done, total))
+                                   if gen == self._ask_ai_gen else None, False)[1])
+
+        def worker() -> tuple[programme_ai.ProgrammeAnswer, dict]:
+            import datetime as _dt
+            fav_keys = [k for k in (resolver.key_of(st) for st in favorites) if not k.startswith("fav:")]
+            countries = programme_ai.user_countries(st.country for st in favorites)
+            names = programme_ai.known_station_names(
+                [st.display_name for st in favorites],
+                [n for n, _k in registry.known_names(countries or None)])
+            ctx = programme_ai.AskContext(
+                now=_dt.datetime.now(tz), index=StationIndex(resolver.index_entries(favorites)),
+                store=self.schedule_store, service=service, station_lookup=resolver.lookup,
+                station_key_of=resolver.key_of, favorites_keys=fav_keys, countries=countries,
+                known_names=names, language=current_language(),
+                runner=self._ask_runner if helper_id else None, helper_id=helper_id or None,
+                progress=progress, cancel=cancel)
+            ans = programme_ai.run_programme_ask(prompt, ctx, interp=interp, pick_key=pick_key,
+                                                 pick_entry=pick_entry)
+            playable: dict[str, RadioStation | None] = {}
+            for hit in (ans.search.hits if ans.search else []):
+                if hit.station_key not in playable:
+                    playable[hit.station_key] = resolver.lookup(hit.station_key)
+            return ans, playable
+
+        def done(result: Any, error: BaseException | None) -> None:
+            GLib.idle_add(self._on_programme_done, gen, prompt, result, error)
+
+        self._ask_worker_thread = run_in_background(worker, done)
+
+    def _on_programme_done(self, gen: int, prompt: str, result: Any, error: BaseException | None) -> bool:
+        self._ask_worker_thread = None
+        self._ask_cancelling = False
+        view = self._ask_ai_view
+        if view is not None and not self._ask_runner.busy:
+            view.set_running(False)
+        if gen != self._ask_ai_gen or view is None:
+            return False
+        if error is not None:
+            msg = str(error).strip() or _("Ask AI request failed.")
+            if msg.lower() != "cancelled":
+                view.set_error(msg, show_settings_link=isinstance(error, AskError))
+            return False
+        ans, playable = result
+        tz = local_zone()
+        store = self.schedule_store
+
+        def station_for(hit) -> RadioStation | None:
+            return playable.get(hit.station_key)
+
+        def guarded(func, *args):
+            try:
+                return func(*args)
+            except ScheduleError as err:
+                self._show_toast(_("This programme cannot be scheduled: {reason}").format(
+                    reason=programme_error_text(err)), 3200)
+            except (TimeoutError, OSError):
+                self._show_toast(_("Could not save the schedule. Please try again."))
+            return None
+
+        def schedule_hit(hit):
+            st = station_for(hit)
+            if st is None:
+                self._show_toast(_("This station is not in your favorites or the loaded list yet."), 3200)
+                return None
+            entry = guarded(programme_ai.schedule_hit, store, st, hit, tz,
+                            stop_at_end=bool(self.settings_store.get(STOP_AT_END_KEY)))
+            if entry is not None:
+                self._on_schedule_entry_saved(entry, True)
+            return entry
+
+        def open_programme(hit):
+            st = station_for(hit)
+            if st is not None:
+                self._open_programme_dialog(st)
+            else:
+                self._show_toast(_("This station is not in your favorites or the loaded list yet."), 3200)
+
+        def play_hit(hit):
+            st = station_for(hit)
+            if st is not None:
+                self._play_station(st)
+
+        def schedule_manual(a):
+            plan = a.plan
+            self._open_schedule_editor(a.station, start_at=plan.first_fire if plan else None,
+                                       duration_min=plan.duration_min if plan else 0)
+
+        actions = ProgrammeCardActions(
+            schedule_hit=schedule_hit,
+            undo_entry=lambda entry_id: bool(guarded(store.delete_entry, entry_id)),
+            open_programme=open_programme,
+            play_hit=play_hit,
+            can_play=lambda hit: station_for(hit) is not None,
+            undo_answer=lambda a: bool(guarded(programme_ai.undo_answer, store, a)),
+            edit_entry=lambda entry: self._open_schedule_editor(entry.station, entry=store.get(entry.id) or entry),
+            open_schedule=lambda: self._set_schedule_open(True),
+            pick_station=lambda a, key: self._on_programme_ask(a.question, interp=a.interp, pick_key=key),
+            pick_entry=lambda a, eid: self._on_programme_ask(a.question, interp=a.interp, pick_entry=eid),
+            schedule_manual=schedule_manual,
+        )
+        view.set_widget_answer(prompt, build_programme_card(ans, tz, actions))
+        return False
+
     def _on_ask_ai_cancel(self) -> None:
+        cancel = getattr(self, "_programme_cancel", None)
+        if cancel is not None:
+            cancel.set()
         self._ask_ai_gen += 1
         self._ask_runner.cancel()
         if self._ask_runner.busy:
@@ -2750,7 +2890,8 @@ class EarthRadioApp(Gtk.Application):
         svc.lang = current_language()
         return svc
 
-    def _open_schedule_editor(self, station: RadioStation | None, *, entry: ScheduleEntry | None = None) -> None:
+    def _open_schedule_editor(self, station: RadioStation | None, *, entry: ScheduleEntry | None = None,
+                              start_at: int | None = None, duration_min: int = 0) -> None:
         if self._window is None:
             return
         if not self._window_visible:
@@ -2763,6 +2904,8 @@ class EarthRadioApp(Gtk.Application):
             entry=entry,
             search_stations=self._schedule_station_candidates,
             on_saved=self._on_schedule_entry_saved,
+            start_at=start_at,
+            duration_min=duration_min,
         ).present()
 
     def _on_schedule_entry_saved(self, entry: ScheduleEntry, _created: bool) -> None:
