@@ -16,7 +16,10 @@ Used for the Radio Browser directory, Topic Search providers and map tiles. Each
 - caps status line + headers (``MAX_HEADER_BYTES``) and the body (``max_bytes``), never decodes
   compressed bodies (``Accept-Encoding: identity``; any other ``Content-Encoding`` is refused).
 
-Also offers :func:`host_is_public` for the mpv stream pre-check (see ``mpv_player``).
+Also offers :func:`host_is_public` for the mpv stream pre-check (see ``mpv_player``) and
+:func:`open_stream`, the streaming variant the local stream relay (``radio/relay.py``) uses for every
+audio connection: ``http``/``https``, the same address policy, pinning and redirect validation (at most
+5 hops), one deadline up to the end of the headers, then an idle timeout per read and no size cap.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from urllib.parse import urljoin, urlsplit
 
 MAX_URL_CHARS = 2048
 MAX_HEADER_BYTES = 64 * 1024
-USER_AGENT = "EarthRadioMap/0.5.4 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
+USER_AGENT = "EarthRadioMap/0.6.0 (Omarchy Plugin; https://github.com/uBruckhaus/omarchy-earth-radio-map)"
 
 _URL_SAFE_RE = re.compile(r"[\x21-\x7e]+")
 
@@ -162,8 +165,8 @@ def host_is_public(url: str, timeout: float = 4.0) -> bool:
         return False
 
 
-def _check_url(url: object) -> tuple[str, str, int, str]:
-    """``(url_text, host, port, request_target)`` for a valid https URL, else FetchError."""
+def _check_url(url: object, schemes: tuple[str, ...] = ("https",)) -> tuple[str, str, int, str]:
+    """``(url_text, host, port, request_target)`` for a valid URL of ``schemes``, else FetchError."""
     if not isinstance(url, str):
         raise FetchError("invalid_url", "URL must be text")
     text = url.strip()
@@ -177,8 +180,8 @@ def _check_url(url: object) -> tuple[str, str, int, str]:
         host = parts.hostname or ""
     except ValueError as err:
         raise FetchError("invalid_url", f"Malformed URL: {err}") from None
-    if scheme != "https":
-        raise FetchError("invalid_url", "Only https URLs are allowed")
+    if scheme not in schemes:
+        raise FetchError("invalid_url", f"Only {'/'.join(schemes)} URLs are allowed")
     if has_userinfo:
         raise FetchError("invalid_url", "URLs with credentials are not allowed")
     if port == 0:
@@ -187,7 +190,7 @@ def _check_url(url: object) -> tuple[str, str, int, str]:
     target = parts.path or "/"
     if parts.query:
         target = f"{target}?{parts.query}"
-    return text, host, port or 443, target
+    return text, host, port or (443 if scheme == "https" else 80), target
 
 
 class _DeadlineWatchdog:
@@ -284,11 +287,13 @@ class _Reader:
         return out
 
 
-def _read_head(reader: _Reader) -> tuple[int, dict[str, str]]:
+def _read_head(reader: _Reader, allow_icy: bool = False) -> tuple[int, dict[str, str]]:
     used = 0
     status_line = reader.read_line(MAX_HEADER_BYTES)
     used += len(status_line) + 2
-    m = re.fullmatch(rb"HTTP/1\.[01] (\d{3})(?: .*)?", status_line)
+    # SHOUTcast v1 servers answer "ICY 200 OK" (an HTTP/1.0 answer in all but name): streams only
+    status_re = rb"(?:HTTP/1\.[01]|ICY) (\d{3})(?: .*)?" if allow_icy else rb"HTTP/1\.[01] (\d{3})(?: .*)?"
+    m = re.fullmatch(status_re, status_line)
     if not m:
         raise FetchError("protocol", "Malformed HTTP status line")
     headers: dict[str, str] = {}
@@ -366,9 +371,9 @@ def _read_body(reader: _Reader, headers: dict[str, str], max_bytes: int, allow_t
     return data
 
 
-def _host_header(host: str, port: int) -> str:
+def _host_header(host: str, port: int, default_port: int = 443) -> str:
     h = f"[{host}]" if ":" in host else host
-    return h if port == 443 else f"{h}:{port}"
+    return h if port == default_port else f"{h}:{port}"
 
 
 _HEADER_VALUE_RE = re.compile(r"[\x20-\x7e]*")
@@ -527,4 +532,261 @@ def _fetch_hops(url, method, body, extra, max_bytes, max_redirects, allow_trunca
                 sock.close()
             except OSError:
                 pass
+    raise FetchError("too_many_redirects", "Too many redirects")
+
+
+
+# ---------------------------------------------------------------------------------------------------
+# Streaming: the local stream relay's only way out (radio/relay.py)
+# ---------------------------------------------------------------------------------------------------
+
+STREAM_SCHEMES = ("http", "https")
+STREAM_MAX_REDIRECTS = 5
+STREAM_HEAD_TIMEOUT = 15.0
+STREAM_IDLE_TIMEOUT = 30.0
+_RANGE_RE = re.compile(r"bytes=\d{1,15}-\d{0,15}")
+
+
+class StreamResponse:
+    """An open upstream answer (status 200, 206 or 416) whose body is read piece by piece.
+
+    ``url`` is the final URL after redirects, ``headers`` the lower-cased response headers. Every
+    :meth:`read` waits at most the idle timeout; :meth:`abort` may be called from any thread.
+    """
+
+    def __init__(self, url: str, status: int, headers: dict[str, str], sock, reader: _Reader) -> None:
+        self.url = url
+        self.status = status
+        self.headers = headers
+        self._sock = sock
+        self._reader = reader
+        self._lock = threading.Lock()
+        self._closed = False
+        te = headers.get("transfer-encoding", "").strip().lower()
+        self.chunked = te == "chunked"
+        self.length: int | None = None
+        if not self.chunked:
+            raw_len = headers.get("content-length")
+            if raw_len is not None:
+                self.length = int(raw_len)
+        if status == 416:
+            self.length = 0
+            self.chunked = False
+        self._left = self.length
+        self._chunk_left = 0
+        self._done = self.length == 0
+
+    def read(self, n: int = 65536) -> bytes:
+        """Up to ``n`` body bytes; ``b""`` at the end. FetchError on timeout or a broken answer."""
+        if self._done or n <= 0:
+            return b""
+        r = self._reader
+        if self.chunked:
+            if self._chunk_left == 0:
+                size_line = r.read_line(1024).split(b";", 1)[0].strip()
+                if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", size_line):
+                    raise FetchError("protocol", "Malformed chunk size")
+                size = int(size_line, 16)
+                if size == 0:
+                    used = 0
+                    while True:
+                        line = r.read_line(max(0, MAX_HEADER_BYTES - used))
+                        used += len(line) + 2
+                        if used > MAX_HEADER_BYTES:
+                            raise FetchError("too_large", "Response trailers are too large")
+                        if not line:
+                            break
+                    self._done = True
+                    return b""
+                self._chunk_left = size
+            want = min(n, self._chunk_left)
+            data = self._read_some(want)
+            if not data:
+                raise FetchError("network", "Connection closed mid-chunk")
+            self._chunk_left -= len(data)
+            if self._chunk_left == 0 and r.read_line(2):
+                raise FetchError("protocol", "Malformed chunk end")
+            return data
+        if self._left is not None:
+            data = self._read_some(min(n, self._left))
+            if not data:
+                raise FetchError("network", "Connection closed before the whole response arrived")
+            self._left -= len(data)
+            if self._left == 0:
+                self._done = True
+            return data
+        data = self._read_some(n)
+        if not data:
+            self._done = True
+        return data
+
+    def _read_some(self, n: int) -> bytes:
+        r = self._reader
+        if not r.buf:
+            r._fill()
+        out = bytes(r.buf[:n])
+        del r.buf[:n]
+        return out
+
+    def read_bounded(self, max_bytes: int) -> bytes:
+        """The rest of the body, FetchError ``too_large`` past ``max_bytes``."""
+        out = bytearray()
+        while True:
+            data = self.read(min(65536, max_bytes + 1 - len(out)))
+            if not data:
+                return bytes(out)
+            out += data
+            if len(out) > max_bytes:
+                raise FetchError("too_large", f"Response exceeds {max_bytes} bytes")
+
+    def abort(self) -> None:
+        """Wakes a blocked read (any thread); the owner still calls :meth:`close`."""
+        try:
+            socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+def _open_stream_conn(scheme: str, host: str, port: int, ips: list[str], remaining, ssl_context, watchdog):
+    """A pinned connection: TLS (SNI + certificate check for ``host``) for https, plain TCP for http."""
+    if scheme == "https":
+        return _open_pinned(host, port, ips, remaining, ssl_context, watchdog)
+    raw = _connect_any(ips, port, remaining)
+    watchdog.watch(raw)
+    return raw
+
+
+def open_stream(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    head_timeout: float = STREAM_HEAD_TIMEOUT,
+    idle_timeout: float = STREAM_IDLE_TIMEOUT,
+    max_redirects: int = STREAM_MAX_REDIRECTS,
+    ssl_context: ssl.SSLContext | None = None,
+) -> StreamResponse:
+    """GET ``url`` (http or https) under the same address policy as :func:`fetch` and return the open
+    answer once its headers are in.
+
+    Every hop is checked by :func:`_check_url`, resolved once by :func:`resolve_public_all` (all answers
+    public) and connected by IP; redirects (at most ``max_redirects``) are validated and pinned the same
+    way. DNS, connect, TLS, request and the whole header block share one ``head_timeout`` deadline (a
+    watchdog ends a dripping header). Afterwards each read waits at most ``idle_timeout``; the body has
+    no total cap (live radio never ends), callers read it in bounded pieces.
+
+    Only ``Range`` (``bytes=N-[M]``), ``Icy-MetaData: 1`` and ``User-Agent`` are sent from ``headers``.
+    """
+    extra: list[str] = []
+    ua = USER_AGENT
+    for name, value in (headers or {}).items():
+        key = name.lower()
+        if not isinstance(value, str):
+            continue
+        if key == "range" and _RANGE_RE.fullmatch(value):
+            extra.append(f"Range: {value}\r\n")
+        elif key == "icy-metadata" and value == "1":
+            extra.append("Icy-MetaData: 1\r\n")
+        elif key == "user-agent" and _HEADER_VALUE_RE.fullmatch(value) and 0 < len(value) <= 256:
+            ua = value
+    extra.append(f"User-Agent: {ua}\r\n")
+    extra.append("Accept: */*\r\n")
+
+    deadline = time.monotonic() + max(0.5, float(head_timeout))
+
+    def remaining() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise FetchError("timeout", "Request timed out")
+        return left
+
+    watchdog = _DeadlineWatchdog(max(0.5, float(head_timeout)))
+    try:
+        resp = _stream_hops(url, extra, max_redirects, ssl_context, remaining, watchdog, idle_timeout)
+    except (FetchError, OSError, ssl.SSLError, ValueError) as err:
+        if watchdog.fired:
+            raise FetchError("timeout", "Request timed out") from None
+        if isinstance(err, FetchError):
+            raise
+        raise FetchError("network", str(err)) from None
+    finally:
+        watchdog.cancel()
+    if watchdog.fired:
+        resp.close()
+        raise FetchError("timeout", "Request timed out")
+    return resp
+
+
+def _stream_hops(url, extra, max_redirects, ssl_context, remaining, watchdog, idle_timeout) -> StreamResponse:
+    current = url
+    for hop in range(max_redirects + 1):
+        text, host, port, target = _check_url(current, STREAM_SCHEMES)
+        scheme = urlsplit(text).scheme.lower()
+        ips = resolve_public_all(host, port, remaining())
+        head = (
+            f"GET {target} HTTP/1.1\r\n"
+            f"Host: {_host_header(host, port, 443 if scheme == 'https' else 80)}\r\n"
+            + "".join(extra)
+            + "Accept-Encoding: identity\r\n"
+            + "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        sock = _open_stream_conn(scheme, host, port, ips, remaining, ssl_context, watchdog)
+        keep = False
+        try:
+            try:
+                sock.settimeout(remaining())
+                sock.sendall(head)
+            except socket.timeout:
+                raise FetchError("timeout", "Request timed out") from None
+            except (OSError, ssl.SSLError) as err:
+                raise FetchError("network", f"Send failed: {err}") from None
+            reader = _Reader(sock, remaining, raw_cap=2 * MAX_HEADER_BYTES)
+            status, headers = _read_head(reader, allow_icy=True)
+            if status in (301, 302, 303, 307, 308):
+                location = headers.get("location", "").strip()
+                if not location:
+                    raise FetchError("protocol", "Redirect without Location")
+                if hop == max_redirects:
+                    raise FetchError("too_many_redirects", "Too many redirects")
+                if not _URL_SAFE_RE.fullmatch(location) or len(location) > MAX_URL_CHARS:
+                    raise FetchError("invalid_url", "Malformed redirect")
+                try:
+                    current = urljoin(text, location)
+                except ValueError:
+                    raise FetchError("invalid_url", "Malformed redirect") from None
+                continue
+            if status not in (200, 206, 416):
+                raise FetchError("http_status", f"HTTP {status}", status=status)
+            ce = headers.get("content-encoding", "").strip().lower()
+            if ce not in ("", "identity"):
+                raise FetchError("protocol", f"Unexpected Content-Encoding {ce!r}")
+            te = headers.get("transfer-encoding", "").strip().lower()
+            if te and te != "chunked":
+                raise FetchError("protocol", f"Unsupported Transfer-Encoding {te!r}")
+            raw_len = headers.get("content-length")
+            if not te and raw_len is not None and not re.fullmatch(r"\d{1,15}", raw_len):
+                raise FetchError("protocol", "Malformed Content-Length")
+            # headers are in: from now on only the per-read idle timeout applies, no size cap
+            watchdog.unwatch(sock)
+            idle = max(0.5, float(idle_timeout))
+            reader.remaining = lambda: idle
+            reader.raw_cap = 1 << 62
+            keep = True
+            return StreamResponse(text, status, headers, sock, reader)
+        finally:
+            if not keep:
+                watchdog.unwatch(sock)
+                try:
+                    sock.close()
+                except OSError:
+                    pass
     raise FetchError("too_many_redirects", "Too many redirects")

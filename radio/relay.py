@@ -1,0 +1,732 @@
+"""Per-play local stream relay: the only address mpv ever connects to.
+
+mpv never gets a remote URL. Each play starts one :class:`StreamRelay`, an HTTP server on
+``127.0.0.1`` with a random port, and hands mpv ``http://127.0.0.1:<port>/r/<id>/<mac>/<name>``.
+The relay fetches the station through :func:`radio.net.open_stream` (the app's hardened client: every
+address public, connect to the checked IP, every redirect hop validated and re-pinned, at most 5 hops),
+so the public-address policy applies to every connection mpv's playback causes:
+
+- **Routes** are per URI: ``<id>`` is a counter, ``<mac>`` 160 bits of HMAC-SHA256 under a per-play
+  random key, checked with :func:`hmac.compare_digest`. Anything else answers 404, methods other than
+  GET/HEAD 405. Request heads are capped (8 KiB, 10 s), at most 8 connections at a time.
+- **Headers:** upstream gets only ``Range``, ``Icy-MetaData: 1`` and the app's User-Agent; mpv gets only
+  Content-Type (audio types only), Content-Length, Content-Range, Accept-Ranges and icy-name / genre /
+  br / metaint / description, stripped of control characters and capped.
+- **Body:** streamed in 64 KiB pieces, read only after the previous piece was written to mpv
+  (backpressure, nothing buffered beyond that); an upstream that stalls for 30 s is dropped.
+- **Text bodies are never passed through raw.** A body (from offset 0) that decodes as text is a
+  playlist or manifest: ``.pls``/``.m3u`` entries are validated and the first one that connects
+  through the same client is streamed (at most two levels); HLS playlists are rewritten so that EVERY
+  URI (variants, segments, EXT-X-KEY, EXT-X-MAP, EXT-X-MEDIA, ...) becomes its own relay route; an
+  unknown tag that carries a URI refuses the stream; DASH (``.mpd``) and other manifests are refused.
+  So mpv's own playlist/HLS/concat parsers never see an address that is not the relay.
+
+Policy refusals are reported once through ``on_error(code)`` (``blocked`` | ``dash`` |
+``unsupported`` | ``no_entry``); mpv gets a 502. Nothing here can raise into the UI.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import posixpath
+import re
+import secrets
+import socket
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Callable
+from urllib.parse import urljoin, urlsplit
+
+from . import net
+from .station import is_safe_stream_url
+
+MAX_CONNECTIONS = 8
+MAX_ROUTES = 20000
+MAX_REQUEST_HEAD = 8192
+REQUEST_HEAD_TIMEOUT = 10.0
+DOWNSTREAM_SEND_TIMEOUT = 300.0
+CHUNK = 64 * 1024
+SNIFF_BYTES = 512
+MAX_PLAYLIST_BYTES = 1024 * 1024
+MAX_KEY_BYTES = 4096
+MAX_ENTRIES_TRIED = 8
+MAX_PLAYLIST_DEPTH = 2
+MAX_HEADER_VALUE = 256
+MAC_HEX = 40  # 160 bits
+
+_PATH_RE = re.compile(r"/r/(\d{1,9})/([0-9a-f]{%d})/([A-Za-z0-9._-]{1,24})" % MAC_HEX)
+_REQUEST_LINE_RE = re.compile(rb"([A-Z]{1,16}) (\S{1,4096}) HTTP/1\.[01]")
+_RANGE_RE = re.compile(r"bytes=(\d{1,15})-(\d{0,15})")
+_CONTENT_RANGE_RE = re.compile(r"bytes (\d{1,15})-(\d{1,15})/(\d{1,15}|\*)")
+_CONTENT_RANGE_416_RE = re.compile(r"bytes \*/\d{1,15}")
+_RAW_CONTENT_TYPE_RE = re.compile(
+    r"(audio/[a-z0-9.+-]{1,64}|video/[a-z0-9.+-]{1,64}|application/(ogg|octet-stream|mp4))"
+)
+_PLAYLIST_TYPES = frozenset({
+    "audio/x-mpegurl", "audio/mpegurl", "application/x-mpegurl", "application/vnd.apple.mpegurl",
+    "audio/x-scpls", "application/pls+xml", "audio/scpls", "application/dash+xml",
+})
+_DASH_TYPES = frozenset({"application/dash+xml"})
+_EXT_RE = re.compile(r"[a-z0-9]{1,8}")
+
+# HLS tags (RFC 8216 + its successor) whose URI attribute is rewritten, and the route kind they get
+_HLS_URI_TAGS = {
+    "#EXT-X-KEY": "key",
+    "#EXT-X-SESSION-KEY": "key",
+    "#EXT-X-MAP": "segment",
+    "#EXT-X-MEDIA": "playlist",
+    "#EXT-X-I-FRAME-STREAM-INF": "playlist",
+    "#EXT-X-RENDITION-REPORT": "playlist",
+    "#EXT-X-PART": "segment",
+    "#EXT-X-PRELOAD-HINT": "segment",
+}
+# tags without any URI, kept verbatim
+_HLS_PLAIN_TAGS = frozenset({
+    "#EXTM3U", "#EXT-X-VERSION", "#EXT-X-TARGETDURATION", "#EXT-X-MEDIA-SEQUENCE",
+    "#EXT-X-DISCONTINUITY-SEQUENCE", "#EXT-X-ENDLIST", "#EXT-X-PLAYLIST-TYPE", "#EXT-X-I-FRAMES-ONLY",
+    "#EXTINF", "#EXT-X-BYTERANGE", "#EXT-X-DISCONTINUITY", "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-GAP",
+    "#EXT-X-BITRATE", "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-START", "#EXT-X-ALLOW-CACHE",
+    "#EXT-X-SERVER-CONTROL", "#EXT-X-PART-INF", "#EXT-X-STREAM-INF",
+})
+# informational tags that may carry URIs players do not use: dropped, never forwarded
+_HLS_DROPPED_TAGS = frozenset({"#EXT-X-SESSION-DATA", "#EXT-X-CONTENT-STEERING", "#EXT-X-DATERANGE"})
+_URI_ATTR_RE = re.compile(r'(?<![A-Z0-9-])URI="([^"]*)"')
+
+
+class RelayRefusal(Exception):
+    """The stream breaks the policy; ``code`` is blocked | dash | unsupported | no_entry."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(detail or code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class _Route:
+    url: str
+    kind: str  # entry | playlist | segment | key
+    name: str
+
+
+def looks_like_text(prefix: bytes) -> bool:
+    """True when ``prefix`` (the first bytes of a body) is text: UTF-8 (BOM optional) or UTF-16 with a
+    BOM, no control characters but tab/CR/LF/FF. Compressed audio never is (MP3/AAC frame headers,
+    ``ID3\\x04``, ``OggS\\x00``, ``fLaC\\x00``, MPEG-TS 0x47 + binary)."""
+    if not prefix:
+        return False
+    p = bytes(prefix)
+    if p[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        body = p[2:]
+        body = body[: len(body) - len(body) % 2]
+        try:
+            s = body.decode("utf-16-le" if p[:2] == b"\xff\xfe" else "utf-16-be")
+        except UnicodeDecodeError:
+            return False
+        return _printable(s)
+    if p.startswith(b"\xef\xbb\xbf"):
+        p = p[3:]
+        if not p:
+            return True
+    for cut in range(0, 4):
+        try:
+            s = p[: len(p) - cut].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        return bool(s) and _printable(s)
+    return False
+
+
+def _printable(s: str) -> bool:
+    for ch in s:
+        o = ord(ch)
+        if o < 0x20 and ch not in "\t\n\r\f":
+            return False
+        if o == 0x7F or 0x80 <= o < 0xA0 or 0xD800 <= o < 0xE000:
+            return False
+    return True
+
+
+def decode_text(body: bytes) -> str:
+    if body.startswith(b"\xef\xbb\xbf"):
+        return body[3:].decode("utf-8", "replace")
+    if body[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return body.decode("utf-16", "replace")
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body.decode("latin-1")
+
+
+def _url_ext(url: str) -> str:
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return ""
+    ext = posixpath.splitext(posixpath.basename(path))[1][1:].lower()
+    return ext if _EXT_RE.fullmatch(ext) else ""
+
+
+def _media_type(headers: dict[str, str]) -> str:
+    return headers.get("content-type", "").split(";", 1)[0].strip().lower()
+
+
+def _clean_value(value: str, cap: int = MAX_HEADER_VALUE) -> str:
+    out = "".join(ch for ch in value if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    return out.strip()[:cap]
+
+
+def classify_text(text: str) -> str:
+    """hls | m3u | pls | dash | unknown for a text body."""
+    lines = [ln.strip() for ln in text.splitlines()]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return "unknown"
+    first = lines[0].upper()
+    if first.startswith("#EXTM3U") and any(ln.upper().startswith("#EXT-X-") for ln in lines):
+        return "hls"
+    low = text.lower()
+    if first.startswith("[PLAYLIST]"):
+        return "pls"
+    if "<mpd" in low[:4096]:
+        return "dash"
+    if first.startswith("#EXTM3U") or first.startswith("#EXTINF"):
+        return "m3u"
+    if re.match(r"[a-z][a-z0-9+.-]{0,15}://", lines[0], re.IGNORECASE):
+        return "m3u"
+    return "unknown"
+
+
+def playlist_entries(text: str, kind: str) -> list[str]:
+    """The stream URLs of a .pls / .m3u text, in order (at most 500)."""
+    out: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if kind == "pls":
+            m = re.fullmatch(r"file\d{1,4}\s*=\s*(\S+)", line, re.IGNORECASE)
+            if m:
+                out.append(m.group(1))
+        elif not line.startswith("#"):
+            out.append(line)
+        if len(out) >= 500:
+            break
+    return out
+
+
+def rewrite_hls(text: str, base_url: str, register: Callable[[str, str, str], str]) -> str:
+    """The playlist with every URI replaced by ``register(absolute_url, kind, ext)``.
+
+    RelayRefusal("unsupported") for an unknown tag that carries a URI, a URI that is not a safe
+    http(s) URL, or a URI attribute in an unexpected form.
+    """
+
+    def relay_for(uri: str, kind: str) -> str:
+        if not uri or any(ord(ch) < 0x21 or ord(ch) == 0x7F for ch in uri):
+            raise RelayRefusal("unsupported", "Malformed URI in HLS playlist")
+        try:
+            absolute = urljoin(base_url, uri)
+        except ValueError:
+            raise RelayRefusal("unsupported", "Malformed URI in HLS playlist") from None
+        if not is_safe_stream_url(absolute):
+            raise RelayRefusal("blocked", "HLS URI is not a public http(s) URL")
+        return register(absolute, kind, _url_ext(absolute))
+
+    out: list[str] = []
+    next_is_variant = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            tag = line.split(":", 1)[0].upper()
+            if tag in _HLS_URI_TAGS:
+                kind = _HLS_URI_TAGS[tag]
+                if re.search(r"(?<![A-Z0-9-])URI=(?!\")", line):
+                    raise RelayRefusal("unsupported", f"Unquoted URI in {tag}")
+                line = _URI_ATTR_RE.sub(lambda m: f'URI="{relay_for(m.group(1), kind)}"', line)
+                out.append(line)
+            elif tag in _HLS_PLAIN_TAGS:
+                if tag == "#EXT-X-STREAM-INF":
+                    next_is_variant = True
+                if tag not in ("#EXTINF",) and ("URI" in line.upper() or "://" in line):
+                    raise RelayRefusal("unsupported", f"URI in {tag}")
+                out.append("".join(ch for ch in line if ord(ch) >= 0x20 and ord(ch) != 0x7F))
+            elif tag in _HLS_DROPPED_TAGS:
+                continue
+            elif tag.startswith("#EXT"):
+                if "URI" in line.upper() or "://" in line:
+                    raise RelayRefusal("unsupported", f"Unknown HLS tag with a URI: {tag[:40]}")
+                continue  # unknown tag without a URI: dropped
+            else:
+                continue  # plain comment
+        else:
+            out.append(relay_for(line, "playlist" if next_is_variant else "segment"))
+            next_is_variant = False
+    if not out or not out[0].upper().startswith("#EXTM3U"):
+        raise RelayRefusal("unsupported", "Not an HLS playlist")
+    return "\n".join(out) + "\n"
+
+
+class StreamRelay:
+    """One play's relay. :meth:`start` returns the URL to hand mpv; :meth:`stop` ends everything."""
+
+    def __init__(
+        self,
+        upstream_url: str,
+        *,
+        on_error: Callable[[str], None] | None = None,
+        opener: Callable[..., net.StreamResponse] | None = None,
+    ) -> None:
+        self._upstream = upstream_url
+        self._on_error = on_error
+        self._opener = opener or net.open_stream
+        self._key = secrets.token_bytes(32)
+        self._lock = threading.Lock()
+        self._routes: OrderedDict[int, _Route] = OrderedDict()
+        self._route_ids: dict[tuple[str, str], int] = {}
+        self._next_id = 1
+        self._listener: socket.socket | None = None
+        self._port = 0
+        self._stopped = threading.Event()
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._active: set = set()
+        self._reported = False
+        self.entry_url = ""
+
+    # ------------------------------------------------------------------ lifecycle
+    @property
+    def port(self) -> int:
+        return self._port
+
+    @property
+    def proxy_url(self) -> str:
+        return f"http://127.0.0.1:{self._port}/"
+
+    def start(self) -> str:
+        if not is_safe_stream_url(self._upstream):
+            raise RelayRefusal("blocked", "Unsafe stream URL")
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(16)
+            srv.settimeout(0.5)
+        except OSError:
+            srv.close()
+            raise
+        self._listener = srv
+        self._port = srv.getsockname()[1]
+        self.entry_url = self._register(self._upstream, "entry", "")
+        threading.Thread(target=self._accept_loop, name="erm-relay", daemon=True).start()
+        return self.entry_url
+
+    def stop(self) -> None:
+        """Closes the listener and every open connection (both sides). Never blocks for long."""
+        self._stopped.set()
+        srv, self._listener = self._listener, None
+        if srv is not None:
+            try:
+                srv.close()
+            except OSError:
+                pass
+        with self._lock:
+            active = list(self._active)
+        for obj in active:
+            if isinstance(obj, net.StreamResponse):
+                obj.abort()
+            else:
+                try:
+                    socket.socket.shutdown(obj, socket.SHUT_RDWR)
+                except (OSError, ValueError, TypeError):
+                    pass
+
+    @property
+    def stopped(self) -> bool:
+        return self._stopped.is_set()
+
+    # ------------------------------------------------------------------ routes
+    def _mac(self, route_id: int) -> str:
+        return hmac.new(self._key, f"route:{route_id}".encode(), hashlib.sha256).hexdigest()[:MAC_HEX]
+
+    def _register(self, url: str, kind: str, ext: str) -> str:
+        if kind == "entry":
+            name = "stream"
+        elif kind == "playlist":
+            name = "p.m3u8"
+        elif kind == "key":
+            name = "k"
+        else:
+            name = f"s.{ext}" if ext else "s"
+        with self._lock:
+            rid = self._route_ids.get((url, kind))
+            if rid is None or rid not in self._routes:
+                rid = self._next_id
+                self._next_id += 1
+                self._routes[rid] = _Route(url, kind, name)
+                self._route_ids[(url, kind)] = rid
+                while len(self._routes) > MAX_ROUTES:
+                    old_id, old = self._routes.popitem(last=False)
+                    if self._route_ids.get((old.url, old.kind)) == old_id:
+                        del self._route_ids[(old.url, old.kind)]
+            else:
+                self._routes.move_to_end(rid)
+        return f"http://127.0.0.1:{self._port}/r/{rid}/{self._mac(rid)}/{name}"
+
+    def _lookup(self, target: str) -> _Route | None:
+        prefix = f"http://127.0.0.1:{self._port}/"
+        if target.startswith("http://"):
+            # absolute form (mpv's --http-proxy points here): only our own authority
+            if not target.startswith(prefix):
+                return None
+            target = target[len(prefix) - 1:]
+        m = _PATH_RE.fullmatch(target)
+        if not m:
+            return None
+        rid = int(m.group(1))
+        ok = hmac.compare_digest(self._mac(rid).encode(), m.group(2).encode())
+        with self._lock:
+            route = self._routes.get(rid)
+        if not ok or route is None or route.name != m.group(3):
+            return None
+        return route
+
+    # ------------------------------------------------------------------ server
+    def _accept_loop(self) -> None:
+        while not self._stopped.is_set():
+            srv = self._listener
+            if srv is None:
+                return
+            try:
+                conn, _addr = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                if self._stopped.is_set():
+                    return
+                continue
+            if not self._slots.acquire(blocking=False):
+                try:
+                    conn.settimeout(1.0)
+                    conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                                 b"Connection: close\r\n\r\n")
+                except OSError:
+                    pass
+                conn.close()
+                continue
+            threading.Thread(target=self._handle, args=(conn,), name="erm-relay-conn", daemon=True).start()
+
+    def _track(self, obj) -> None:
+        with self._lock:
+            self._active.add(obj)
+        if self._stopped.is_set():
+            self.stop()
+
+    def _untrack(self, obj) -> None:
+        with self._lock:
+            self._active.discard(obj)
+
+    def _handle(self, conn: socket.socket) -> None:
+        self._track(conn)
+        state = {"sent": False}
+        try:
+            conn.settimeout(REQUEST_HEAD_TIMEOUT)
+            parsed = self._read_request(conn)
+            if parsed is None:
+                self._simple(conn, 400, "Bad Request", state)
+                return
+            method, target, req_headers = parsed
+            if method not in ("GET", "HEAD"):
+                self._simple(conn, 405, "Method Not Allowed", state, extra="Allow: GET, HEAD\r\n")
+                return
+            route = self._lookup(target)
+            if route is None:
+                self._simple(conn, 404, "Not Found", state)
+                return
+            conn.settimeout(DOWNSTREAM_SEND_TIMEOUT)
+            try:
+                self._serve(conn, method, route, req_headers, state)
+            except RelayRefusal as ref:
+                self._report(ref.code)
+                self._simple(conn, 502, "Bad Gateway", state)
+            except net.FetchError as err:
+                if err.kind in ("blocked_host", "invalid_url"):
+                    self._report("blocked")
+                self._simple(conn, 502, "Bad Gateway", state)
+        except Exception:  # noqa: BLE001 - a relay connection must never take the app down
+            pass
+        finally:
+            self._untrack(conn)
+            try:
+                conn.close()
+            except OSError:
+                pass
+            self._slots.release()
+
+    def _report(self, code: str) -> None:
+        if self._reported or self._stopped.is_set():
+            return
+        self._reported = True
+        cb = self._on_error
+        if cb is not None:
+            try:
+                cb(code)
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _read_request(conn: socket.socket) -> tuple[str, str, dict[str, str]] | None:
+        buf = bytearray()
+        deadline = time.monotonic() + REQUEST_HEAD_TIMEOUT   # one deadline: a dripping client cannot hold a slot
+        while b"\r\n\r\n" not in buf:
+            if len(buf) > MAX_REQUEST_HEAD:
+                return None
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            try:
+                conn.settimeout(left)
+                data = conn.recv(4096)
+            except OSError:
+                return None
+            if not data:
+                return None
+            buf += data
+        head = bytes(buf[: buf.index(b"\r\n\r\n")])
+        if len(head) > MAX_REQUEST_HEAD:
+            return None
+        lines = head.split(b"\r\n")
+        m = _REQUEST_LINE_RE.fullmatch(lines[0])
+        if not m:
+            return None
+        headers: dict[str, str] = {}
+        for line in lines[1:65]:
+            name, sep, value = line.partition(b":")
+            if not sep:
+                return None
+            headers[name.strip().decode("latin-1").lower()] = value.strip().decode("latin-1")
+        return m.group(1).decode(), m.group(2).decode("latin-1"), headers
+
+    @staticmethod
+    def _simple(conn, code: int, reason: str, state: dict, extra: str = "") -> None:
+        if state.get("sent"):
+            return
+        state["sent"] = True
+        try:
+            conn.sendall(f"HTTP/1.1 {code} {reason}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                         .encode("latin-1"))
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------ serving
+    def _open(self, url: str, rng: str | None, icy: bool) -> net.StreamResponse:
+        if self._stopped.is_set():
+            raise net.FetchError("network", "Relay stopped")
+        headers = {"User-Agent": net.USER_AGENT}
+        if rng:
+            headers["Range"] = rng
+        if icy:
+            headers["Icy-MetaData"] = "1"
+        resp = self._opener(url, headers=headers)
+        self._track(resp)
+        return resp
+
+    def _close(self, resp: net.StreamResponse) -> None:
+        self._untrack(resp)
+        resp.close()
+
+    def _serve(self, conn, method: str, route: _Route, req_headers: dict[str, str], state: dict) -> None:
+        rng = req_headers.get("range", "").strip()
+        rng = rng if _RANGE_RE.fullmatch(rng) else None
+        icy = req_headers.get("icy-metadata", "").strip() == "1"
+        if route.kind == "playlist":
+            resp = self._open(route.url, None, False)
+            try:
+                if resp.status == 416:
+                    raise net.FetchError("http_status", "HTTP 416", status=416)
+                body = resp.read_bounded(MAX_PLAYLIST_BYTES)
+                final = resp.url
+            finally:
+                self._close(resp)
+            text = decode_text(body)
+            if classify_text(text) != "hls":
+                raise RelayRefusal("unsupported", "HLS variant is not an HLS playlist")
+            self._send_playlist(conn, method, rewrite_hls(text, final, self._register), state)
+            return
+        if route.kind == "key":
+            resp = self._open(route.url, None, False)
+            try:
+                if resp.status == 416:
+                    raise net.FetchError("http_status", "HTTP 416", status=416)
+                body = resp.read_bounded(MAX_KEY_BYTES)
+            finally:
+                self._close(resp)
+            self._send_head(conn, 200, ["Content-Type: application/octet-stream",
+                                        f"Content-Length: {len(body)}"], state)
+            if method == "GET":
+                conn.sendall(body)
+            return
+        self._serve_media(conn, method, route.url, rng, icy, state,
+                          allow_playlist=route.kind == "entry", depth=0)
+
+    def _serve_media(self, conn, method, url, rng, icy, state, *, allow_playlist: bool, depth: int) -> None:
+        requested_start = int(_RANGE_RE.fullmatch(rng).group(1)) if rng else 0
+        if allow_playlist and (_url_ext(url) == "mpd"):
+            raise RelayRefusal("dash", "DASH manifests are not supported")
+        resp = self._open(url, rng, icy)
+        try:
+            ctype = _media_type(resp.headers)
+            if allow_playlist and (ctype in _DASH_TYPES or _url_ext(resp.url) == "mpd"):
+                raise RelayRefusal("dash", "DASH manifests are not supported")
+            if resp.status == 416:
+                cr = _clean_value(resp.headers.get("content-range", ""))
+                lines = [f"Content-Range: {cr}"] if _CONTENT_RANGE_416_RE.fullmatch(cr) else []
+                self._send_head(conn, 416, lines + ["Content-Length: 0"], state)
+                return
+            if resp.status == 206:
+                m = _CONTENT_RANGE_RE.fullmatch(_clean_value(resp.headers.get("content-range", "")))
+                if not m or int(m.group(1)) != requested_start or int(m.group(2)) < int(m.group(1)):
+                    raise net.FetchError("protocol", "Content-Range does not match the request")
+            prefix = b""
+            # what mpv/ffmpeg probe is the start of a body: never hand them text (playlists, manifests,
+            # concat/EDL/cue lists) they could follow by themselves; HLS segments are always checked
+            if resp.status == 200 or requested_start == 0 or not allow_playlist:
+                prefix = self._read_prefix(resp)
+                if looks_like_text(prefix):
+                    if not allow_playlist or requested_start != 0:
+                        raise RelayRefusal("unsupported", "Text where audio was expected")
+                    try:
+                        body = prefix + resp.read_bounded(MAX_PLAYLIST_BYTES - len(prefix))
+                    except net.FetchError as err:
+                        if err.kind == "too_large":
+                            raise RelayRefusal("unsupported", "Playlist too large") from None
+                        raise
+                    final = resp.url
+                    self._close(resp)
+                    self._serve_text(conn, method, final, body, rng, icy, state, depth)
+                    return
+            self._pump(conn, method, resp, prefix, state)
+        finally:
+            self._close(resp)
+
+    def _read_prefix(self, resp: net.StreamResponse) -> bytes:
+        buf = bytearray()
+        while len(buf) < SNIFF_BYTES:
+            data = resp.read(SNIFF_BYTES - len(buf))
+            if not data:
+                break
+            buf += data
+        return bytes(buf)
+
+    def _serve_text(self, conn, method, final_url, body, rng, icy, state, depth) -> None:
+        text = decode_text(body)
+        kind = classify_text(text)
+        if kind == "hls":
+            self._send_playlist(conn, method, rewrite_hls(text, final_url, self._register), state)
+            return
+        if kind == "dash":
+            raise RelayRefusal("dash", "DASH manifests are not supported")
+        if kind not in ("pls", "m3u") or depth >= MAX_PLAYLIST_DEPTH:
+            raise RelayRefusal("unsupported", "Unsupported playlist or manifest")
+        blocked = False
+        tried = 0
+        for entry in playlist_entries(text, kind):
+            if tried >= MAX_ENTRIES_TRIED or self._stopped.is_set():
+                break
+            tried += 1
+            try:
+                absolute = urljoin(final_url, entry)
+            except ValueError:
+                continue
+            if not is_safe_stream_url(absolute):
+                blocked = True
+                continue
+            try:
+                self._serve_media(conn, method, absolute, rng, icy, state, allow_playlist=True, depth=depth + 1)
+                return
+            except RelayRefusal as ref:
+                if state.get("sent"):
+                    raise
+                if ref.code == "blocked":
+                    blocked = True
+            except net.FetchError as err:
+                if state.get("sent"):
+                    raise
+                if err.kind in ("blocked_host", "invalid_url"):
+                    blocked = True
+        raise RelayRefusal("blocked" if blocked else "no_entry", "No playable playlist entry")
+
+    def _send_playlist(self, conn, method: str, text: str, state: dict) -> None:
+        data = text.encode("utf-8")
+        self._send_head(conn, 200, ["Content-Type: application/vnd.apple.mpegurl",
+                                    f"Content-Length: {len(data)}"], state)
+        if method == "GET":
+            conn.sendall(data)
+
+    def _send_head(self, conn, status: int, lines: list[str], state: dict) -> None:
+        reason = {200: "OK", 206: "Partial Content", 416: "Range Not Satisfiable"}.get(status, "OK")
+        head = f"HTTP/1.1 {status} {reason}\r\n" + "".join(f"{ln}\r\n" for ln in lines) + "Connection: close\r\n\r\n"
+        state["sent"] = True
+        conn.sendall(head.encode("latin-1", "replace"))
+
+    @staticmethod
+    def response_headers(resp: net.StreamResponse) -> list[str]:
+        """The allowlisted, cleaned headers for mpv."""
+        h = resp.headers
+        out: list[str] = []
+        ctype = _clean_value(h.get("content-type", ""), 128).lower()
+        base = ctype.split(";", 1)[0].strip()
+        if _RAW_CONTENT_TYPE_RE.fullmatch(base) and base not in _PLAYLIST_TYPES:
+            out.append(f"Content-Type: {base}")
+        else:
+            out.append("Content-Type: application/octet-stream")
+        if resp.length is not None and not resp.chunked:
+            out.append(f"Content-Length: {resp.length}")
+        if resp.status == 206:
+            cr = _clean_value(h.get("content-range", ""))
+            if _CONTENT_RANGE_RE.fullmatch(cr):
+                out.append(f"Content-Range: {cr}")
+        ar = _clean_value(h.get("accept-ranges", ""), 16).lower()
+        if ar in ("bytes", "none"):
+            out.append(f"Accept-Ranges: {ar}")
+        metaint = _clean_value(h.get("icy-metaint", ""), 16)
+        if re.fullmatch(r"[1-9]\d{0,6}", metaint):
+            out.append(f"icy-metaint: {metaint}")
+        br = _clean_value(h.get("icy-br", ""), 16)
+        if re.fullmatch(r"\d{1,6}(,\d{1,6}){0,3}", br):
+            out.append(f"icy-br: {br}")
+        for name in ("icy-name", "icy-genre", "icy-description"):
+            val = _clean_value(h.get(name, ""))
+            if val:
+                out.append(f"{name}: {val}")
+        return out
+
+    def _pump(self, conn, method: str, resp: net.StreamResponse, prefix: bytes, state: dict) -> None:
+        # A body of unknown length goes to mpv chunked: FFmpeg treats a plain end of connection as a
+        # premature end (and reconnects), the 0-chunk marks a real end. An upstream failure ends the
+        # connection without that terminator, so mpv's reconnect logic still sees a dropped stream.
+        chunked = resp.length is None
+        lines = self.response_headers(resp) + (["Transfer-Encoding: chunked"] if chunked else [])
+        self._send_head(conn, resp.status, lines, state)
+        if method != "GET":
+            return
+
+        def send(data: bytes) -> None:
+            if chunked:
+                conn.sendall(b"%x\r\n" % len(data) + data + b"\r\n")
+            else:
+                conn.sendall(data)   # blocks while mpv's cache is full: backpressure
+        try:
+            if prefix:
+                send(prefix)
+            while not self._stopped.is_set():
+                data = resp.read(CHUNK)  # waits at most the idle timeout
+                if not data:
+                    if chunked:
+                        conn.sendall(b"0\r\n\r\n")
+                    break
+                send(data)
+        except (OSError, net.FetchError):
+            pass

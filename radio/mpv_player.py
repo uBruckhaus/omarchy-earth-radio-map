@@ -2,8 +2,16 @@
 
 Security invariants:
 - Stream URLs are strictly validated (http/https, no control chars, no leading '-').
-- Stream URLs are NEVER passed on mpv argv; sent solely via JSON IPC `loadfile`.
-- mpv runs with `--no-video --no-config --load-scripts=no --ytdl=no --load-unsafe-playlists=no`.
+- mpv never gets a remote URL: every play starts a per-play local relay (``radio/relay.py``) on
+  127.0.0.1 and mpv only loads that relay's tokenised URL (via JSON IPC ``loadfile``, never argv).
+  The relay fetches upstream through ``net.open_stream`` (public addresses only, pinned, every
+  redirect / playlist entry / HLS URI checked) and is stopped on stop, next, error and quit.
+- mpv runs with `--no-video --no-config --load-scripts=no --ytdl=no --load-unsafe-playlists=no`,
+  ``--http-proxy`` = the relay (any other http request mpv/ffmpeg might make lands on the relay,
+  which answers 404), its libcurl backend off (mpv 0.42+, ``--curl-enabled=no
+  --curl-max-redirects=0``), no redirects (``max_redirects=0``) and only the ``http,tcp,crypto``
+  protocols (``protocol_whitelist``) for both the stream and the demuxer, and without proxy variables
+  in its environment.
 - IPC socket resides inside a private 0700 runtime directory.
 - Reconnects automatically with exponential backoff (2s, 4s, 8s) on live stream drops.
 """
@@ -24,12 +32,13 @@ from pathlib import Path
 from typing import Callable
 
 from . import net
+from . import relay as relay_mod
 from .i18n import N_
 from .paths import runtime_dir
 from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
-USER_AGENT = "EarthRadioMap/0.5.4"
+USER_AGENT = "EarthRadioMap/0.6.0"
 
 
 def _finite_secs(value) -> float | None:
@@ -47,6 +56,69 @@ def stream_host_check(url: str) -> bool:
     """True when the stream host is public (literal IP or every DNS answer); patched in tests."""
     return net.host_is_public(url, timeout=4.0)
 
+
+# relay refusal code -> message shown in the transport bar (translated in all 8 languages)
+RELAY_ERRORS = {
+    "blocked": N_("Blocked stream on a private or unresolvable host"),
+    "dash": N_("DASH streams are not supported"),
+    "unsupported": N_("Unsupported stream playlist or format"),
+    "no_entry": N_("No playable stream in the station's playlist"),
+}
+RELAY_START_ERROR = N_("Could not start the local stream relay")
+
+# mpv/ffmpeg network options: talk to nothing but the relay (argv is checked by the tests)
+_LAVF_LOCKDOWN = "max_redirects=0,protocol_whitelist=[http,tcp,crypto]"
+_PROXY_ENV = ("http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy")
+_curl_support: dict[str, bool] = {}
+
+
+def _bounded_stdout(argv: list[str], *, timeout: float, max_bytes: int) -> str:
+    """stdout of argv (no shell): at most ``max_bytes`` within ``timeout``, then the process is killed."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            close_fds=True, start_new_session=True)
+    box = bytearray()
+
+    def pump() -> None:
+        try:
+            while len(box) <= max_bytes:
+                chunk = proc.stdout.read1(65536)
+                if not chunk:
+                    return
+                box.extend(chunk)
+        except (OSError, ValueError):
+            pass
+    t = threading.Thread(target=pump, name="erm-mpv-options", daemon=True)
+    t.start()
+    t.join(timeout)
+    try:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=1.0)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finally:
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+    return bytes(box[:max_bytes]).decode("utf-8", "replace")
+
+
+def mpv_has_curl_options(mpv_bin: str) -> bool:
+    """True when this mpv (0.42+) has its own libcurl HTTP backend options. Asked once per binary
+    (``mpv --list-options``, 5 s, 1 MiB cap); when the answer cannot be read, assume yes, so the
+    backend is switched off rather than left on."""
+    cached = _curl_support.get(mpv_bin)
+    if cached is not None:
+        return cached
+    try:
+        out = _bounded_stdout([mpv_bin, "--no-config", "--list-options"], timeout=5.0, max_bytes=1 << 20)
+        names = {ln.split()[0] for ln in out.splitlines() if ln.startswith(" --")}
+        has = "--curl-enabled" in names if names else True
+    except (OSError, subprocess.SubprocessError, ValueError):
+        has = True
+    _curl_support[mpv_bin] = has
+    return has
 
 CONNECT_TIMEOUT_SECS = 16.0
 MAX_MEDIA_SECS = 7 * 86400.0  # positions/durations beyond a week are not real episodes
@@ -124,6 +196,8 @@ class MpvPlayer:
         self._connect_timer: threading.Timer | None = None
         self._reconnect_timer: threading.Timer | None = None
         self._req_id = 1
+        self._relay: relay_mod.StreamRelay | None = None
+        self._relay_factory = relay_mod.StreamRelay
         self._sock_dir: Path = runtime_dir()
         self._sock_path: Path = self._sock_dir / f"mpv-{os.getpid()}.sock"
         # one mpv start at a time; each start gets its own socket path (rapid clicks, scan mode)
@@ -194,8 +268,53 @@ class MpvPlayer:
             self._reconnect_timer.cancel()
             self._reconnect_timer = None
 
+    def _drop_relay_locked(self) -> None:
+        """Stops this play's relay (listener and every open connection, both sides)."""
+        relay, self._relay = self._relay, None
+        if relay is not None:
+            relay.stop()
+
+    @staticmethod
+    def mpv_command(mpv_bin: str, volume: int, muted: bool, sock_path: Path, proxy_url: str,
+                    curl: bool = True) -> list[str]:
+        """mpv's argv: no remote URL, only options that keep it on the local relay.
+
+        mpv 0.42 added a libcurl HTTP backend that follows redirects by itself and ignores the lavf
+        options: it is switched off (and its redirects set to 0 as a second guard) whenever this mpv
+        has it, so every HTTP request goes through FFmpeg with the lavf restrictions below."""
+        curl_opts = ["--curl-enabled=no", "--curl-max-redirects=0"] if curl else []
+        return [
+            mpv_bin,
+            "--idle=yes",
+            "--no-video",
+            "--sid=no",
+            "--no-config",
+            "--no-terminal",
+            "--ytdl=no",
+            "--load-scripts=no",
+            "--load-unsafe-playlists=no",
+            "--audio-display=no",
+            "--force-window=no",
+            "--cache=yes",
+            "--demuxer-max-bytes=4MiB",
+            "--demuxer-readahead-secs=5",
+            *curl_opts,
+            "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,"
+            "reconnect_on_network_error=1," + _LAVF_LOCKDOWN,
+            "--demuxer-lavf-o=" + _LAVF_LOCKDOWN,
+            f"--http-proxy={proxy_url}",
+            f"--user-agent={USER_AGENT}",
+            f"--volume={volume}",
+            f"--mute={'yes' if muted else 'no'}",
+            f"--input-ipc-server={sock_path}",
+        ]
+
+    @staticmethod
+    def mpv_env() -> dict[str, str]:
+        return {k: v for k, v in os.environ.items() if k.lower() not in _PROXY_ENV}
+
     def _spawn_and_connect_mpv(
-        self, volume: int, muted: bool, sock_path: Path
+        self, volume: int, muted: bool, sock_path: Path, proxy_url: str = "http://127.0.0.1:9/"
     ) -> tuple[subprocess.Popen | None, socket.socket | None, str]:
         """Spawn mpv and connect its UNIX IPC socket WITHOUT holding self._lock."""
         mpv_bin = shutil.which("mpv")
@@ -207,29 +326,11 @@ class MpvPlayer:
         except OSError:
             pass
 
-        cmd = [
-            mpv_bin,
-            "--idle=yes",
-            "--no-video",
-            "--no-config",
-            "--no-terminal",
-            "--ytdl=no",
-            "--load-scripts=no",
-            "--load-unsafe-playlists=no",
-            "--audio-display=no",
-            "--force-window=no",
-            "--cache=yes",
-            "--demuxer-max-bytes=4MiB",
-            "--demuxer-readahead-secs=5",
-            "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1",
-            f"--user-agent={USER_AGENT}",
-            f"--volume={volume}",
-            f"--mute={'yes' if muted else 'no'}",
-            f"--input-ipc-server={sock_path}",
-        ]
+        cmd = self.mpv_command(mpv_bin, volume, muted, sock_path, proxy_url, curl=mpv_has_curl_options(mpv_bin))
         try:
             proc = subprocess.Popen(
                 cmd,
+                env=self.mpv_env(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -330,6 +431,7 @@ class MpvPlayer:
                 self._file_loaded = False
                 self._resume_start_sec = 0.0
                 self._send_cmd_locked(["stop"])
+                self._drop_relay_locked()
                 self._station = station
                 self._is_on_demand = is_on_demand
                 self._contribution = contribution
@@ -367,6 +469,7 @@ class MpvPlayer:
             # stop the previous station now, before the background host check: otherwise its
             # IPC events (ICY title, codec, bitrate) would keep arriving and be credited to B
             self._send_cmd_locked(["stop"])
+            self._drop_relay_locked()
 
         self._emit()
         threading.Thread(
@@ -374,9 +477,9 @@ class MpvPlayer:
         ).start()
 
     def _start_stream_bg(self, station: RadioStation, gen: int) -> None:
-        # Station URLs come from a public directory anyone can edit: refuse hosts that resolve to
-        # loopback/LAN/other non-public addresses before mpv ever connects (see README for the
-        # remaining DNS-rebinding window between this check and mpv's own lookup).
+        # Station URLs come from a public directory anyone can edit. This quick pre-check only gives
+        # an early, clear error; the policy itself is enforced by the relay on every connection
+        # (mpv never connects anywhere but the relay).
         if not stream_host_check(station.stream_url):
             with self._lock:
                 if self._disposed or gen != self._generation or not self._want_playing:
@@ -388,14 +491,53 @@ class MpvPlayer:
                 self._resume_start_sec = 0.0
                 self._position_sec = 0.0
                 self._send_cmd_locked(["stop"])
+                self._drop_relay_locked()
                 self._status = "error"
-                self._error_message = N_("Blocked stream on a private or unresolvable host")
+                self._error_message = RELAY_ERRORS["blocked"]
             self._emit()
             return
+        relay = self._relay_factory(station.stream_url, on_error=lambda code: self._on_relay_error(gen, code))
+        try:
+            relay_url = relay.start()
+        except Exception as err:  # noqa: BLE001 - OSError (bind) or RelayRefusal (unsafe URL)
+            relay.stop()
+            code = getattr(err, "code", "")
+            self._fail_play(gen, RELAY_ERRORS.get(code, RELAY_START_ERROR))
+            return
+        with self._lock:
+            if self._disposed or gen != self._generation or not self._want_playing:
+                relay.stop()
+                return
+            self._drop_relay_locked()
+            self._relay = relay
         with self._spawn_lock:
-            self._start_stream_locked_spawn(station, gen)
+            self._start_stream_locked_spawn(station, gen, relay_url, relay.proxy_url)
 
-    def _start_stream_locked_spawn(self, station: RadioStation, gen: int) -> None:
+    def _fail_play(self, gen: int, message: str) -> None:
+        """Ends play ``gen`` with ``message`` (no reconnect): mpv stopped, relay stopped."""
+        with self._lock:
+            if self._disposed or gen != self._generation:
+                return
+            self._cancel_timers_locked()
+            self._want_playing = False
+            self._generation += 1
+            self._file_loaded = False
+            self._resume_start_sec = 0.0
+            self._send_cmd_locked(["stop"])
+            self._drop_relay_locked()
+            self._status = "error"
+            self._error_message = message
+        self._emit()
+
+    def _on_relay_error(self, gen: int, code: str) -> None:
+        """Called on a relay thread when the stream breaks the policy (never raises)."""
+        try:
+            self._fail_play(gen, RELAY_ERRORS.get(code, RELAY_ERRORS["unsupported"]))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _start_stream_locked_spawn(self, station: RadioStation, gen: int, relay_url: str = "",
+                                   proxy_url: str = "http://127.0.0.1:9/") -> None:
         need_spawn = False
         old_proc: subprocess.Popen | None = None
         old_sock: socket.socket | None = None
@@ -422,7 +564,7 @@ class MpvPlayer:
                     pass
             if old_proc is not None:
                 self._kill_proc(old_proc, old_path)
-            new_proc, new_sock, err = self._spawn_and_connect_mpv(vol, muted, sock_path)
+            new_proc, new_sock, err = self._spawn_and_connect_mpv(vol, muted, sock_path, proxy_url)
             with self._lock:
                 if self._disposed or gen != self._generation or not self._want_playing:
                     if new_sock is not None:
@@ -438,6 +580,7 @@ class MpvPlayer:
                     self._status = "error"
                     self._error_message = err or "Could not connect to mpv"
                     self._want_playing = False
+                    self._drop_relay_locked()
                     self._emit()
                     return
                 self._proc = new_proc
@@ -471,7 +614,11 @@ class MpvPlayer:
                 self._send_cmd_locked(["set_property", "start", f"{self._resume_start_sec:.1f}"])
             else:
                 self._send_cmd_locked(["set_property", "start", "none"])
-            ok = self._send_cmd_locked(["loadfile", station.stream_url, "replace"])
+            if not relay_url or self._relay is None:
+                return
+            # any http request mpv/ffmpeg makes goes to this play's relay (which only serves its routes)
+            self._send_cmd_locked(["set_property", "options/http-proxy", proxy_url])
+            ok = self._send_cmd_locked(["loadfile", relay_url, "replace"])
             if not ok:
                 self._schedule_reconnect_locked(gen)
                 self._emit()
@@ -488,6 +635,7 @@ class MpvPlayer:
                 return
             if self._status in ("connecting", "buffering"):
                 self._send_cmd_locked(["stop"])
+                self._drop_relay_locked()
                 self._schedule_reconnect_locked(gen, reason="Connection timed out")
         self._emit()
 
@@ -507,6 +655,7 @@ class MpvPlayer:
                 self._generation += 1
                 self._file_loaded = False
                 self._send_cmd_locked(["stop"])
+                self._drop_relay_locked()
                 if self._station is not None:
                     self._status = "paused"
                 else:
@@ -606,6 +755,7 @@ class MpvPlayer:
             self._generation += 1
             self._send_cmd_locked(["stop"])
             self._send_cmd_locked(["set_property", "pause", False])
+            self._drop_relay_locked()
             self._status = "stopped"
             self._position_sec = 0.0
             self._stream_title = ""
@@ -647,6 +797,7 @@ class MpvPlayer:
             self._want_playing = False
             self._generation += 1
             self._send_cmd_locked(["stop"])
+            self._drop_relay_locked()
             self._status = "error"
             self._error_message = reason
             return
@@ -890,5 +1041,6 @@ class MpvPlayer:
             self._disposed = True
             self._want_playing = False
             self._cancel_timers_locked()
+            self._drop_relay_locked()
             self._teardown_process_locked()
             self._status = "stopped"

@@ -337,5 +337,9 @@
   "{0}: geo-blocked or access restricted": "{0}: geo-blocked or access restricted",
   "{0}: response exceeded size limit": "{0}: response exceeded size limit",
   "{0}: temporarily unavailable": "{0}: temporarily unavailable",
-  "{0}: timed out": "{0}: timed out"
+  "{0}: timed out": "{0}: timed out",
+  "DASH streams are not supported": "DASH streams are not supported",
+  "Unsupported stream playlist or format": "Unsupported stream playlist or format",
+  "No playable stream in the station's playlist": "No playable stream in the station's playlist",
+  "Could not start the local stream relay": "Could not start the local stream relay"
 }

@@ -337,5 +337,9 @@
   "{0}: geo-blocked or access restricted": "{0}: geoblokkade of beperkte toegang",
   "{0}: response exceeded size limit": "{0}: antwoord overschrijdt groottelimiet",
   "{0}: temporarily unavailable": "{0}: tijdelijk niet beschikbaar",
-  "{0}: timed out": "{0}: time-out"
+  "{0}: timed out": "{0}: time-out",
+  "DASH streams are not supported": "DASH-streams worden niet ondersteund",
+  "Unsupported stream playlist or format": "Niet-ondersteunde streamplaylist of -indeling",
+  "No playable stream in the station's playlist": "Geen afspeelbare stream in de playlist van de zender",
+  "Could not start the local stream relay": "Kan de lokale streamrelay niet starten"
 }

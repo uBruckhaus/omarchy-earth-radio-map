@@ -337,5 +337,9 @@
   "{0}: geo-blocked or access restricted": "{0} : géo-bloqué ou accès restreint",
   "{0}: response exceeded size limit": "{0} : réponse trop volumineuse",
   "{0}: temporarily unavailable": "{0} : temporairement indisponible",
-  "{0}: timed out": "{0} : délai dépassé"
+  "{0}: timed out": "{0} : délai dépassé",
+  "DASH streams are not supported": "Les flux DASH ne sont pas pris en charge",
+  "Unsupported stream playlist or format": "Playlist ou format de flux non pris en charge",
+  "No playable stream in the station's playlist": "Aucun flux lisible dans la playlist de la station",
+  "Could not start the local stream relay": "Impossible de démarrer le relais de flux local"
 }

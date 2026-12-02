@@ -337,5 +337,9 @@
   "{0}: geo-blocked or access restricted": "{0}: blokada geograficzna lub ograniczony dostęp",
   "{0}: response exceeded size limit": "{0}: odpowiedź przekroczyła limit rozmiaru",
   "{0}: temporarily unavailable": "{0}: chwilowo niedostępne",
-  "{0}: timed out": "{0}: przekroczono limit czasu"
+  "{0}: timed out": "{0}: przekroczono limit czasu",
+  "DASH streams are not supported": "Strumienie DASH nie są obsługiwane",
+  "Unsupported stream playlist or format": "Nieobsługiwana playlista lub format strumienia",
+  "No playable stream in the station's playlist": "Brak odtwarzalnego strumienia na playliście stacji",
+  "Could not start the local stream relay": "Nie można uruchomić lokalnego przekaźnika strumienia"
 }
