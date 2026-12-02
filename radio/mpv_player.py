@@ -29,7 +29,7 @@ from .paths import runtime_dir
 from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
-USER_AGENT = "EarthRadioMap/0.5.3"
+USER_AGENT = "EarthRadioMap/0.5.4"
 
 
 def _finite_secs(value) -> float | None:
@@ -364,6 +364,9 @@ class MpvPlayer:
             self._want_playing = True
             self._reconnect_attempts = 0
             self._status = "connecting"
+            # stop the previous station now, before the background host check: otherwise its
+            # IPC events (ICY title, codec, bitrate) would keep arriving and be credited to B
+            self._send_cmd_locked(["stop"])
 
         self._emit()
         threading.Thread(

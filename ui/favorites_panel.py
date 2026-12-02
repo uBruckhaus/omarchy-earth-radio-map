@@ -22,6 +22,18 @@ from .input_guard import guard_text_field
 
 MIN_WIDTH = 196  # narrowest the column can be dragged
 UNDO_AUTO_DISMISS_MS = 7000
+# 9999-12-30 23:59:59 UTC: local time stays inside year 9999 for every UTC offset (+14 h max)
+MAX_HEARD_AT = 253402214399
+
+
+def heard_time_label(heard_at: int) -> str:
+    """Local HH:MM of a songs-heard timestamp, "" for 0 or one the platform cannot convert."""
+    if heard_at <= 0:
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(min(heard_at, MAX_HEARD_AT)).strftime("%H:%M")
+    except (ValueError, OverflowError, OSError):
+        return ""
 
 
 class FavoritesPanel(Gtk.Box):
@@ -651,9 +663,7 @@ class FavoritesPanel(Gtk.Box):
         title_lbl.set_tooltip_text(f"{entry.title}\n{_('Click to copy')}")
         info.append(title_lbl)
 
-        ts_str = ""
-        if entry.heard_at > 0:
-            ts_str = datetime.datetime.fromtimestamp(entry.heard_at).strftime("%H:%M")
+        ts_str = heard_time_label(entry.heard_at)
         meta = " · ".join(p for p in (ts_str, entry.station_name) if p)
         if meta:
             meta_lbl = Gtk.Label(label="")

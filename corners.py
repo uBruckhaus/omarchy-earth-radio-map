@@ -18,7 +18,8 @@ MAX_RADIUS = 24
 MAX_LUA_BYTES = 256 * 1024
 THEME_LUA = Path.home() / ".local/state/omarchy/current/theme/hyprland.lua"
 USER_LUA = Path.home() / ".config/hypr/looknfeel.lua"
-_ROUNDING = re.compile(r"(?<![\w.])rounding\s*=\s*(\d+)")
+# at most 6 digits and no digit after them: a 5000-digit value must not reach int()
+_ROUNDING = re.compile(r"(?<![\w.])rounding\s*=\s*(\d{1,6})(?!\d)")
 
 
 def choice(value: str | None) -> str:
@@ -61,6 +62,7 @@ def bounded_output(argv: list[str], *, timeout: float, max_bytes: int = 64 * 102
         sel = selectors.DefaultSelector()
         sel.register(fd, selectors.EVENT_READ)
         deadline = time.monotonic() + timeout
+        eof = False
         while len(data) <= max_bytes:
             left = deadline - time.monotonic()
             if left <= 0:
@@ -70,6 +72,7 @@ def bounded_output(argv: list[str], *, timeout: float, max_bytes: int = 64 * 102
                 return ""
             chunk = os.read(fd, 65536)
             if not chunk:
+                eof = True
                 break
             data += chunk
         if len(data) > max_bytes:
@@ -77,6 +80,13 @@ def bounded_output(argv: list[str], *, timeout: float, max_bytes: int = 64 * 102
     finally:
         if sel is not None:
             sel.close()
+        if eof and proc.poll() is None:
+            # stdout closed cleanly: give the process a moment to exit with its status
+            # instead of killing it and dropping valid output
+            try:
+                proc.wait(timeout=max(0.0, min(0.5, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                pass
         if proc.poll() is None:
             proc.kill()
         try:
@@ -107,7 +117,10 @@ def lua_rounding(path: Path) -> int | None:
     for line in data.decode("utf-8", "replace").splitlines():
         code = line.split("--", 1)[0]
         for match in _ROUNDING.finditer(code):
-            found = int(match.group(1))
+            try:
+                found = int(match.group(1))
+            except ValueError:
+                continue
     return found
 
 

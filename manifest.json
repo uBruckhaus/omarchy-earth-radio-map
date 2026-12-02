@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.earth-radio-map",
   "name": "Earth Radio Map",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
   "description": "Live internet radio from around the world on an animated 3D Earth and OpenStreetMap continent maps (satellite, hybrid, terrain skins). Favorites, history, songs heard, sleep timer, scan mode and MPRIS media keys. Topic Search plays public radio and podcast episodes on demand (ARD, Dlf, BBC, NPR, ORF, SRF, Radio France, CBC, iTunes) with seek bar and queue. Ask AI suggests topics and stations with your installed agent or a free local LLM.",
