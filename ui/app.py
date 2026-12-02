@@ -34,7 +34,7 @@ from radio.ask_ai import (
     is_local_helper,
     run_in_background,
 )
-from radio.categories import CATEGORIES, category_from_id
+from radio.categories import CATEGORIES, category_from_id, normalize_search_text
 from radio.continents import CONTINENT_IDS, VIEW_TABS, view_from_id
 from radio.filter_engine import filter_stations, merge_stations, sort_stations
 from radio.globe_math import StationCluster
@@ -51,7 +51,19 @@ from radio.playlist_io import (
     load_maprisma_radio_favorites,
     lookup_song_url,
 )
+from radio import notify
 from radio.radio_browser import RadioBrowserClient
+from radio.schedule_text import format_short_when, format_time
+from radio.schedules import (
+    DispatchResult,
+    ScheduleEntry,
+    ScheduleError,
+    ScheduleStore,
+    TimerSync,
+    installed_exec_path,
+    local_zone,
+    pending_entries,
+)
 from radio.seed_stations import build_seed_stations
 from radio.station import RadioStation, is_safe_stream_url
 from radio.stores import (
@@ -78,14 +90,21 @@ from .favorites_panel import FavoritesPanel
 from .input_guard import guard_text_field
 from .now_playing_bar import NowPlayingBar
 from .osm_map import OsmMapWidget
+from .programme_dialog import ProgrammeDialog
+from .schedule_editor import ScheduleEditor
+from .schedule_page import SchedulePage
 from .settings_page import SettingsPage
 from .station_drawer import MIN_WIDTH as DRAWER_MIN_WIDTH
 from .station_drawer import StationDrawer
+from .station_menu import StationMenuActions
 from .theme import ThemeManager
 from .topic_search_view import TopicSearchView
 
 APP_ID = "org.omarchy.earthradiomap"
 CENTER_MIN_WIDTH = 240  # the map never gets narrower than this when columns are restored
+SCHEDULE_TICK_SEC = 15      # in-process schedule check (a timer that fires while the app runs is dropped)
+SCHEDULED_RETRIES = 3       # stream start retries after resume (network may still be down)
+SCHEDULED_RETRY_SEC = 5
 
 
 class EarthRadioApp(Gtk.Application):
@@ -102,6 +121,8 @@ class EarthRadioApp(Gtk.Application):
         self.song_log_store = SongLogStore()
         self.last_station_store = LastStationStore()
         self.topic_queue_store = TopicQueueStore()
+        self.schedule_store = ScheduleStore(on_saved=lambda _doc: GLib.idle_add(self._on_schedules_changed))
+        self._timer_sync = TimerSync(exec_path=installed_exec_path())
         self.catalog_client = RadioBrowserClient()
         self.topic_aggregator = TopicSearchAggregator()
         self._ask_runner = AskRunner()
@@ -148,7 +169,8 @@ class EarthRadioApp(Gtk.Application):
         self._hd_only: bool = False
         self._exact_geo_only: bool = False
         self._selected_cluster: StationCluster | None = None
-        self._settings_open: bool = False
+        self._settings_open: bool = False   # any side page (settings or schedule) is open
+        self._page: str = "explore"          # explore | settings | schedule
         self._last_removed_fav: tuple[int, RadioStation] | None = None
         self._search_timer_id: int = 0
         self._vol_save_timer_id: int = 0
@@ -159,6 +181,20 @@ class EarthRadioApp(Gtk.Application):
         self._scan_timer_id: int = 0
         self._scan_remaining: int = 0
         self._window_visible: bool = False
+        self._window_ever_shown: bool = False
+        self._deferred_loads: bool = False   # catalog + AI helpers wait for the first show (scheduled cold start)
+        # Scheduled starts
+        self._sched_cold: bool = False        # this process was started by --run-scheduled
+        self._sched_watch: dict[str, Any] | None = None   # {"id", "station", "attempts", "retry_id"}
+        self._sched_autostop: bool = False    # the sleep timer is a schedule's "stop after"
+        self._sched_tick_id: int = 0
+        self._sched_exact_id: int = 0
+        self._sched_monitor: Gio.FileMonitor | None = None
+        self._sched_undo = None
+        self._timer_sync_id: int = 0
+        self._timer_sync_busy: bool = False
+        self._timer_sync_again: bool = False
+        self._last_schedule_sig: tuple = ()
         self._last_snapshot: PlaybackSnapshot = self.player.snapshot()
         self._starttime = pidfile.process_starttime(os.getpid())
 
@@ -175,6 +211,9 @@ class EarthRadioApp(Gtk.Application):
         self._station_drawer: StationDrawer | None = None
         self._now_bar: NowPlayingBar | None = None
         self._settings_page: SettingsPage | None = None
+        self._schedule_page: SchedulePage | None = None
+        self._clock_btn: Gtk.Button | None = None
+        self._clock_badge: Gtk.Label | None = None
         self._search_entry: Gtk.SearchEntry | None = None
         self._tab_buttons: dict[str, Gtk.Button] = {}
         self._cat_buttons: dict[str, Gtk.Button] = {}
@@ -264,14 +303,21 @@ class EarthRadioApp(Gtk.Application):
             self._now_bar.update(self._last_snapshot, is_favorite=self.favorites_store.is_favorite(last.uuid))
             self._sync_ai_context()
 
+        # Scheduled starts: in-process check every 15 s and on file change, timer units in step
+        self._start_schedule_watch()
+
         # Apply initial CLI args (e.g., --toggle-play or --page settings)
+        self._sched_cold = "--run-scheduled" in self._initial_args
         silent_action = self._handle_args(self._initial_args, from_startup=True)
         if not silent_action:
             self._show_window()
 
-        # Load cached/live catalog in background
-        self._load_catalog_async(force_refresh=False)
-        self._refresh_ai_helpers_async()
+        # Load cached/live catalog in background (a scheduled cold start waits for the first show)
+        if self._sched_cold and not self._window_ever_shown:
+            self._deferred_loads = True
+        else:
+            self._load_catalog_async(force_refresh=False)
+            self._refresh_ai_helpers_async()
 
         # Periodic theme reload (5s)
         GLib.timeout_add_seconds(5, self._on_theme_poll)
@@ -301,6 +347,10 @@ class EarthRadioApp(Gtk.Application):
         if "--quit" in args:
             GLib.idle_add(self._quit_completely)
             return True
+        if "--run-scheduled" in args:
+            # from the schedule's systemd user service: never raise or show the window
+            self._run_scheduled(cold=from_startup)
+            return True
         if "--resume" in args and self._last_snapshot.station is not None:
             self._play_station(self._last_snapshot.station)
         if "--toggle-play" in args:
@@ -314,6 +364,10 @@ class EarthRadioApp(Gtk.Application):
             if idx + 1 < len(args) and args[idx + 1] == "settings":
                 self._show_window()
                 self._set_settings_open(True)
+                return False
+            if idx + 1 < len(args) and args[idx + 1] == "schedule":
+                self._show_window()
+                self._set_schedule_open(True)
                 return False
         if "--tab" in args:
             idx = args.index("--tab")
@@ -388,11 +442,30 @@ class EarthRadioApp(Gtk.Application):
         self._shortcuts_btn = shortcuts_btn
         topbar.append(shortcuts_btn)
 
+        # Scheduled starts: clock button with a badge counting the pending starts
+        clock_wrap = Gtk.Overlay()
+        clock_btn = Gtk.Button(label="\U000F0150")
+        clock_btn.add_css_class("erm-icon-btn")
+        clock_btn.set_focus_on_click(False)
+        clock_btn.set_tooltip_text(_("Scheduled starts"))
+        clock_btn.connect("clicked", lambda _b: self._set_schedule_open(self._page != "schedule"))
+        clock_wrap.set_child(clock_btn)
+        badge = Gtk.Label(label="")
+        badge.add_css_class("erm-count-badge")
+        badge.set_halign(Gtk.Align.END)
+        badge.set_valign(Gtk.Align.START)
+        badge.set_can_target(False)
+        badge.set_visible(False)
+        clock_wrap.add_overlay(badge)
+        self._clock_btn = clock_btn
+        self._clock_badge = badge
+        topbar.append(clock_wrap)
+
         gear_btn = Gtk.Button(label="\U000F0493")
         gear_btn.add_css_class("erm-icon-btn")
         gear_btn.set_focus_on_click(False)
         gear_btn.set_tooltip_text(_("Settings"))
-        gear_btn.connect("clicked", lambda _b: self._set_settings_open(not self._settings_open))
+        gear_btn.connect("clicked", lambda _b: self._set_settings_open(self._page != "settings"))
         self._gear_btn = gear_btn
         topbar.append(gear_btn)
 
@@ -484,12 +557,10 @@ class EarthRadioApp(Gtk.Application):
         self._cols_outer = explore_box
         self._cols_inner = inner_cols
 
+        menu_actions = self._station_menu_actions()
         self._favorites_panel = FavoritesPanel(
             on_play=self._play_and_focus_station,
-            on_focus=self._focus_station,
-            on_remove=self._remove_favorite,
-            on_rename=self._rename_favorite,
-            on_set_group=self._set_favorite_group,
+            menu_actions=menu_actions,
             on_move=self._move_favorite,
             on_undo=self._undo_remove_favorite,
             on_toggle_favorite=self._toggle_favorite,
@@ -503,8 +574,6 @@ class EarthRadioApp(Gtk.Application):
             on_export_m3u=self._export_favorites_m3u,
             on_export_json=self._export_favorites_json,
             on_sync_maprisma=self._sync_from_maprisma,
-            on_open_website=self._open_station_website,
-            on_copy_stream_url=self._copy_stream_url,
             on_play_contribution=self._play_contribution,
             on_remove_queue=self._remove_from_queue,
             on_clear_queue=self._clear_queue,
@@ -602,12 +671,10 @@ class EarthRadioApp(Gtk.Application):
 
         self._station_drawer = StationDrawer(
             on_play=self._play_and_focus_station,
-            on_focus=self._focus_station,
+            menu_actions=menu_actions,
             on_toggle_favorite=self._toggle_favorite,
             on_clear_cluster=self._clear_cluster_selection,
             on_reset_filters=self._reset_filters,
-            on_open_website=self._open_station_website,
-            on_copy_stream_url=self._copy_stream_url,
             on_sort_changed=self._on_sort_changed,
             on_hd_toggled=self._on_hd_toggled,
             on_exact_geo_toggled=self._on_exact_geo_toggled,
@@ -634,6 +701,19 @@ class EarthRadioApp(Gtk.Application):
             on_refresh_ai_helpers=self._refresh_ai_helpers_async,
         )
         main_stack.add_named(self._settings_page, "settings")
+
+        # Schedule page (scheduled starts)
+        self._schedule_page = SchedulePage(
+            on_back=lambda: self._set_schedule_open(False),
+            on_add=lambda: self._open_schedule_editor(None),
+            on_edit=lambda e: self._open_schedule_editor(None, entry=e),
+            on_delete=self._delete_schedule_entry,
+            on_toggle=self._toggle_schedule_entry,
+            on_pause=self._set_schedules_paused,
+            on_undo=self._undo_delete_schedule_entry,
+        )
+        self._schedule_page.set_timer_available(self._timer_sync.enabled)
+        main_stack.add_named(self._schedule_page, "schedule")
         root.append(main_stack)
 
         # 5. Bottom Now Playing Bar
@@ -683,6 +763,7 @@ class EarthRadioApp(Gtk.Application):
         self._update_catalog_info()
         self._sync_ai_ui()
         self._sync_ai_context()
+        self._refresh_schedule_ui()
 
     def _build_shortcuts_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
@@ -889,9 +970,16 @@ class EarthRadioApp(Gtk.Application):
         if self._window is None:
             return
         self._window_visible = True
+        self._window_ever_shown = True
         self._window.set_visible(True)
         self._window.present()
         self._sync_view_tickers()
+        if self._deferred_loads:
+            self._deferred_loads = False
+            self._load_catalog_async(force_refresh=False)
+            self._refresh_ai_helpers_async()
+        if self._page == "schedule":
+            self._refresh_schedule_ui()
 
     def _hide_window(self) -> None:
         if self._window is None:
@@ -918,6 +1006,7 @@ class EarthRadioApp(Gtk.Application):
         self._window_visible = False
         self._cancel_sleep_timer(restore_volume=False)
         self._stop_scan_mode()
+        self._stop_schedule_watch()
         self._shutdown_ask_ai()
         self._sync_view_tickers()
         if self.mpris is not None:
@@ -1159,10 +1248,15 @@ class EarthRadioApp(Gtk.Application):
             else:
                 self._drawer_toggle_btn.remove_css_class("active")
         if self._gear_btn is not None:
-            if self._settings_open:
+            if self._page == "settings":
                 self._gear_btn.add_css_class("active")
             else:
                 self._gear_btn.remove_css_class("active")
+        if self._clock_btn is not None:
+            if self._page == "schedule":
+                self._clock_btn.add_css_class("active")
+            else:
+                self._clock_btn.remove_css_class("active")
         if self._settings_page is not None:
             self._settings_page.sync_toggles(
                 skin_id=str(self.settings_store.get("skin", "auto")),
@@ -1536,6 +1630,7 @@ class EarthRadioApp(Gtk.Application):
 
     def _set_sleep_timer(self, minutes: int) -> None:
         self._cancel_sleep_timer(restore_volume=True)
+        self._sched_autostop = False   # the user's own sleep timer replaces a schedule's "stop after"
         if minutes <= 0:
             self._show_toast(_("Sleep timer off"))
             return
@@ -1563,6 +1658,8 @@ class EarthRadioApp(Gtk.Application):
         self._sleep_remaining -= 1
         if self._sleep_remaining <= 0:
             pre_vol = self._sleep_pre_fade_vol
+            was_scheduled = self._sched_autostop
+            self._sched_autostop = False
             self._sleep_timer_id = 0
             self._sleep_remaining = 0
             self._sleep_pre_fade_vol = None
@@ -1571,7 +1668,13 @@ class EarthRadioApp(Gtk.Application):
                 self.player.set_volume(pre_vol)
             if self._now_bar is not None:
                 self._now_bar.set_sleep_remaining(0)
-            self._show_toast(_("Sleep timer finished"))
+            if was_scheduled:
+                self._show_toast(_("Scheduled stop"))
+                if self._sched_cold and not self._window_ever_shown:
+                    # started hidden by a schedule and never opened: nothing left to do
+                    GLib.timeout_add(500, lambda: (self._quit_completely(), False)[1])
+            else:
+                self._show_toast(_("Sleep timer finished"))
             return False
         if self._sleep_remaining <= 10:
             if self._sleep_pre_fade_vol is None:
@@ -1611,7 +1714,9 @@ class EarthRadioApp(Gtk.Application):
             self._now_bar.set_scan_state(True, self._scan_remaining)
         return True
 
-    def _play_station(self, station: RadioStation) -> None:
+    def _play_station(self, station: RadioStation, *, scheduled: bool = False) -> None:
+        if not scheduled:
+            self._cancel_scheduled_play()   # a station the user picks ends a schedule's watch and auto-stop
         self.last_station_store.save(station)
         self.history_store.record(station)
         self._refresh_history_ui()
@@ -1627,6 +1732,7 @@ class EarthRadioApp(Gtk.Application):
 
     def _play_contribution(self, contribution: AudioContribution) -> None:
         self._stop_scan_mode()
+        self._cancel_scheduled_play()
         active_c = self._last_snapshot.contribution
         if self._last_snapshot.is_on_demand and active_c is not None and active_c.id == contribution.id:
             if self._last_snapshot.is_active:
@@ -1768,6 +1874,7 @@ class EarthRadioApp(Gtk.Application):
     def _toggle_play_pause(self) -> None:
         if self._last_snapshot.is_active:
             self._stop_scan_mode()
+            self._cancel_scheduled_play()
             self.player.pause()
         elif self._last_snapshot.is_on_demand:
             self.player.resume()
@@ -1782,6 +1889,7 @@ class EarthRadioApp(Gtk.Application):
 
     def _stop_playback(self) -> None:
         self._stop_scan_mode()
+        self._cancel_scheduled_play()
         self.player.stop()
 
     def _surprise_me(self) -> None:
@@ -1909,6 +2017,7 @@ class EarthRadioApp(Gtk.Application):
         if not same_core:
             self._publish_status()
             self._sync_ai_context()
+        self._watch_scheduled_snapshot(snap)
         return False
 
     def _publish_status(self) -> None:
@@ -2588,16 +2697,384 @@ class EarthRadioApp(Gtk.Application):
             self._apply_filters()
         self._show_toast(_("Applied filter: {0}").format(action.label[:48]))
 
+    # --- Scheduled starts ---
+
+    def _station_menu_actions(self) -> StationMenuActions:
+        return StationMenuActions(
+            play=self._play_and_focus_station,
+            focus=self._focus_station,
+            show_programme=self._open_programme_dialog,
+            schedule_start=lambda st: self._open_schedule_editor(st),
+            open_website=self._open_station_website,
+            copy_stream_url=self._copy_stream_url,
+            toggle_favorite=self._toggle_favorite,
+            is_favorite=self.favorites_store.is_favorite,
+            favorite_position=self._favorite_position,
+            move_favorite=self._move_favorite,
+            rename_favorite=self._rename_favorite,
+            set_favorite_group=self._set_favorite_group,
+            remove_favorite=self._remove_favorite,
+        )
+
+    def _favorite_position(self, uuid: str) -> tuple[int, int] | None:
+        items = self.favorites_store.items
+        idx = next((i for i, s in enumerate(items) if s.uuid == uuid), -1)
+        return (idx, len(items)) if idx >= 0 else None
+
+    def _open_programme_dialog(self, station: RadioStation) -> None:
+        if self._window is None:
+            return
+        if not self._window_visible:
+            self._show_window()
+        ProgrammeDialog(
+            parent=self._window,
+            station=station,
+            on_schedule_start=lambda st: self._open_schedule_editor(st),
+            on_open_website=self._open_station_website,
+            on_open_schedule=lambda: self._set_schedule_open(True),
+        ).present()
+
+    def _open_schedule_editor(self, station: RadioStation | None, *, entry: ScheduleEntry | None = None) -> None:
+        if self._window is None:
+            return
+        if not self._window_visible:
+            self._show_window()
+        ScheduleEditor(
+            parent=self._window,
+            store=self.schedule_store,
+            tz=local_zone(),
+            station=station,
+            entry=entry,
+            search_stations=self._schedule_station_candidates,
+            on_saved=self._on_schedule_entry_saved,
+        ).present()
+
+    def _on_schedule_entry_saved(self, entry: ScheduleEntry, _created: bool) -> None:
+        if entry.next_fire_epoch > 0:
+            self._show_toast(
+                _("Scheduled: {0} · {1}").format(entry.station.display_name, format_short_when(entry.next_fire_epoch)),
+                3200,
+            )
+
+    def _schedule_station_candidates(self, query: str) -> list[RadioStation]:
+        """Station picker: favorites + recent first, then the loaded directory and search hits."""
+        tokens = [t for t in normalize_search_text(query or "").split() if t]
+        out: list[RadioStation] = []
+        seen: set[str] = set()
+        recent = [h.station for h in self.history_store.items]
+        pools: list[list[RadioStation]] = [self.favorites_store.items, recent]
+        if tokens:
+            pools += [self._remote_hits, self._all_stations]
+        for pool in pools:
+            for st in pool:
+                if st.uuid in seen or st.is_on_demand or not is_safe_stream_url(st.stream_url):
+                    continue
+                if tokens and not all(tok in st.search_index for tok in tokens):
+                    continue
+                seen.add(st.uuid)
+                out.append(st)
+                if len(out) >= (30 if tokens else 12):
+                    return out
+        return out
+
+    def _delete_schedule_entry(self, entry: ScheduleEntry) -> None:
+        try:
+            token = self.schedule_store.delete_entry(entry.id)
+        except (TimeoutError, OSError, ScheduleError):
+            self._show_toast(_("Could not save the schedule. Please try again."))
+            return
+        self._sched_undo = token
+        if token is not None and self._schedule_page is not None:
+            self._schedule_page.show_undo(_("Deleted {0}").format(entry.station.display_name))
+
+    def _undo_delete_schedule_entry(self) -> None:
+        token, self._sched_undo = self._sched_undo, None
+        try:
+            self.schedule_store.restore(token)
+        except (TimeoutError, OSError, ScheduleError):
+            self._show_toast(_("Could not save the schedule. Please try again."))
+
+    def _toggle_schedule_entry(self, entry: ScheduleEntry, enabled: bool) -> None:
+        if entry.enabled == enabled:
+            return
+        try:
+            self.schedule_store.set_enabled(entry.id, enabled)
+        except ScheduleError:
+            self._show_toast(_("This time has passed. Edit it to pick a new time."))
+            GLib.idle_add(lambda: (self._refresh_schedule_ui(), False)[1])
+        except (TimeoutError, OSError):
+            self._show_toast(_("Could not save the schedule. Please try again."))
+
+    def _set_schedules_paused(self, paused: bool) -> None:
+        try:
+            self.schedule_store.set_paused(paused)
+        except (TimeoutError, OSError, ScheduleError):
+            self._show_toast(_("Could not save the schedule. Please try again."))
+            return
+        self._show_toast(_("Scheduled starts paused") if paused else _("Scheduled starts resumed"))
+
+    @staticmethod
+    def _schedule_signature(doc) -> tuple:
+        return tuple(repr(e.to_dict()) for e in doc.entries) + (doc.paused,)
+
+    def _refresh_schedule_ui(self) -> None:
+        doc = self.schedule_store.load()
+        self._last_schedule_sig = self._schedule_signature(doc)
+        now = int(time.time())
+        pending = pending_entries(doc, now)
+        if self._clock_badge is not None:
+            self._clock_badge.set_text(str(len(pending)) if len(pending) < 100 else "99+")
+            self._clock_badge.set_visible(bool(pending))
+        if self._clock_btn is not None:
+            if pending:
+                nxt = pending[0]
+                self._clock_btn.set_tooltip_text(
+                    _("Scheduled starts — next: {0} · {1}").format(
+                        nxt.station.display_name, format_short_when(nxt.next_fire_epoch)
+                    )
+                )
+            else:
+                self._clock_btn.set_tooltip_text(
+                    _("Scheduled starts (paused)") if doc.paused and doc.entries else _("Scheduled starts")
+                )
+        if self._schedule_page is not None and self._page == "schedule":
+            self._schedule_page.set_entries(doc.entries, paused=doc.paused, now=now, tz=local_zone())
+
+    def _on_schedules_changed(self) -> bool:
+        """After every save (ours or the dispatcher's) and on a file change from elsewhere."""
+        self._refresh_schedule_ui()
+        self._request_timer_sync()
+        self._arm_exact_schedule_check()
+        return False
+
+    # In-process check: every 15 s, on file change and at the exact start time of a start due soon.
+
+    def _start_schedule_watch(self) -> None:
+        if self._sched_tick_id == 0:
+            self._sched_tick_id = GLib.timeout_add_seconds(SCHEDULE_TICK_SEC, self._on_schedule_tick)
+        try:
+            gfile = Gio.File.new_for_path(str(self.schedule_store.path))
+            self._sched_monitor = gfile.monitor_file(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            self._sched_monitor.connect("changed", self._on_schedule_file_event)
+        except GLib.Error:
+            self._sched_monitor = None
+        self._request_timer_sync()
+        self._arm_exact_schedule_check()
+
+    def _stop_schedule_watch(self) -> None:
+        for attr in ("_sched_tick_id", "_sched_exact_id", "_timer_sync_id"):
+            sid = getattr(self, attr)
+            if sid:
+                GLib.source_remove(sid)
+                setattr(self, attr, 0)
+        if self._sched_monitor is not None:
+            self._sched_monitor.cancel()
+            self._sched_monitor = None
+        if self._sched_watch is not None and self._sched_watch.get("retry_id"):
+            GLib.source_remove(self._sched_watch["retry_id"])
+        self._sched_watch = None
+
+    def _on_schedule_file_event(self, _mon, _file, _other, _event) -> None:
+        GLib.timeout_add(250, lambda: (self._on_schedule_file_settled(), False)[1])
+
+    def _on_schedule_file_settled(self) -> None:
+        if self._schedule_signature(self.schedule_store.load()) == self._last_schedule_sig:
+            return
+        self._on_schedules_changed()
+        self._check_schedules_now()
+
+    def _on_schedule_tick(self) -> bool:
+        self._check_schedules_now()
+        self._refresh_schedule_ui()
+        return True
+
+    def _arm_exact_schedule_check(self) -> None:
+        if self._sched_exact_id:
+            GLib.source_remove(self._sched_exact_id)
+            self._sched_exact_id = 0
+        earliest = self.schedule_store.earliest_fire()
+        delay = earliest - time.time() if earliest > 0 else -1
+        if 0 < delay <= SCHEDULE_TICK_SEC + 1:
+            self._sched_exact_id = GLib.timeout_add(int(delay * 1000) + 50, self._on_exact_schedule_check)
+
+    def _on_exact_schedule_check(self) -> bool:
+        self._sched_exact_id = 0
+        self._check_schedules_now()
+        return False
+
+    def _check_schedules_now(self) -> None:
+        try:
+            self.schedule_store.refresh_repeats()   # the time zone may have changed
+        except (TimeoutError, OSError, ScheduleError):
+            pass
+        self._run_scheduled(cold=False, lookahead=0)
+        self._arm_exact_schedule_check()
+
+    def _run_scheduled(self, *, cold: bool, lookahead: int | None = None) -> None:
+        """The --run-scheduled dispatcher (systemd service, request file) and the in-process check."""
+        try:
+            if lookahead is None:
+                result = self.schedule_store.claim_due()
+            else:
+                result = self.schedule_store.claim_due(lookahead=lookahead)
+        except (TimeoutError, OSError, ScheduleError):
+            result = DispatchResult()
+        if result.missed:
+            first = result.missed[0]
+            due = result.due_at.get(first.id, 0)
+            msg = _("Missed scheduled start: {0} at {1}").format(
+                first.station.display_name, format_time(due) if due else "?"
+            )
+            if len(result.missed) > 1:
+                msg = f"{msg} (+{len(result.missed) - 1})"
+            self._notify_or_toast(msg)
+        if result.fire is not None:
+            self._fire_scheduled(result.fire, result.stop_at)
+        if cold:
+            # this process may quit at once: re-arm the timer before that
+            self._sync_timer_now()
+            if result.fire is None and not self._window_ever_shown:
+                GLib.idle_add(lambda: (self._quit_completely(), False)[1])
+
+    def _fire_scheduled(self, entry: ScheduleEntry, stop_at: int) -> None:
+        st = entry.station
+        snap = self._last_snapshot
+        if (
+            not snap.is_on_demand
+            and snap.station is not None
+            and snap.station.uuid == st.uuid
+            and snap.status in ("playing", "connecting", "buffering")
+        ):
+            return   # that station is already on: nothing to do
+        self._cancel_scheduled_play()
+        self._play_station(st, scheduled=True)
+        self._sched_watch = {"id": entry.id, "station": st, "attempts": 0, "retry_id": 0}
+        if stop_at > 0:
+            remaining = stop_at - int(time.time())
+            if remaining > 0:
+                self._arm_scheduled_stop(remaining)
+        self._notify_or_toast(_("Scheduled start: {0}").format(st.display_name))
+
+    def _arm_scheduled_stop(self, seconds: int) -> None:
+        self._cancel_sleep_timer(restore_volume=True)
+        self._sleep_remaining = max(1, int(seconds))
+        if self._now_bar is not None:
+            self._now_bar.set_sleep_remaining(self._sleep_remaining)
+        self._sleep_timer_id = GLib.timeout_add_seconds(1, self._on_sleep_tick)
+        self._sched_autostop = True
+
+    def _cancel_scheduled_play(self) -> None:
+        """The user picked, paused or stopped something: a schedule's retries and auto-stop end."""
+        watch, self._sched_watch = self._sched_watch, None
+        if watch is not None and watch.get("retry_id"):
+            GLib.source_remove(watch["retry_id"])
+        if self._sched_autostop:
+            self._sched_autostop = False
+            self._cancel_sleep_timer(restore_volume=True)
+
+    def _watch_scheduled_snapshot(self, snap: PlaybackSnapshot) -> None:
+        watch = self._sched_watch
+        if watch is None or watch.get("retry_id"):
+            return
+        st = snap.station
+        if snap.is_on_demand or st is None or st.uuid != watch["station"].uuid:
+            return
+        if snap.status == "playing":
+            self._sched_watch = None
+        elif snap.status == "error":
+            if watch["attempts"] < SCHEDULED_RETRIES:
+                watch["attempts"] += 1
+                watch["retry_id"] = GLib.timeout_add_seconds(SCHEDULED_RETRY_SEC, self._retry_scheduled, watch)
+            else:
+                self._sched_watch = None
+                self._scheduled_failed(watch)
+
+    def _retry_scheduled(self, watch: dict[str, Any]) -> bool:
+        watch["retry_id"] = 0
+        if self._sched_watch is watch:
+            self._play_station(watch["station"], scheduled=True)
+        return False
+
+    def _scheduled_failed(self, watch: dict[str, Any]) -> None:
+        try:
+            self.schedule_store.mark_status(watch["id"], "error")
+        except (TimeoutError, OSError, ScheduleError):
+            pass
+        if self._sched_autostop:
+            self._sched_autostop = False
+            self._cancel_sleep_timer(restore_volume=True)
+        self._notify_or_toast(_("Scheduled start failed: {0}").format(watch["station"].display_name))
+        if self._sched_cold and not self._window_ever_shown:
+            GLib.timeout_add(1500, lambda: (self._quit_completely(), False)[1])
+
+    def _notify_or_toast(self, message: str) -> None:
+        """A toast while the window is shown, else one desktop notification (the window is never raised)."""
+        if self._window_visible:
+            self._show_toast(message, 3500)
+        else:
+            notify.send(message)
+
+    # systemd user timer (static service + the earliest start), off the GTK thread
+
+    def _request_timer_sync(self) -> None:
+        if not self._timer_sync.enabled:
+            return
+        if self._timer_sync_id:
+            GLib.source_remove(self._timer_sync_id)
+        self._timer_sync_id = GLib.timeout_add(400, self._start_timer_sync)
+
+    def _start_timer_sync(self) -> bool:
+        self._timer_sync_id = 0
+        if self._timer_sync_busy:
+            self._timer_sync_again = True
+            return False
+        self._timer_sync_busy = True
+
+        def worker() -> None:
+            try:
+                self._timer_sync.sync(self.schedule_store.earliest_fire())
+            except Exception:
+                pass
+            GLib.idle_add(self._timer_sync_done)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return False
+
+    def _timer_sync_done(self) -> bool:
+        self._timer_sync_busy = False
+        if self._timer_sync_again:
+            self._timer_sync_again = False
+            self._request_timer_sync()
+        return False
+
+    def _sync_timer_now(self) -> None:
+        if not self._timer_sync.enabled:
+            return
+        try:
+            self._timer_sync.sync(self.schedule_store.earliest_fire())
+        except Exception:
+            pass
+
     # --- Settings & Theme ---
 
-    def _set_settings_open(self, opened: bool) -> None:
-        self._settings_open = bool(opened)
+    def _set_page(self, page: str) -> None:
+        """explore, settings or schedule (side pages close with Esc / Backspace)."""
+        self._page = page if page in ("settings", "schedule") else "explore"
+        self._settings_open = self._page != "explore"
         if self._main_stack is not None:
-            self._main_stack.set_visible_child_name("settings" if self._settings_open else "explore")
-        if self._settings_open:
+            self._main_stack.set_visible_child_name(self._page)
+        if self._page == "settings":
             self._refresh_ai_helpers_async()
+        elif self._page == "schedule":
+            self._refresh_schedule_ui()
         self._refresh_toggle_buttons()
         self._sync_view_tickers()
+
+    def _set_settings_open(self, opened: bool) -> None:
+        self._set_page("settings" if opened else "explore")
+
+    def _set_schedule_open(self, opened: bool) -> None:
+        self._set_page("schedule" if opened else "explore")
 
     def _on_setting_changed(self, key: str, value: Any) -> None:
         self.settings_store.set(key, value)

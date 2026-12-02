@@ -256,6 +256,7 @@ class ThemeManager:
             color: {fg};
             border-color: {border_strong};
         }}
+        .erm-chip:checked,
         .erm-chip.active {{
             background-color: {accent_soft};
             color: {accent_readable};
@@ -659,6 +660,44 @@ class ThemeManager:
         .erm-ask-action-chip:hover {{
             background-color: {accent};
             color: {accent_fg};
+        }}
+        .erm-count-badge {{
+            background-color: {accent};
+            color: {accent_fg};
+            border-radius: 999px;
+            padding: 0px 4px;
+            margin: 1px;
+            font-size: 9px;
+            font-weight: 700;
+            min-width: 9px;
+        }}
+        .erm-btn.destructive {{
+            color: {red_readable};
+            border-color: {rgba_css(red, 0.55)};
+        }}
+        .erm-btn.destructive:hover {{
+            background-color: {rgba_css(red, 0.14)};
+            border-color: {red};
+            color: {red_readable};
+        }}
+        separator.erm-menu-sep {{
+            background-color: {border};
+            min-height: 1px;
+            margin: 3px 2px;
+        }}
+        .erm-sched-time {{
+            font-size: 17px;
+            font-weight: 700;
+            color: {accent_readable};
+            min-width: 54px;
+        }}
+        .erm-sched-row.off .erm-sched-time,
+        .erm-sched-row.off .erm-station-name {{
+            color: {text_secondary};
+        }}
+        .erm-tag-badge.warn {{
+            color: {red_readable};
+            border-color: {red};
         }}
         progressbar.erm-ask-progress > trough {{
             min-height: 3px;

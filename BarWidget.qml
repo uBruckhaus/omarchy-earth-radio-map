@@ -11,6 +11,8 @@ import "I18n.js" as I18n
 // - Right click: toggle play / pause directly
 // - Middle click: open Settings
 // Icon turns theme green while playing and accent while connecting/buffering.
+// A scheduled start still to come (schedules.json, read directly: the app may be closed) tints the idle
+// icon theme yellow and adds a small dot; the tooltip names the next start.
 BarWidget {
   id: root
 
@@ -36,6 +38,10 @@ BarWidget {
   property bool processAlive: true
   property string green: "#66c98b"
   property string red: "#e06c75"
+  property string yellow: ""
+  property int schedPending: 0
+  property int schedNextEpoch: 0
+  property string schedNextName: ""
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -72,6 +78,41 @@ BarWidget {
     }
   }
 
+  function readSchedules(text) {
+    try {
+      const data = JSON.parse(text || "{}")
+      const now = Math.floor(Date.now() / 1000)
+      const list = data && data.paused !== true && Array.isArray(data.entries) ? data.entries.slice(0, 100) : []
+      let count = 0
+      let best = null
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i]
+        if (!e || typeof e !== "object" || e.enabled !== true) continue
+        const at = e.next_fire_epoch
+        if (!Number.isInteger(at) || at <= now || at > 253402214399) continue
+        count++
+        if (best === null || at < best.next_fire_epoch) best = e
+      }
+      const st = best && best.station && typeof best.station === "object" ? best.station : {}
+      root.schedPending = count
+      root.schedNextEpoch = best ? best.next_fire_epoch : 0
+      root.schedNextName = best ? (cleanText(st.custom_name, 80) || cleanText(st.name, 80)) : ""
+    } catch (e) {
+      root.schedPending = 0
+      root.schedNextEpoch = 0
+      root.schedNextName = ""
+    }
+  }
+
+  function schedWhen(epoch) {
+    if (!Number.isInteger(epoch) || epoch <= 0) return ""
+    const d = new Date(epoch * 1000)
+    const days = root.t("days").split(",")
+    const hh = ("0" + d.getHours()).slice(-2)
+    const mm = ("0" + d.getMinutes()).slice(-2)
+    return (days[(d.getDay() + 6) % 7] || "") + " " + hh + ":" + mm
+  }
+
   function readProc(text) {
     const t = text || ""
     if (t === "" || root.statusStart === "") { root.processAlive = true; return }
@@ -98,6 +139,16 @@ BarWidget {
   }
 
   readonly property bool live: root.statusPid === "" || root.processAlive
+
+  FileView {
+    id: schedulesFile
+    path: root.configDir + "/schedules.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.readSchedules(text())
+    onLoadFailed: root.readSchedules("{}")
+  }
 
   FileView {
     id: settingsFile
@@ -127,6 +178,8 @@ BarWidget {
       root.green = gMatch ? gMatch[1] : "#66c98b"
       const rMatch = /^\s*red\s*=\s*"(#[0-9a-fA-F]{6})"/m.exec(txt)
       root.red = rMatch ? rMatch[1] : "#e06c75"
+      const yMatch = /^\s*yellow\s*=\s*"(#[0-9a-fA-F]{6})"/m.exec(txt)
+      root.yellow = yMatch ? yMatch[1] : ""
     }
   }
 
@@ -137,6 +190,7 @@ BarWidget {
     onTriggered: {
       statusFile.reload()
       settingsFile.reload()
+      schedulesFile.reload()
       if (root.statusPid !== "") procFile.reload()
     }
   }
@@ -145,19 +199,29 @@ BarWidget {
                                            ? (root.station + " — " + root.title)
                                            : root.station
 
+  readonly property bool busy: root.live && (root.playing || root.connecting || root.errored)
+  readonly property bool scheduled: root.schedPending > 0 && root.schedNextEpoch > 0
+  readonly property string waitColor: root.yellow !== "" ? root.yellow : Commons.Color.accent
+  readonly property string schedLine: !root.scheduled ? ""
+      : root.schedPending > 1
+        ? root.t("nextMore", [root.schedNextName, root.schedWhen(root.schedNextEpoch), root.schedPending - 1])
+        : root.t("next", [root.schedNextName, root.schedWhen(root.schedNextEpoch)])
+  readonly property string baseTip: !root.live ? root.t("tip")
+                 : root.playing ? root.t("playing", [root.playingSummary])
+                 : root.connecting ? root.t("connecting", [root.station])
+                 : root.errored ? root.t("error", [root.station])
+                 : root.t("tip")
+
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
     // U+F01E7: md-earth
     text: "\u{F01E7}"
-    active: root.live && (root.playing || root.connecting || root.errored)
-    activeColor: root.playing ? root.green : root.errored ? root.red : Commons.Color.accent
-    tooltipText: !root.live ? root.t("tip")
-                 : root.playing ? root.t("playing", [root.playingSummary])
-                 : root.connecting ? root.t("connecting", [root.station])
-                 : root.errored ? root.t("error", [root.station])
-                 : root.t("tip")
+    active: root.busy || root.scheduled
+    activeColor: !root.busy ? root.waitColor
+                 : root.playing ? root.green : root.errored ? root.red : Commons.Color.accent
+    tooltipText: root.schedLine !== "" ? root.baseTip + "\n" + root.schedLine : root.baseTip
 
     onPressed: function(mouseButton) {
       if (!root.bar) return
@@ -168,5 +232,19 @@ BarWidget {
       else
         Quickshell.execDetached([root.togglePath])
     }
+  }
+
+  // small dot: a scheduled start is waiting (U+F0150 is too large at bar size)
+  Rectangle {
+    visible: root.scheduled
+    width: 6
+    height: 6
+    radius: 3
+    color: root.waitColor
+    anchors.top: parent.top
+    anchors.right: parent.right
+    anchors.topMargin: 3
+    anchors.rightMargin: 3
+    z: 2
   }
 }

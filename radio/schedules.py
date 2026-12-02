@@ -435,6 +435,7 @@ class DispatchResult:
     missed: list[ScheduleEntry] = field(default_factory=list)
     skipped: list[ScheduleEntry] = field(default_factory=list)
     changed: bool = False   # the document was modified (also when only a stale entry moved on)
+    due_at: dict[str, int] = field(default_factory=dict)   # entry id -> the start it was due for
 
     @property
     def nothing(self) -> bool:
@@ -505,6 +506,7 @@ def dispatch(doc: ScheduleDoc, now: int, *, lookahead: int = LOOKAHEAD_SEC,
             advance(entry, now, tz)          # this occurrence already fired (another path got there first)
             result.changed = True
             continue
+        result.due_at[entry.id] = entry.next_fire_epoch
         if should_fire(entry, now):
             fireable.append(entry)
         else:

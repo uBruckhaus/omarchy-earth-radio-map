@@ -7,49 +7,73 @@ var STRINGS = {
     tip: "Earth Radio Map — Click to open · Right-click to play/pause · Middle-click for settings",
     playing: "Playing: {0}",
     connecting: "Connecting: {0}",
-    error: "Stream unavailable: {0}"
+    error: "Stream unavailable: {0}",
+    next: "Next: {0} · {1}",
+    nextMore: "Next: {0} · {1} (+{2})",
+    days: "Mon,Tue,Wed,Thu,Fri,Sat,Sun"
   },
   de: {
     tip: "Earth Radio Map — Klicken zum Öffnen · Rechtsklick für Wiedergabe/Pause · Mittelklick für Einstellungen",
     playing: "Wiedergabe: {0}",
     connecting: "Verbinde: {0}",
-    error: "Stream nicht erreichbar: {0}"
+    error: "Stream nicht erreichbar: {0}",
+    next: "Als Nächstes: {0} · {1}",
+    nextMore: "Als Nächstes: {0} · {1} (+{2})",
+    days: "Mo,Di,Mi,Do,Fr,Sa,So"
   },
   fr: {
     tip: "Earth Radio Map — Cliquer pour ouvrir · Clic droit : lecture/pause · Clic milieu : paramètres",
     playing: "Lecture : {0}",
     connecting: "Connexion : {0}",
-    error: "Flux indisponible : {0}"
+    error: "Flux indisponible : {0}",
+    next: "Prochain : {0} · {1}",
+    nextMore: "Prochain : {0} · {1} (+{2})",
+    days: "lun.,mar.,mer.,jeu.,ven.,sam.,dim."
   },
   es: {
     tip: "Earth Radio Map — Clic para abrir · Clic derecho: reproducir/pausar · Clic central: ajustes",
     playing: "Reproduciendo: {0}",
     connecting: "Conectando: {0}",
-    error: "Emisión no disponible: {0}"
+    error: "Emisión no disponible: {0}",
+    next: "Próximo: {0} · {1}",
+    nextMore: "Próximo: {0} · {1} (+{2})",
+    days: "lun,mar,mié,jue,vie,sáb,dom"
   },
   it: {
     tip: "Earth Radio Map — Clicca per aprire · Clic destro: riproduci/pausa · Clic centrale: impostazioni",
     playing: "In riproduzione: {0}",
     connecting: "Connessione: {0}",
-    error: "Streaming non disponibile: {0}"
+    error: "Streaming non disponibile: {0}",
+    next: "Prossimo: {0} · {1}",
+    nextMore: "Prossimo: {0} · {1} (+{2})",
+    days: "lun,mar,mer,gio,ven,sab,dom"
   },
   pt: {
     tip: "Earth Radio Map — Clique para abrir · Botão direito: tocar/pausar · Clique do meio: definições",
     playing: "Tocando: {0}",
     connecting: "Conectando: {0}",
-    error: "Transmissão indisponível: {0}"
+    error: "Transmissão indisponível: {0}",
+    next: "Próximo: {0} · {1}",
+    nextMore: "Próximo: {0} · {1} (+{2})",
+    days: "seg,ter,qua,qui,sex,sáb,dom"
   },
   nl: {
     tip: "Earth Radio Map — Klik om te openen · Rechtsklik: afspelen/pauzeren · Middelklik: instellingen",
     playing: "Speelt af: {0}",
     connecting: "Verbinden: {0}",
-    error: "Stream niet beschikbaar: {0}"
+    error: "Stream niet beschikbaar: {0}",
+    next: "Volgende: {0} · {1}",
+    nextMore: "Volgende: {0} · {1} (+{2})",
+    days: "ma,di,wo,do,vr,za,zo"
   },
   pl: {
     tip: "Earth Radio Map — Kliknij: otwórz · PPM: odtwarzaj/pauza · ŚPM: ustawienia",
     playing: "Odtwarzanie: {0}",
     connecting: "Łączenie: {0}",
-    error: "Strumień niedostępny: {0}"
+    error: "Strumień niedostępny: {0}",
+    next: "Następny: {0} · {1}",
+    nextMore: "Następny: {0} · {1} (+{2})",
+    days: "pon,wt,śr,czw,pt,sob,niedz"
   }
 };
 

@@ -5,7 +5,9 @@
 #   earth-radio-map-toggle               show/raise or hide window
 #   earth-radio-map-toggle --toggle-play toggle play/pause
 #   earth-radio-map-toggle --page settings
+#   earth-radio-map-toggle --page schedule
 #   earth-radio-map-toggle --tab europe
+#   earth-radio-map-toggle --run-scheduled   (the schedule's systemd user service: start due stations)
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
@@ -114,6 +116,15 @@ write_pid_file() {
     printf '%s:%s\n' "$pid" "$st" > "$tmp" && mv -f "$tmp" "$pid_file" || { rm -f "$tmp"; return 1; }
 }
 
+has_arg() {
+    local want="$1"; shift
+    local a
+    for a in "$@"; do
+        [[ "$a" == "$want" ]] && return 0
+    done
+    return 1
+}
+
 regex_escape() {
     printf '%s' "$1" | sed 's/[][\\.*^$(){}?+|]/\\&/g'
 }
@@ -160,6 +171,17 @@ main() {
     done < <(pgrep -u "$USER_ID" -f -- "$(regex_escape "${CANONICAL_SCRIPT}")" 2>/dev/null || true)
 
     [[ -n "$pid_file" ]] && rm -f "${pid_file%/*}/earth-radio-map-request" 2>/dev/null || true
+
+    if [[ -n "${INVOCATION_ID:-}" ]] && has_arg --run-scheduled "$@"; then
+        # Started by omarchy-earth-radio-map-schedule.service: the app has to stay this service's main
+        # process (systemd stops a detached child when the service ends), so exec it in the foreground.
+        # exec keeps this PID and its start time, so the record below stays valid for the app.
+        write_pid_file "$pid_file" "$$" "$(get_proc_starttime "$$")" || true
+        exec 9>&-
+        trap '' USR1
+        exec "$PYTHON_BIN" "${CANONICAL_SCRIPT}" "$@" >/dev/null 2>&1
+    fi
+
     ( trap '' USR1; exec "$PYTHON_BIN" "${CANONICAL_SCRIPT}" "$@" ) >/dev/null 2>&1 9>&- &
     local child_pid=$!
 

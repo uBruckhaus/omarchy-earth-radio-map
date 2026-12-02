@@ -426,5 +426,72 @@ console.log(JSON.stringify(results));
         self.assertFalse(out["procMismatch"])
 
 
+    def test_qml_readSchedules_hostile_input(self) -> None:
+        m_clean = re.search(r"function cleanText\(raw, limit\)\s*\{.*?\n  \}", self.qml, re.S)
+        m_sched = re.search(r"function readSchedules\(text\)\s*\{.*?\n  \}", self.qml, re.S)
+        m_when = re.search(r"function schedWhen\(epoch\)\s*\{.*?\n  \}", self.qml, re.S)
+        self.assertIsNotNone(m_clean)
+        self.assertIsNotNone(m_sched)
+        self.assertIsNotNone(m_when)
+        assert m_clean and m_sched and m_when
+        self.assertIn('path: root.configDir + "/schedules.json"', self.qml)
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available to execute extracted BarWidget.qml JS functions")
+        harness = f"""
+const NOW = 1796212800;
+Date.now = () => NOW * 1000;
+const root = {{ schedPending: 0, schedNextEpoch: 0, schedNextName: "",
+  t(key) {{ return key === "days" ? "Mon,Tue,Wed,Thu,Fri,Sat,Sun" : key; }} }};
+{m_clean.group(0)}
+{m_sched.group(0)}
+{m_when.group(0)}
+const st = (name, extra) => Object.assign({{ name: name, url: "https://x.example/s" }}, extra || {{}});
+const out = {{}};
+const snap = () => ({{ n: root.schedPending, at: root.schedNextEpoch, name: root.schedNextName }});
+
+readSchedules(JSON.stringify({{ version: 1, paused: false, entries: [
+  {{ enabled: true, next_fire_epoch: NOW + 7200, station: st("<b>Later</b>") }},
+  {{ enabled: true, next_fire_epoch: NOW + 600, station: st("Dlf\\u0000<script>&", {{ custom_name: "" }}) }},
+  {{ enabled: false, next_fire_epoch: NOW + 60, station: st("Off") }},
+  {{ enabled: true, next_fire_epoch: NOW - 5, station: st("Past") }},
+  {{ enabled: "true", next_fire_epoch: NOW + 30, station: st("StringBool") }},
+  {{ enabled: true, next_fire_epoch: "123", station: st("StringEpoch") }},
+  {{ enabled: true, next_fire_epoch: 1e300, station: st("Huge") }},
+  {{ enabled: true, next_fire_epoch: NOW + 99.5, station: st("Float") }},
+  {{ enabled: true, next_fire_epoch: NOW + 900, station: "evil" }},
+  null, 7, "x"
+] }}));
+out.valid = snap();
+readSchedules(JSON.stringify({{ paused: true, entries: [{{ enabled: true, next_fire_epoch: NOW + 60, station: st("A") }}] }}));
+out.paused = snap();
+readSchedules("{{ not json");
+out.malformed = snap();
+readSchedules(JSON.stringify({{ entries: {{ length: 5 }} }}));
+out.notArray = snap();
+const many = [];
+for (let i = 0; i < 500; i++) many.push({{ enabled: true, next_fire_epoch: NOW + 100 + i, station: st("S" + i) }});
+readSchedules(JSON.stringify({{ entries: many }}));
+out.capped = snap();
+readSchedules(JSON.stringify({{ entries: [{{ enabled: true, next_fire_epoch: NOW + 60, station: {{ name: {{}}, custom_name: ["x"] }} }}] }}));
+out.weirdName = snap();
+out.when = schedWhen(NOW + 600);
+out.whenBad = schedWhen("1");
+console.log(JSON.stringify(out));
+"""
+        env = dict(os.environ, TZ="UTC")
+        proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, check=True, timeout=5, env=env)
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["valid"], {"n": 3, "at": 1796212800 + 600, "name": "Dlfscript"})
+        self.assertEqual(out["paused"], {"n": 0, "at": 0, "name": ""})
+        self.assertEqual(out["malformed"], {"n": 0, "at": 0, "name": ""})
+        self.assertEqual(out["notArray"], {"n": 0, "at": 0, "name": ""})
+        self.assertEqual(out["capped"]["n"], 100)
+        self.assertEqual(out["capped"]["name"], "S0")
+        self.assertEqual(out["weirdName"], {"n": 1, "at": 1796212800 + 60, "name": ""})
+        self.assertRegex(out["when"], r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d\d:\d\d$")
+        self.assertEqual(out["whenBad"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

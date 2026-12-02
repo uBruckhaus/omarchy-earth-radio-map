@@ -13,11 +13,12 @@ from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 
 from radio.categories import normalize_search_text
 from radio.i18n import _
-from radio.station import RadioStation, is_safe_stream_url
+from radio.station import RadioStation
 from radio.stores import HistoryEntry, SongLogEntry
 from radio.topic_search import AudioContribution, format_duration, is_safe_https_url
 
 from .input_guard import guard_text_field
+from .station_menu import StationMenuActions, attach_station_menu
 
 
 MIN_WIDTH = 196  # narrowest the column can be dragged
@@ -41,10 +42,7 @@ class FavoritesPanel(Gtk.Box):
         self,
         *,
         on_play: Callable[[RadioStation], None],
-        on_focus: Callable[[RadioStation], None],
-        on_remove: Callable[[str], None],
-        on_rename: Callable[[str, str], None],
-        on_set_group: Callable[[str, str], None] | None = None,
+        menu_actions: StationMenuActions,
         on_move: Callable[[int, int], None],
         on_undo: Callable[[], None],
         on_toggle_favorite: Callable[[RadioStation], None] | None = None,
@@ -58,8 +56,6 @@ class FavoritesPanel(Gtk.Box):
         on_export_m3u: Callable[[], None] | None = None,
         on_export_json: Callable[[], None] | None = None,
         on_sync_maprisma: Callable[[], None] | None = None,
-        on_open_website: Callable[[RadioStation], None] | None = None,
-        on_copy_stream_url: Callable[[RadioStation], None] | None = None,
         on_play_contribution: Callable[[AudioContribution], None] | None = None,
         on_remove_queue: Callable[[str], None] | None = None,
         on_clear_queue: Callable[[], None] | None = None,
@@ -71,10 +67,7 @@ class FavoritesPanel(Gtk.Box):
         self.set_size_request(MIN_WIDTH, -1)
 
         self._on_play = on_play
-        self._on_focus = on_focus
-        self._on_remove = on_remove
-        self._on_rename = on_rename
-        self._on_set_group = on_set_group
+        self._menu_actions = menu_actions
         self._on_move = on_move
         self._on_undo = on_undo
         self._on_toggle_favorite = on_toggle_favorite
@@ -88,8 +81,6 @@ class FavoritesPanel(Gtk.Box):
         self._on_export_m3u = on_export_m3u
         self._on_export_json = on_export_json
         self._on_sync_maprisma = on_sync_maprisma
-        self._on_open_website = on_open_website
-        self._on_copy_stream_url = on_copy_stream_url
         self._on_play_contribution = on_play_contribution
         self._on_remove_queue = on_remove_queue
         self._on_clear_queue = on_clear_queue
@@ -559,14 +550,7 @@ class FavoritesPanel(Gtk.Box):
         click_area.append(info)
         row.append(click_area)
 
-        menu_btn = Gtk.MenuButton()
-        menu_btn.set_icon_name("view-more-symbolic")
-        menu_btn.add_css_class("erm-icon-btn")
-        menu_btn.set_focus_on_click(False)
-        menu_btn.set_valign(Gtk.Align.CENTER)
-        menu_btn.set_tooltip_text(_("Favorite options"))
-        menu_btn.set_popover(self._build_fav_popover(idx, st))
-        row.append(menu_btn)
+        attach_station_menu(row, st, self._menu_actions, _("Favorite options"))
         return row
 
     def _on_row_drop(self, _target: Gtk.DropTarget, value: int, _x: float, _y: float, to_idx: int) -> bool:
@@ -631,17 +615,7 @@ class FavoritesPanel(Gtk.Box):
             star_btn.connect("clicked", lambda _b, s=st: self._on_toggle_favorite(s))
             row.append(star_btn)
 
-        has_site = self._on_open_website is not None and is_safe_stream_url(st.homepage)
-        has_copy = self._on_copy_stream_url is not None and is_safe_stream_url(st.stream_url)
-        if st.has_geo or has_site or has_copy:
-            menu_btn = Gtk.MenuButton()
-            menu_btn.set_icon_name("view-more-symbolic")
-            menu_btn.add_css_class("erm-icon-btn")
-            menu_btn.set_focus_on_click(False)
-            menu_btn.set_valign(Gtk.Align.CENTER)
-            menu_btn.set_tooltip_text(_("Station options"))
-            menu_btn.set_popover(self._build_recent_popover(st, has_site=has_site, has_copy=has_copy))
-            row.append(menu_btn)
+        attach_station_menu(row, st, self._menu_actions, _("Station options"))
         return row
 
     def _build_song_row(self, entry: SongLogEntry) -> Gtk.Widget:
@@ -785,108 +759,5 @@ class FavoritesPanel(Gtk.Box):
             add_btn(_("Search MusicBrainz"), lambda: self._on_lookup_song("musicbrainz", title))
             add_btn(_("Search YouTube Music"), lambda: self._on_lookup_song("youtube_music", title))
             add_btn(_("Search Spotify"), lambda: self._on_lookup_song("spotify", title))
-        pop.set_child(box)
-        return pop
-
-    def _build_recent_popover(self, st: RadioStation, *, has_site: bool, has_copy: bool) -> Gtk.Popover:
-        pop = Gtk.Popover()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.set_margin_top(6)
-        box.set_margin_bottom(6)
-        box.set_margin_start(6)
-        box.set_margin_end(6)
-
-        def add_action(label: str, cb: Callable[[], None]) -> None:
-            btn = Gtk.Button(label=label)
-            btn.add_css_class("erm-btn")
-            btn.set_focus_on_click(False)
-            btn.connect("clicked", lambda _b: (pop.popdown(), cb()))
-            box.append(btn)
-
-        if st.has_geo:
-            add_action(_("Show on map"), lambda: self._on_focus(st))
-        if has_site and self._on_open_website is not None:
-            add_action(_("Open website"), lambda: self._on_open_website(st))
-        if has_copy and self._on_copy_stream_url is not None:
-            add_action(_("Copy stream URL"), lambda: self._on_copy_stream_url(st))
-        pop.set_child(box)
-        return pop
-
-    def _build_fav_popover(self, idx: int, st: RadioStation) -> Gtk.Popover:
-        pop = Gtk.Popover()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.set_margin_top(6)
-        box.set_margin_bottom(6)
-        box.set_margin_start(6)
-        box.set_margin_end(6)
-
-        def add_action(label: str, cb: Callable[[], None], enabled: bool = True) -> None:
-            btn = Gtk.Button(label=label)
-            btn.add_css_class("erm-btn")
-            btn.set_focus_on_click(False)
-            btn.set_sensitive(enabled)
-            btn.connect("clicked", lambda _b: (pop.popdown(), cb()))
-            box.append(btn)
-
-        add_action(_("Show on map"), lambda: self._on_focus(st), enabled=st.has_geo)
-        if self._on_open_website is not None and is_safe_stream_url(st.homepage):
-            add_action(_("Open website"), lambda: self._on_open_website(st))
-        if self._on_copy_stream_url is not None and is_safe_stream_url(st.stream_url):
-            add_action(_("Copy stream URL"), lambda: self._on_copy_stream_url(st))
-        add_action(_("Move up"), lambda: self._on_move(idx, idx - 1), enabled=idx > 0)
-        add_action(
-            _("Move down"),
-            lambda: self._on_move(idx, idx + 1),
-            enabled=idx + 1 < len(self._favorites),
-        )
-
-        # Inline nickname rename
-        rename_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        entry = Gtk.Entry()
-        entry.add_css_class("erm-search")
-        entry.set_placeholder_text(_("Nickname…"))
-        entry.set_text(st.custom_name)
-        entry.set_width_chars(14)
-        guard_text_field(entry, max_length=120)
-        save_btn = Gtk.Button(label=_("Save"))
-        save_btn.add_css_class("erm-btn")
-        save_btn.set_focus_on_click(False)
-
-        def do_rename(*_args) -> None:
-            new_name = entry.get_text()
-            pop.popdown()
-            GLib.idle_add(self._on_rename, st.uuid, new_name)
-
-        entry.connect("activate", do_rename)
-        save_btn.connect("clicked", do_rename)
-        rename_row.append(entry)
-        rename_row.append(save_btn)
-        box.append(rename_row)
-
-        # Inline mood collection / group assignment
-        if self._on_set_group is not None:
-            grp_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            grp_entry = Gtk.Entry()
-            grp_entry.add_css_class("erm-search")
-            grp_entry.set_placeholder_text(_("Group (e.g. Focus)…"))
-            grp_entry.set_text(st.group)
-            grp_entry.set_width_chars(14)
-            guard_text_field(grp_entry, max_length=48)
-            grp_btn = Gtk.Button(label=_("Set"))
-            grp_btn.add_css_class("erm-btn")
-            grp_btn.set_focus_on_click(False)
-
-            def do_set_group(*_args) -> None:
-                new_grp = grp_entry.get_text()
-                pop.popdown()
-                GLib.idle_add(self._on_set_group, st.uuid, new_grp)
-
-            grp_entry.connect("activate", do_set_group)
-            grp_btn.connect("clicked", do_set_group)
-            grp_row.append(grp_entry)
-            grp_row.append(grp_btn)
-            box.append(grp_row)
-
-        add_action(_("Remove"), lambda: self._on_remove(st.uuid))
         pop.set_child(box)
         return pop

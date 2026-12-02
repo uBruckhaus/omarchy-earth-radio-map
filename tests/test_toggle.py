@@ -113,5 +113,69 @@ echo "PUB_PF=$pf2"
             self.assertEqual(stat.S_IMODE(os.lstat(req_path).st_mode), 0o600)
 
 
+    def test_has_arg_helper(self) -> None:
+        script = f"""
+set -euo pipefail
+source "{TOGGLE_SCRIPT}"
+has_arg --run-scheduled --page schedule --run-scheduled && echo yes || echo no
+has_arg --run-scheduled --run-scheduledX --page && echo yes || echo no
+"""
+        res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+        self.assertEqual(res.stdout.split(), ["yes", "no"])
+
+    def _fake_install(self, root: Path) -> tuple[Path, Path, Path]:
+        """A copy of the toggle next to a stand-in earth_radio_app.py that records its pid and argv."""
+        plugin = root / "plugin"
+        plugin.mkdir()
+        toggle = plugin / "earth-radio-map-toggle"
+        toggle.write_text(TOGGLE_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+        os.chmod(toggle, 0o755)
+        record = root / "record.txt"
+        (plugin / "earth_radio_app.py").write_text(
+            "import os, sys\n"
+            f"open({str(record)!r}, 'w').write(str(os.getpid()) + ' ' + ' '.join(sys.argv[1:]))\n",
+            encoding="utf-8",
+        )
+        rt = root / "rt"
+        rt.mkdir()
+        os.chmod(rt, 0o700)
+        return toggle, record, rt
+
+    def _run_fake(self, toggle: Path, rt: Path, env_extra: dict[str, str], *args: str) -> int:
+        env = {k: v for k, v in os.environ.items() if k != "INVOCATION_ID"}
+        env.update({"XDG_RUNTIME_DIR": str(rt)}, **env_extra)
+        proc = subprocess.Popen(["bash", str(toggle), *args], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc.wait(timeout=20)
+        return proc.pid
+
+    def _wait_record(self, record: Path) -> str:
+        import time
+        for _ in range(400):
+            if record.exists() and record.read_text(encoding="utf-8").strip():
+                return record.read_text(encoding="utf-8")
+            time.sleep(0.025)
+        self.fail("stand-in app never ran")
+
+    def test_service_start_execs_app_in_the_foreground(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            toggle, record, rt = self._fake_install(Path(td))
+            pid = self._run_fake(toggle, rt, {"INVOCATION_ID": "0123456789abcdef"}, "--run-scheduled")
+            got_pid, *argv = self._wait_record(record).split()
+            self.assertEqual(int(got_pid), pid)          # same process: exec, not a detached child
+            self.assertEqual(argv, ["--run-scheduled"])
+            pf = (rt / "earth-radio-map.pid").read_text(encoding="utf-8")
+            self.assertTrue(pf.startswith(f"{pid}:"))
+
+    def test_other_starts_stay_detached(self) -> None:
+        for env_extra, args in (({}, ("--run-scheduled",)), ({"INVOCATION_ID": "0123456789abcdef"}, ("--page", "schedule"))):
+            with tempfile.TemporaryDirectory() as td:
+                toggle, record, rt = self._fake_install(Path(td))
+                pid = self._run_fake(toggle, rt, env_extra, *args)
+                got_pid, *argv = self._wait_record(record).split()
+                self.assertNotEqual(int(got_pid), pid)
+                self.assertEqual(argv, list(args))
+
+
 if __name__ == "__main__":
     unittest.main()

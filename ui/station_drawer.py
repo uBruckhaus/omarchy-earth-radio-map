@@ -10,7 +10,9 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk, Pango
 
 from radio.i18n import _
-from radio.station import RadioStation, is_safe_stream_url
+from radio.station import RadioStation
+
+from .station_menu import StationMenuActions, attach_station_menu
 
 PAGE_SIZE = 120
 
@@ -34,12 +36,10 @@ class StationDrawer(Gtk.Box):
         self,
         *,
         on_play: Callable[[RadioStation], None],
-        on_focus: Callable[[RadioStation], None],
+        menu_actions: StationMenuActions,
         on_toggle_favorite: Callable[[RadioStation], None],
         on_clear_cluster: Callable[[], None],
         on_reset_filters: Callable[[], None] | None = None,
-        on_open_website: Callable[[RadioStation], None] | None = None,
-        on_copy_stream_url: Callable[[RadioStation], None] | None = None,
         on_sort_changed: Callable[[str], None] | None = None,
         on_hd_toggled: Callable[[bool], None] | None = None,
         on_exact_geo_toggled: Callable[[bool], None] | None = None,
@@ -50,12 +50,10 @@ class StationDrawer(Gtk.Box):
         self.set_size_request(MIN_WIDTH, -1)
 
         self._on_play = on_play
-        self._on_focus = on_focus
+        self._menu_actions = menu_actions
         self._on_toggle_favorite = on_toggle_favorite
         self._on_clear_cluster = on_clear_cluster
         self._on_reset_filters = on_reset_filters
-        self._on_open_website = on_open_website
-        self._on_copy_stream_url = on_copy_stream_url
         self._on_sort_changed = on_sort_changed
         self._on_hd_toggled = on_hd_toggled
         self._on_exact_geo_toggled = on_exact_geo_toggled
@@ -350,40 +348,6 @@ class StationDrawer(Gtk.Box):
         star_btn.connect("clicked", lambda _b, s=st: self._on_toggle_favorite(s))
         row.append(star_btn)
 
-        # Station options menu (Show on map, Open website, Copy stream URL)
-        has_site = self._on_open_website is not None and is_safe_stream_url(st.homepage)
-        has_copy = self._on_copy_stream_url is not None and is_safe_stream_url(st.stream_url)
-        if st.has_geo or has_site or has_copy:
-            menu_btn = Gtk.MenuButton()
-            menu_btn.set_icon_name("view-more-symbolic")
-            menu_btn.add_css_class("erm-icon-btn")
-            menu_btn.set_focus_on_click(False)
-            menu_btn.set_valign(Gtk.Align.CENTER)
-            menu_btn.set_tooltip_text(_("Station options"))
-            menu_btn.set_popover(self._build_station_popover(st, has_site=has_site, has_copy=has_copy))
-            row.append(menu_btn)
+        # Station menu: "…" button and right-click (ui/station_menu.py)
+        attach_station_menu(row, st, self._menu_actions, _("Station options"))
         return row
-
-    def _build_station_popover(self, st: RadioStation, *, has_site: bool, has_copy: bool) -> Gtk.Popover:
-        pop = Gtk.Popover()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        box.set_margin_top(6)
-        box.set_margin_bottom(6)
-        box.set_margin_start(6)
-        box.set_margin_end(6)
-
-        def add_action(label: str, cb: Callable[[], None]) -> None:
-            btn = Gtk.Button(label=label)
-            btn.add_css_class("erm-btn")
-            btn.set_focus_on_click(False)
-            btn.connect("clicked", lambda _b: (pop.popdown(), cb()))
-            box.append(btn)
-
-        if st.has_geo:
-            add_action(_("Show on map"), lambda: self._on_focus(st))
-        if has_site and self._on_open_website is not None:
-            add_action(_("Open website"), lambda: self._on_open_website(st))
-        if has_copy and self._on_copy_stream_url is not None:
-            add_action(_("Copy stream URL"), lambda: self._on_copy_stream_url(st))
-        pop.set_child(box)
-        return pop
