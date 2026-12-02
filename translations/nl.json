@@ -527,8 +527,8 @@
   "Updated {0}": "Bijgewerkt op {0}",
   "Updates need ssh-keygen (OpenSSH) to check the signature.": "Updates hebben ssh-keygen (OpenSSH) nodig om de handtekening te controleren.",
   "Updating…": "Bijwerken…",
-  "{0} stations · guides off": "{0} zenders · gidsen uit",
-  "{0} stations · {1} with programme guide": "{0} zenders · {1} met programmagids",
+  "{0} stations in your list · programme guides off": "{0} zenders in je lijst · programmagidsen uit",
+  "{0} stations in your list · programme guides for {1} stations": "{0} zenders in je lijst · programmagidsen voor {1} zenders",
   "{0}: guide list…": "{0}: gidslijst…",
   "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…"
 }

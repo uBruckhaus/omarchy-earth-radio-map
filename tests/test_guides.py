@@ -400,8 +400,8 @@ class SectionTextTest(unittest.TestCase):
 
     def test_row_texts(self):
         Row = self.gs.ContinentRow
-        self.assertEqual(self.gs.counts_text(Row("europe", 1200, 139)), "1200 stations · 139 with programme guide")
-        self.assertEqual(self.gs.counts_text(Row("europe", 1200, 139, enabled=False)), "1200 stations · guides off")
+        self.assertEqual(self.gs.counts_text(Row("europe", 1200, 139)), "1200 stations in your list · programme guides for 139 stations")
+        self.assertEqual(self.gs.counts_text(Row("europe", 1200, 139, enabled=False)), "1200 stations in your list · programme guides off")
         self.assertEqual(self.gs.status_text(Row("asia")), "Never updated")
         self.assertEqual(self.gs.status_text(Row("asia", available=True)), "Update available")
         self.assertEqual(self.gs.status_text(Row("asia", busy=True, progress="Asia: stations 3/53…")),

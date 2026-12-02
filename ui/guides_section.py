@@ -53,8 +53,8 @@ def continent_name(cid: str) -> str:
 
 def counts_text(row: ContinentRow) -> str:
     if not row.enabled:
-        return _("{0} stations · guides off").format(row.stations)
-    return _("{0} stations · {1} with programme guide").format(row.stations, row.guides)
+        return _("{0} stations in your list · programme guides off").format(row.stations)
+    return _("{0} stations in your list · programme guides for {1} stations").format(row.stations, row.guides)
 
 
 def status_text(row: ContinentRow, tz: _dt.tzinfo | None = None) -> str:
@@ -129,7 +129,8 @@ class GuidesSection(Gtk.Box):
         meta = Gtk.Label(label="")
         meta.add_css_class("erm-station-meta")
         meta.set_xalign(0.0)
-        meta.set_ellipsize(Pango.EllipsizeMode.END)
+        meta.set_wrap(True)                  # the longer counts must never hide the update status
+        meta.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         col.append(meta)
         line.append(col)
         spinner = Gtk.Spinner()

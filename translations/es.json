@@ -527,8 +527,8 @@
   "Updated {0}": "Actualizado el {0}",
   "Updates need ssh-keygen (OpenSSH) to check the signature.": "Las actualizaciones necesitan ssh-keygen (OpenSSH) para comprobar la firma.",
   "Updating…": "Actualizando…",
-  "{0} stations · guides off": "{0} emisoras · programación desactivada",
-  "{0} stations · {1} with programme guide": "{0} emisoras · {1} con programación",
+  "{0} stations in your list · programme guides off": "{0} emisoras en tu lista · programación desactivada",
+  "{0} stations in your list · programme guides for {1} stations": "{0} emisoras en tu lista · programación de {1} emisoras",
   "{0}: guide list…": "{0}: lista de programación…",
   "{0}: stations {1}/{2}…": "{0}: emisoras {1}/{2}…"
 }
