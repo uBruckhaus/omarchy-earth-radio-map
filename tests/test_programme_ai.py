@@ -384,6 +384,32 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(res.entry.station.uuid, "uuid-sim")
         self.assertEqual(len(self.store.entries()), 2)
 
+    def test_undo_leaves_a_start_changed_meanwhile_alone(self):
+        """Undo never raises and never touches a start deleted, switched off or re-pointed since."""
+        ans = self.ask("Was läuft heute Abend auf WDR 5?")
+        hit = next(h for h in ans.search.hits if h.item.start_utc > self.clock[0])
+        made = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)
+        self.store.delete_entry(made.entry.id)                                  # deleted on the Schedule page
+        self.assertFalse(pai.undo_hit_schedule(self.store, made))
+        made = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)
+        self.store.set_enabled(made.entry.id, False)                            # switched off meanwhile
+        self.assertFalse(pai.undo_hit_schedule(self.store, made))
+        self.assertIsNotNone(self.store.get(made.entry.id))
+        again = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)
+        self.assertEqual(again.mode, "enabled")
+        self.store.update_entry(again.entry.id, programme=None)                 # edited into a plain start
+        self.assertFalse(pai.undo_hit_schedule(self.store, again))
+        self.assertTrue(self.store.get(again.entry.id).enabled)
+
+    def test_existing_start_is_not_rewritten(self):
+        ans = self.ask("Was läuft heute Abend auf WDR 5?")
+        hit = next(h for h in ans.search.hits if h.item.start_utc > self.clock[0])
+        pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)
+        before = self.store.path.read_bytes()
+        self.clock[0] += 5
+        self.assertEqual(pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=True).mode, "existing")
+        self.assertEqual(self.store.path.read_bytes(), before)
+
     def test_unknown_station_or_reference_never_touches_other_starts(self):
         dlf = self.ask("Starte morgen um 7 Uhr Deutschlandfunk").entry
         for text in ("Move the Radio Paradiso start to 9", "Delete Radio Paradiso tomorrow",

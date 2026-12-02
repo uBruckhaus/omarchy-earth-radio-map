@@ -802,27 +802,18 @@ def schedule_hit(store: ScheduleStore, station: RadioStation, hit: ProgrammeHit,
     A programme that already has a start on this station (e.g. from its Programme dialog) is not
     scheduled twice: an enabled one is reported as it is, a switched-off one is switched on."""
     it = hit.item
-    existing = store.find_programme_entry(it.provider, it.id, station_uuid=station.uuid)
-    if existing is not None:
-        if existing.enabled:
-            return HitSchedule(existing, "existing")
-        return HitSchedule(store.set_enabled(existing.id, True), "enabled")
     ref = ProgrammeRef.create(provider=it.provider, id=it.id, title=it.title, start_at=it.start_utc,
                               end_at=it.end_utc)
     duration = min(MAX_DURATION_MIN, max(1, it.duration_min)) if stop_at_end else 0
-    return HitSchedule(store.create_entry(station=station, recurrence=Recurrence.once(it.start_utc, tz),
-                                          label=it.title, duration_min=duration, source="ai", programme=ref),
-                       "created")
+    entry, mode = store.schedule_programme(station=station, programme=ref, recurrence=Recurrence.once(it.start_utc, tz),
+                                           label=it.title, duration_min=duration, source="ai")
+    return HitSchedule(entry, mode)
 
 
 def undo_hit_schedule(store: ScheduleStore, result: HitSchedule) -> bool:
-    """Undo only what ``schedule_hit`` changed: delete a start it created, switch one it enabled off."""
-    if result.mode == "created":
-        return store.delete_entry(result.entry.id) is not None
-    if result.mode == "enabled":
-        store.set_enabled(result.entry.id, False)
-        return True
-    return False
+    """Undo only what ``schedule_hit`` changed, and only while the start is still as it left it: delete a
+    start it created, switch one it enabled off again (never raises for a start changed meanwhile)."""
+    return store.undo_programme_schedule(result.entry.id, result.mode, result.entry.programme)
 
 
 class StationResolver:

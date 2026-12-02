@@ -103,6 +103,29 @@ class ProgrammeModelTest(unittest.TestCase):
                                      label=item.title, source="ai", programme=ref)
         self.assertEqual(self.model.scheduled(item).id, on.id)
 
+    def test_switched_off_start_shows_off_and_is_switched_on_again(self):
+        guide = self.model.load(dt.date(2026, 12, 2))
+        item = self.model.split(guide.items)[2][0]
+        entry = self.model.schedule(item, stop_at_end=False)
+        self.store.set_enabled(entry.id, False)
+        self.assertIsNone(self.model.scheduled(item))                          # toggle shows off
+        again = self.model.schedule(item, stop_at_end=False)
+        self.assertEqual((again.id, again.enabled, len(self.store.entries())), (entry.id, True, 1))
+
+    def test_run_guarded_passes_keywords_and_turns_errors_into_toasts(self):
+        from ui.programme_dialog import run_guarded
+        toasts = []
+        toast = lambda msg, *a: toasts.append(msg)  # noqa: E731
+        self.assertEqual(run_guarded(toast, lambda a, *, stop_at_end: (a, stop_at_end), 1, stop_at_end=True),
+                         (1, True))
+        def boom(**_kw):
+            raise ScheduleError("past", "start time is in the past")
+        self.assertIsNone(run_guarded(toast, boom, stop_at_end=False))
+        def full(**_kw):
+            raise OSError("disk full")
+        self.assertIsNone(run_guarded(toast, full))
+        self.assertEqual(len(toasts), 2)
+
     def test_no_guide_station(self):
         other = RadioStation.from_api_dict({"stationuuid": "x", "name": "Indie FM", "url": "https://x.example/s.mp3"})
         model = ProgrammeModel(station=other, service=self.service, store=self.store, tz=BERLIN)

@@ -104,22 +104,38 @@ class ProgrammeModel:
         return max(0.0, min(1.0, (self.clock() - item.start_utc) / span))
 
     def scheduled(self, item: ProgrammeItem) -> ScheduleEntry | None:
-        return self.store.find_programme_entry(item.provider, item.id, station_uuid=self.station.uuid)
+        return self.store.find_programme_entry(item.provider, item.id, station_uuid=self.station.uuid,
+                                               enabled_only=True)
 
     def can_schedule(self, item: ProgrammeItem) -> bool:
         return item.start_utc > self.clock() + 30
 
     def schedule(self, item: ProgrammeItem, *, stop_at_end: bool) -> ScheduleEntry:
-        """Create the ``source: "programme"`` start (raises ScheduleError)."""
+        """The ``source: "programme"`` start (raises ScheduleError); a switched-off start for this
+        programme is switched on again instead of adding a second one."""
         ref = ProgrammeRef.create(provider=item.provider, id=item.id, title=item.title,
                                   start_at=item.start_utc, end_at=item.end_utc)
         duration = min(MAX_DURATION_MIN, max(1, item.duration_min)) if stop_at_end else 0
-        return self.store.create_entry(station=self.station, recurrence=Recurrence.once(item.start_utc, self.tz),
-                                       label=item.title, duration_min=duration, source="programme", programme=ref)
+        entry, _mode = self.store.schedule_programme(station=self.station, programme=ref,
+                                                     recurrence=Recurrence.once(item.start_utc, self.tz),
+                                                     label=item.title, duration_min=duration, source="programme")
+        return entry
 
     def unschedule(self, item: ProgrammeItem) -> bool:
         entry = self.scheduled(item)
         return entry is not None and self.store.delete_entry(entry.id) is not None
+
+
+def run_guarded(toast: Callable[..., None], func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run a schedule change from a click: a ScheduleError or a file error becomes a toast (None),
+    never an exception in a GTK callback. Keyword arguments are passed through."""
+    try:
+        return func(*args, **kwargs)
+    except ScheduleError as err:
+        toast(_("This programme cannot be scheduled: {reason}").format(reason=_error_text(err)), 3200)
+    except (TimeoutError, OSError):
+        toast(_("Could not save the schedule. Please try again."))
+    return None
 
 
 class ProgrammeDialog(Gtk.Window):

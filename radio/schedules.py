@@ -488,6 +488,21 @@ def should_fire(entry: ScheduleEntry, now: int) -> bool:
     return ok
 
 
+def _programme_match(entries: list[ScheduleEntry], provider: str, programme_id: str, station_uuid: str | None,
+                     enabled_only: bool) -> ScheduleEntry | None:
+    found: ScheduleEntry | None = None
+    for entry in entries:
+        if not (entry.programme and entry.programme.provider == provider and entry.programme.id == programme_id):
+            continue
+        if station_uuid is not None and entry.station.uuid != station_uuid:
+            continue
+        if entry.enabled:
+            return entry
+        if not enabled_only:
+            found = found or entry
+    return found
+
+
 def compute_next_fire(entry: ScheduleEntry, now: int, tz: _dt.tzinfo | None = None) -> int:
     if not entry.enabled:
         return 0
@@ -630,20 +645,11 @@ class ScheduleStore:
     def earliest_fire(self) -> int:
         return earliest_fire(self.load())
 
-    def find_programme_entry(self, provider: str, programme_id: str, *,
-                             station_uuid: str | None = None) -> ScheduleEntry | None:
+    def find_programme_entry(self, provider: str, programme_id: str, *, station_uuid: str | None = None,
+                             enabled_only: bool = False) -> ScheduleEntry | None:
         """The start made for this programme (on ``station_uuid`` when given); an enabled one first.
         Simulcast items can share (provider, id) across stations, so callers pass the station."""
-        found: ScheduleEntry | None = None
-        for entry in self.entries():
-            if not (entry.programme and entry.programme.provider == provider and entry.programme.id == programme_id):
-                continue
-            if station_uuid is not None and entry.station.uuid != station_uuid:
-                continue
-            if entry.enabled:
-                return entry
-            found = found or entry
-        return found
+        return _programme_match(self.entries(), provider, programme_id, station_uuid, enabled_only)
 
     def conflicts(self, fire_epoch: int, *, exclude_id: str = "") -> list[ScheduleEntry]:
         """Enabled entries whose next start falls into the same minute (a warning, never a block)."""
@@ -764,6 +770,92 @@ class ScheduleStore:
 
     def set_enabled(self, entry_id: str, enabled: bool) -> ScheduleEntry:
         return self.update_entry(entry_id, enabled=enabled)
+
+    def schedule_programme(
+        self,
+        *,
+        station: RadioStation,
+        programme: ProgrammeRef,
+        recurrence: Recurrence,
+        label: str = "",
+        duration_min: int = 0,
+        source: str = "programme",
+    ) -> tuple[ScheduleEntry, str]:
+        """Find, switch on or create the start for ``programme`` on ``station`` in one locked step.
+
+        Returns (entry copy, mode): ``existing`` when an enabled start is already there (the file is not
+        rewritten), ``enabled`` when a switched-off one was switched on, ``created`` for a new start."""
+        now = self.now()
+        self._validate_new(station, recurrence, now)
+        with file_lock(self._path):
+            doc = self.load()
+            found = _programme_match(doc.entries, programme.provider, programme.id, station.uuid, False)
+            if found is not None and found.enabled:
+                return replace(found), "existing"
+            if found is not None:
+                if found.recurrence.kind == "once" and found.recurrence.start_at <= now:
+                    raise ScheduleError("past", "start time is in the past")
+                found.enabled = True
+                found.next_fire_epoch = compute_next_fire(found, now, self._zone())
+                entry, mode = found, "enabled"
+            else:
+                if len(doc.entries) >= MAX_ENTRIES:
+                    raise ScheduleError("full", "too many scheduled starts")
+                entry = ScheduleEntry(
+                    id=new_entry_id(),
+                    station=station,
+                    recurrence=recurrence,
+                    enabled=True,
+                    source=source if source in SOURCES else "manual",
+                    label=sanitize_text(label, MAX_LABEL),
+                    duration_min=max(0, min(MAX_DURATION_MIN, int(duration_min or 0))),
+                    programme=programme,
+                    created_at=now,
+                )
+                ids = {e.id for e in doc.entries}
+                while entry.id in ids:
+                    entry.id = new_entry_id()
+                entry.next_fire_epoch = compute_next_fire(entry, now, self._zone())
+                doc.entries.append(entry)
+                mode = "created"
+            doc.updated_at = now
+            atomic_write_bytes(self._path, _encode(doc), mode=0o600)
+            result = replace(entry)
+        if self.on_saved is not None:
+            try:
+                self.on_saved(doc)
+            except Exception:
+                pass
+        return result, mode
+
+    def undo_programme_schedule(self, entry_id: str, mode: str, programme: ProgrammeRef | None) -> bool:
+        """Undo of ``schedule_programme``, in one locked step and only while the start is still what that
+        call left: a ``created`` start is deleted, an ``enabled`` one switched off again. A start that was
+        deleted, switched off or given another programme since is left alone (False)."""
+        if mode not in ("created", "enabled") or programme is None:
+            return False
+        with file_lock(self._path):
+            doc = self.load()
+            idx = next((i for i, e in enumerate(doc.entries) if e.id == entry_id), -1)
+            if idx < 0:
+                return False
+            entry = doc.entries[idx]
+            if not entry.enabled or entry.programme is None or (entry.programme.provider, entry.programme.id) != (
+                    programme.provider, programme.id):
+                return False
+            if mode == "created":
+                del doc.entries[idx]
+            else:
+                entry.enabled = False
+                entry.next_fire_epoch = 0
+            doc.updated_at = self.now()
+            atomic_write_bytes(self._path, _encode(doc), mode=0o600)
+        if self.on_saved is not None:
+            try:
+                self.on_saved(doc)
+            except Exception:
+                pass
+        return True
 
     def delete_entry(self, entry_id: str) -> UndoToken | None:
         token: UndoToken | None = None

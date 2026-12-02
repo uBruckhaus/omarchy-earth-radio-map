@@ -96,7 +96,7 @@ from .input_guard import guard_text_field
 from .now_playing_bar import NowPlayingBar
 from .osm_map import OsmMapWidget
 from .programme_answer import ProgrammeCardActions, build_card as build_programme_card
-from .programme_dialog import STOP_AT_END_KEY, ProgrammeDialog, _error_text as programme_error_text
+from .programme_dialog import STOP_AT_END_KEY, ProgrammeDialog, run_guarded
 from .schedule_editor import ScheduleEditor
 from .schedule_page import SchedulePage
 from .settings_page import SettingsPage
@@ -2864,15 +2864,8 @@ class EarthRadioApp(Gtk.Application):
         def station_for(hit) -> RadioStation | None:
             return playable.get(hit.station_key)
 
-        def guarded(func, *args):
-            try:
-                return func(*args)
-            except ScheduleError as err:
-                self._show_toast(_("This programme cannot be scheduled: {reason}").format(
-                    reason=programme_error_text(err)), 3200)
-            except (TimeoutError, OSError):
-                self._show_toast(_("Could not save the schedule. Please try again."))
-            return None
+        def guarded(func, *args, **kwargs):
+            return run_guarded(self._show_toast, func, *args, **kwargs)
 
         def schedule_hit(hit):
             st = station_for(hit)

@@ -300,8 +300,10 @@ def _fill_schedule(holder: Gtk.Box, h: ProgrammeHit, actions: ProgrammeCardActio
         holder.append(_label("✓ " + _("Scheduled"), "erm-station-meta", wrap=False))
 
         def undo() -> None:
-            if actions.undo_hit(result):
-                _fill_schedule(holder, h, actions)
+            # A start deleted or changed elsewhere meanwhile is left alone; either way the row offers
+            # "Schedule" again, which then reports what is there now.
+            actions.undo_hit(result)
+            _fill_schedule(holder, h, actions)
 
         holder.append(_button(_("Undo"), undo))
 
