@@ -531,5 +531,13 @@
   "{0} stations in your list · programme guides off": "Stacje na Twojej liście: {0} · ramówki wyłączone",
   "{0} stations in your list · programme guides for {1} stations": "Stacje na Twojej liście: {0} · ramówki dla {1} stacji",
   "{0}: guide list…": "{0}: lista ramówek…",
-  "{0}: stations {1}/{2}…": "{0}: stacje {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: stacje {1}/{2}…",
+  "Start in small view": "Uruchom w małym widoku",
+  "Open as a compact mini-player without the map, view tabs, or genre bar": "Otwórz jako kompaktowy miniodtwarzacz bez mapy, kart widoków i paska gatunków",
+  "Hide map column": "Ukryj kolumnę mapy",
+  "Hide the center map and 3D globe column and show Favorites and Stations side by side": "Ukryj środkową kolumnę mapy i globu 3D oraz wyświetl Ulubione i Stacje obok siebie",
+  "Hide map column · Also available in Settings › Window & Interface": "Ukryj kolumnę mapy · Również w Ustawienia › Okno i interfejs",
+  "Show map column · Also available in Settings › Window & Interface": "Pokaż kolumnę mapy · Również w Ustawienia › Okno i interfejs",
+  "Small view · Set as startup default in Settings › Window & Interface": "Mały widok · Opcja startowa w Ustawienia › Okno i interfejs",
+  "Expand to full view": "Rozwiń do pełnego widoku"
 }

@@ -531,5 +531,13 @@
   "{0} stations in your list · programme guides off": "{0} stations in your list · programme guides off",
   "{0} stations in your list · programme guides for {1} stations": "{0} stations in your list · programme guides for {1} stations",
   "{0}: guide list…": "{0}: guide list…",
-  "{0}: stations {1}/{2}…": "{0}: stations {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: stations {1}/{2}…",
+  "Start in small view": "Start in small view",
+  "Open as a compact mini-player without the map, view tabs, or genre bar": "Open as a compact mini-player without the map, view tabs, or genre bar",
+  "Hide map column": "Hide map column",
+  "Hide the center map and 3D globe column and show Favorites and Stations side by side": "Hide the center map and 3D globe column and show Favorites and Stations side by side",
+  "Hide map column · Also available in Settings › Window & Interface": "Hide map column · Also available in Settings › Window & Interface",
+  "Show map column · Also available in Settings › Window & Interface": "Show map column · Also available in Settings › Window & Interface",
+  "Small view · Set as startup default in Settings › Window & Interface": "Small view · Set as startup default in Settings › Window & Interface",
+  "Expand to full view": "Expand to full view"
 }

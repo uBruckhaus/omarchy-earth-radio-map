@@ -25,6 +25,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "last_view": "atlas",
     "favorites_open": True,
     "drawer_open": True,
+    "start_small_view": False,
+    "hide_map": False,
     "screenshots": True,
     "window_size": [1260, 780],
     # Side column widths in pixels; 0 = default (each column a third of the window)

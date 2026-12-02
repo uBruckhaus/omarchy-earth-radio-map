@@ -531,5 +531,13 @@
   "{0} stations in your list · programme guides off": "{0} Sender in deiner Liste · Programme aus",
   "{0} stations in your list · programme guides for {1} stations": "{0} Sender in deiner Liste · Programm für {1} Sender",
   "{0}: guide list…": "{0}: Programmliste…",
-  "{0}: stations {1}/{2}…": "{0}: Sender {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: Sender {1}/{2}…",
+  "Start in small view": "In kleiner Ansicht starten",
+  "Open as a compact mini-player without the map, view tabs, or genre bar": "Als kompakten Mini-Player ohne Karte, Ansichts-Tabs und Genre-Leiste öffnen",
+  "Hide map column": "Kartenspalte ausblenden",
+  "Hide the center map and 3D globe column and show Favorites and Stations side by side": "Mittlere Karten- und 3D-Globus-Spalte ausblenden und Favoriten neben Sendern zeigen",
+  "Hide map column · Also available in Settings › Window & Interface": "Kartenspalte ausblenden · Auch unter Einstellungen › Fenster & Oberfläche",
+  "Show map column · Also available in Settings › Window & Interface": "Kartenspalte einblenden · Auch unter Einstellungen › Fenster & Oberfläche",
+  "Small view · Set as startup default in Settings › Window & Interface": "Kleine Ansicht · Als Start-Standard unter Einstellungen › Fenster & Oberfläche",
+  "Expand to full view": "Vollansicht öffnen"
 }

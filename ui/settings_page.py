@@ -112,6 +112,24 @@ class SettingsPage(Gtk.ScrolledWindow):
                 _("Save screenshots of the window to ~/Pictures/Earth Radio Map"),
             )
         )
+
+        # Startup small view & hide map column
+        self._small_view_sw = self._switch(bool(settings.get("start_small_view", False)), "start_small_view")
+        card_win.append(
+            self._row(
+                _("Start in small view"),
+                self._small_view_sw,
+                _("Open as a compact mini-player without the map, view tabs, or genre bar"),
+            )
+        )
+        self._hide_map_sw = self._switch(bool(settings.get("hide_map", False)), "hide_map")
+        card_win.append(
+            self._row(
+                _("Hide map column"),
+                self._hide_map_sw,
+                _("Hide the center map and 3D globe column and show Favorites and Stations side by side"),
+            )
+        )
         outer.append(card_win)
 
         # Card 2: Map & 3D Atlas
@@ -352,6 +370,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         show_borders: bool,
         auto_rotate: bool,
         day_night: bool = True,
+        hide_map: bool | None = None,
     ) -> None:
         self._ready = False
         if skin_id in self._skin_ids:
@@ -359,6 +378,8 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._borders_sw.set_active(show_borders)
         self._rot_sw.set_active(auto_rotate)
         self._day_night_sw.set_active(day_night)
+        if hide_map is not None:
+            self._hide_map_sw.set_active(bool(hide_map))
         self._ready = True
 
     def _heading(self, text: str) -> Gtk.Label:

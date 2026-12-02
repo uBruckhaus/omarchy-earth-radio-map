@@ -531,5 +531,13 @@
   "{0} stations in your list · programme guides off": "{0} zenders in je lijst · programmagidsen uit",
   "{0} stations in your list · programme guides for {1} stations": "{0} zenders in je lijst · programmagidsen voor {1} zenders",
   "{0}: guide list…": "{0}: gidslijst…",
-  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…"
+  "{0}: stations {1}/{2}…": "{0}: zenders {1}/{2}…",
+  "Start in small view": "Starten in kleine weergave",
+  "Open as a compact mini-player without the map, view tabs, or genre bar": "Openen als compacte minispeler zonder kaart, weergavetabs of genrebalk",
+  "Hide map column": "Kaartkolom verbergen",
+  "Hide the center map and 3D globe column and show Favorites and Stations side by side": "Verberg de middelste kaart- en 3D-wereldbolkolom en toon Favorieten en Zenders naast elkaar",
+  "Hide map column · Also available in Settings › Window & Interface": "Kaartkolom verbergen · Ook in Instellingen › Venster & Interface",
+  "Show map column · Also available in Settings › Window & Interface": "Kaartkolom tonen · Ook in Instellingen › Venster & Interface",
+  "Small view · Set as startup default in Settings › Window & Interface": "Kleine weergave · Als opstartstandaard in Instellingen › Venster & Interface",
+  "Expand to full view": "Uitbreiden naar volledige weergave"
 }
