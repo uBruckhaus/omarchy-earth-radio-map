@@ -35,7 +35,8 @@ from radio.ask_ai import (
     run_in_background,
 )
 from radio.categories import CATEGORIES, category_from_id, normalize_search_text
-from radio.continents import CONTINENT_IDS, VIEW_TABS, view_from_id
+from radio.continents import CONTINENT_IDS, COUNTRY_TO_CONTINENT, VIEW_TABS, continent_for_station, view_from_id
+from radio.guides import CONTINENTS as GUIDE_CONTINENTS, GuideError, GuideUpdater
 from radio.filter_engine import filter_stations, merge_stations, sort_stations
 from radio.globe_math import StationCluster
 from radio.i18n import _, current_language, set_language
@@ -55,7 +56,7 @@ from radio.playlist_io import (
     lookup_song_url,
 )
 from radio import notify
-from radio.radio_browser import RadioBrowserClient
+from radio.radio_browser import RadioBrowserClient, merge_continent
 from radio.schedule_text import format_short_when, format_time
 from radio.schedules import (
     DispatchResult,
@@ -90,6 +91,7 @@ from .ask_ai_view import AskAiView
 from .earth_globe import EarthGlobeWidget
 from .favorites_panel import MIN_WIDTH as FAVORITES_MIN_WIDTH
 from .favorites_panel import FavoritesPanel
+from .guides_section import ContinentRow, GuidesSection, continent_name
 from .input_guard import guard_text_field
 from .now_playing_bar import NowPlayingBar
 from .osm_map import OsmMapWidget
@@ -704,6 +706,7 @@ class EarthRadioApp(Gtk.Application):
             on_refresh_catalog=lambda: self._load_catalog_async(force_refresh=True),
             on_sync_maprisma=self._sync_from_maprisma,
             on_refresh_ai_helpers=self._refresh_ai_helpers_async,
+            guides_section=self._build_guides_section(),
         )
         main_stack.add_named(self._settings_page, "settings")
 
@@ -1419,6 +1422,170 @@ class EarthRadioApp(Gtk.Application):
             self._settings_page.set_catalog_info(
                 len(self._all_stations), self._catalog_source, self._catalog_loading
             )
+        self._refresh_guides_ui()
+
+    # --- Settings › Programme guides & stations (radio/guides.py; network only on these clicks) ---
+
+    @property
+    def guide_updater(self) -> GuideUpdater:
+        upd = getattr(self, "_guide_updater", None)
+        if upd is None:
+            upd = self._guide_updater = GuideUpdater()
+        return upd
+
+    def _build_guides_section(self) -> GuidesSection:
+        self._guide_row_state: dict[str, dict[str, Any]] = {}
+        self._guides_cancel_ev: threading.Event | None = None
+        self._guides_section = GuidesSection(
+            on_check=self._guides_check,
+            on_update_all=lambda: self._guides_update(list(GUIDE_CONTINENTS)),
+            on_update=lambda cid: self._guides_update([cid]),
+            on_cancel=self._guides_cancel,
+            on_toggle=self._guides_toggle,
+            tz=local_zone(),
+        )
+        GLib.idle_add(lambda: (self._refresh_guides_ui(), False)[1])
+        return self._guides_section
+
+    def _refresh_guides_ui(self) -> None:
+        section = getattr(self, "_guides_section", None)
+        if section is None:
+            return
+        stations: dict[str, int] = {}
+        for st in self._all_stations:
+            cid = continent_for_station(st.country_code, st.lat, st.lon)
+            stations[cid] = stations.get(cid, 0) + 1
+        guides_n: dict[str, int] = {}
+        try:
+            reg = self.programme_service.registry
+            for rs in reg.stations:
+                cid = COUNTRY_TO_CONTINENT.get(rs.country, "")
+                guides_n[cid] = guides_n.get(cid, 0) + 1
+        except Exception:
+            pass
+        try:
+            status = self.guide_updater.status()
+        except OSError:
+            status = {}
+        for cid in GUIDE_CONTINENTS:
+            st = status.get(cid, {})
+            live = self._guide_row_state.get(cid, {})
+            section.set_row(ContinentRow(
+                id=cid, stations=stations.get(cid, 0), guides=guides_n.get(cid, 0),
+                updated_at=max(st.get("updated_at", 0), st.get("stations_updated_at", 0)),
+                enabled=st.get("enabled", True), available=st.get("update_available"),
+                busy=bool(live.get("busy")), progress=live.get("progress", ""), error=live.get("error", "")))
+
+    def _set_guide_row(self, cid: str, values: dict[str, Any]) -> bool:
+        self._guide_row_state.setdefault(cid, {}).update(values)
+        self._refresh_guides_ui()
+        return False
+
+    def _guides_running(self) -> bool:
+        return self._guides_cancel_ev is not None
+
+    def _guides_check(self) -> None:
+        if self._guides_running():
+            return
+        cancel = self._guides_cancel_ev = threading.Event()
+        self._guides_section.set_busy(True, _("Checking for updates…"))
+        updater = self.guide_updater
+
+        def worker() -> str:
+            index = updater.fetch_index(cancel)
+            return _("List version {0} ({1})").format(index.version, index.generated or "?")
+
+        def done(result: Any, error: BaseException | None) -> None:
+            GLib.idle_add(self._guides_finished, result if error is None else self._guide_error_line(error))
+
+        run_in_background(worker, done)
+
+    def _guide_error_line(self, error: BaseException) -> str:
+        from .guides_section import error_text
+        code = error.code if isinstance(error, GuideError) else "offline"
+        return "" if code == "cancelled" else error_text(code)
+
+    def _guides_update(self, cids: list[str]) -> None:
+        if self._guides_running() or not cids:
+            return
+        cancel = self._guides_cancel_ev = threading.Event()
+        self._guides_section.set_busy(True, "")
+        updater = self.guide_updater
+        client = self.catalog_client
+        snapshot = list(self._all_stations)
+        for cid in cids:
+            self._guide_row_state[cid] = {"busy": False, "progress": "", "error": ""}
+
+        def post(cid: str, **values: Any) -> None:
+            GLib.idle_add(self._set_guide_row, cid, values)
+
+        def worker() -> str:
+            index, index_err = None, ""
+            try:
+                index = updater.fetch_index(cancel)
+            except GuideError as err:
+                index_err = err.code
+            for cid in cids:
+                if cancel.is_set():
+                    break
+                name = continent_name(cid)
+                post(cid, busy=True, progress=_("{0}: guide list…").format(name), error="")
+                err = index_err
+                if index is not None:
+                    try:
+                        updater.update(cid, index=index, cancel=cancel)
+                    except GuideError as e:
+                        err = e.code
+                if err == "cancelled" or cancel.is_set():
+                    post(cid, busy=False, progress="")
+                    break
+
+                def progress(done_n: int, total: int, cid: str = cid, name: str = name) -> None:
+                    post(cid, progress=_("{0}: stations {1}/{2}…").format(name, done_n, total))
+
+                fresh = client.fetch_continent(cid, progress=progress, cancel=cancel)
+                if fresh and not cancel.is_set():
+                    base, _fresh = client.load_cached_catalog(allow_stale=True)
+                    merged = merge_continent(base or snapshot, fresh, cid)
+                    client.save_cached_catalog(merged)
+                    try:
+                        updater.mark_stations_updated(cid)
+                    except GuideError:
+                        pass
+                    GLib.idle_add(self._on_catalog_loaded, merge_stations(merged, build_seed_stations()),
+                                  _("Live directory"), False, False)
+                elif not cancel.is_set():
+                    err = err or "stations"
+                post(cid, busy=False, progress="", error=err)
+            return ""
+
+        def done(_result: Any, error: BaseException | None) -> None:
+            GLib.idle_add(self._guides_finished, "" if error is None else self._guide_error_line(error))
+
+        run_in_background(worker, done)
+
+    def _guides_finished(self, text: str) -> bool:
+        self._guides_cancel_ev = None
+        for state in self._guide_row_state.values():
+            state["busy"] = False
+            state["progress"] = ""
+        if getattr(self, "_guides_section", None) is not None:
+            self._guides_section.set_busy(False, text)
+        self._refresh_guides_ui()
+        return False
+
+    def _guides_cancel(self) -> None:
+        if self._guides_cancel_ev is not None:
+            self._guides_cancel_ev.set()
+            if getattr(self, "_guides_section", None) is not None:
+                self._guides_section.set_busy(True, _("Cancelling…"))
+
+    def _guides_toggle(self, cid: str, enabled: bool) -> None:
+        try:
+            self.guide_updater.set_enabled(cid, enabled)
+        except GuideError:
+            self._show_toast(_("The list could not be saved."))
+        self._refresh_guides_ui()
 
     def _select_category(self, category_id: str) -> None:
         self._active_category = category_from_id(category_id).id

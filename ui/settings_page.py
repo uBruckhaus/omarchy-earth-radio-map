@@ -40,6 +40,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         on_refresh_catalog: Callable[[], None],
         on_sync_maprisma: Callable[[], None] | None = None,
         on_refresh_ai_helpers: Callable[[], None] | None = None,
+        guides_section: Gtk.Widget | None = None,
     ) -> None:
         super().__init__()
         self.set_vexpand(True)
@@ -193,6 +194,10 @@ class SettingsPage(Gtk.ScrolledWindow):
         note.set_xalign(0.0)
         card_dir.append(note)
         outer.append(card_dir)
+
+        # Card 3b: Programme guides & stations per continent (ui/guides_section.py)
+        if guides_section is not None:
+            outer.append(guides_section)
 
         # Card 4: AI
         card_ai = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)

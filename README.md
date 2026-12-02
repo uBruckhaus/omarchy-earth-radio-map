@@ -20,6 +20,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - The **Schedule** page (also `earth-radio-map-toggle --page schedule`) lists every start under Today / Tomorrow / Later / Off & past with repeat and stop badges, an on/off switch, Edit and Delete (with Undo), plus **Pause all**.
   - Starts also work while the window is closed or the app is not running: a systemd user timer starts the app hidden at the time (see *Maintainer notes*). A sleeping PC is not woken. A start up to 10 minutes late still plays (longer while a planned stop or programme is still ahead), otherwise it is marked **Missed** with one desktop notification; a stream that fails after resume is retried three times (5 s apart). When the app was started only for the schedule and you never opened it, it quits after the planned stop.
   - **Programme…** shows the station's programme guide where one is known (141 public stations of seven providers, see *Programme guides* below, plus AzuraCast stations that publish a schedule): day chips (today and up to a week ahead), a **Now** card with progress, earlier programmes on request, and every upcoming programme with a two-line description (click for all) and a clock button that schedules a start at its beginning (click again to remove it). **Stop when the programme ends** (off by default) gives such a start the programme's length as its stop time. **Refresh** loads the guide again; stations without a guide keep **Schedule a start…** and **Open website**. The source line (“Programme data: ARD (WDR)”) is always shown.
+  - **Settings › Programme guides & stations**: one row per continent with its station count, how many have a programme guide, when it was updated (or “Update available” after **Check for updates**), a switch for that continent's guides and **Update** (progress and Cancel), plus **Update all**. An update downloads the developer-signed guide list of that continent and reloads its stations from Radio Browser (see *Guide list updates* below). The maintainer tools are in `tools/guides/` (`mkguides.py` splits the registry by continent, `sign-guides.sh` signs the index).
 - **Ask AI (`Ctrl+0`)**:
   - Built on the shared `plugin_ai.py` runner (vendored) supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and free local LLMs (**Ollama**, **llama-server**, **LM Studio**).
   - Five modes: **Topics scout**, **Station finder**, **Now playing** (automatically attaches sanitized active station, ICY song, or on-demand episode context), **Listening briefing** and **Programme & schedule**.
@@ -156,6 +157,25 @@ links (station homepage, episode page, song look-up) open in your browser only w
   answers 6 h, an AzuraCast station without a schedule 7 days; at most 64 stations / 4 MiB) and requested with a
   neutral user agent (`EarthRadioMap/0.7 (programme guide)`). A provider can be switched off by removing its
   block from the registry.
+- **Guide list updates** (**Settings › Programme guides & stations**, `radio/guides.py`), only when you click
+  **Check for updates**, **Update all** or a continent's **Update**, never in the background:
+  - `raw.githubusercontent.com/uBruckhaus/omarchy-earth-radio-map/main/guides/` only (no redirects):
+    `index.json` (≤ 64 KiB), `index.json.sig` (≤ 4 KiB) and `<continent>.json` (≤ 1 MiB) for Europe, North
+    America, South America, Asia, Africa and Oceania.
+  - The index is signed by the developer (`ssh-keygen -Y sign -n radio-guides`, principal `guides@radio`,
+    Ed25519 key `SHA256:2r1zaEzpkQejNBRNSf4w5KL39N77YfaGpmzvGC1KiOo` built into the app) and checked with
+    `ssh-keygen -Y verify` before anything is used; each continent file must match its sha256 in the signed
+    index. An index older than the installed one, an unknown format, a bad signature or hash changes nothing
+    (the message says why); without `ssh-keygen` (OpenSSH) updates are unavailable.
+  - The lists are data only (guide addresses in the registry format above), never code, and are checked as
+    strictly as the bundled registry: only the known provider types, hosts must be public DNS names, every URL
+    https on its provider's hosts without user info or another port, at most 2,000 stations and 50 providers
+    per file; unknown providers, fields or stations of another continent are dropped.
+  - An installed continent replaces the bundled guides of that continent; switching a continent off removes
+    its programme guides. The bundled list stays the fallback.
+  - The same Update also reloads that continent's stations from **Radio Browser** (above), country by country
+    (`/json/stations/bycountrycodeexact/<CC>`, at most 60 countries and 250 stations each, with progress and
+    Cancel), replacing only that continent's stations in the station cache.
 - **Ask AI (`plugin_ai.py`)**: runs your chosen installed AI agent in its no-tools or read-only mode (no shell, an
   empty temporary folder, minimal environment) or talks to your local LLM server (`Ollama`, `llama-server`, `LM Studio`) over loopback HTTP only
   after verifying socket ownership. No URLs returned by AI are ever parsed or opened; action chips only run real
@@ -183,6 +203,9 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   - `$XDG_CACHE_HOME/omarchy-earth-radio-map/programme_cache.json` (`radio/programme.py` → `ProgrammeService`):
     programme guide files as parsed items (title ≤ 200, description ≤ 600 characters, at most 400 items per file),
     least recently used stations dropped beyond 64 stations or 4 MiB.
+  - `~/.config/omarchy/earth-radio-map/guides/` (0700, `radio/guides.py` → `GuideUpdater`): the verified
+    `<continent>.json` files and `state.json` (list version, per continent the installed sha256, update times
+    and the on/off switch); an installed file whose bytes no longer match the recorded sha256 is ignored.
   - `$XDG_CONFIG_HOME/systemd/user/omarchy-earth-radio-map-schedule.service` and `.timer` (`radio/schedules.py` →
     `TimerSync.sync()`), only while a scheduled start is waiting and only for the installed plugin (a copy outside
     `~/.config/omarchy/plugins/` never writes them), see *Service management*.
@@ -236,6 +259,9 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     guides (marked as untrusted data); never files or paths. Local LLM servers get the answer form as a JSON
     schema (`response_format` for llama-server and LM Studio, `format` for Ollama, temperature 0). The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
+  - `ssh-keygen -Y verify` (`radio/guides.py` → `verify_signature()`), only after you click Check / Update in
+    *Programme guides & stations*: fixed argv (no shell), the index on stdin, the signature and a one-line
+    allowed-signers file in a private temporary folder, `PATH=/usr/bin:/bin`, 10 s.
   - `notify-send` (`radio/notify.py`, argv after `--`, text stripped of control characters and `<>&` escaped) for
     “Scheduled start: …”, “Missed scheduled start: … at …” (one per check) and “Scheduled start failed: …” while
     the window is hidden; a scheduled start never shows or raises the window.

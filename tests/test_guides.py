@@ -387,3 +387,35 @@ class StationRefreshTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SectionTextTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            from ui import guides_section
+        except (ImportError, ValueError):  # pragma: no cover - GTK 4 missing
+            self.skipTest("GTK 4 not available")
+        self.gs = guides_section
+        from radio.i18n import set_language
+        set_language("en")
+        self.addCleanup(set_language, "en")
+
+    def test_row_texts(self):
+        Row = self.gs.ContinentRow
+        self.assertEqual(self.gs.counts_text(Row("europe", 1200, 139)), "1200 stations · 139 with programme guide")
+        self.assertEqual(self.gs.counts_text(Row("europe", 1200, 139, enabled=False)), "1200 stations · guides off")
+        self.assertEqual(self.gs.status_text(Row("asia")), "Never updated")
+        self.assertEqual(self.gs.status_text(Row("asia", available=True)), "Update available")
+        self.assertEqual(self.gs.status_text(Row("asia", busy=True, progress="Asia: stations 3/53…")),
+                         "Asia: stations 3/53…")
+        self.assertTrue(self.gs.status_text(Row("asia", updated_at=1796248800)).startswith("Updated "))
+        self.assertEqual(self.gs.continent_name("north_america"), "North America")
+
+    def test_every_error_code_has_a_translated_text(self):
+        from radio.i18n import set_language
+        codes = {"offline", "http", "signature", "no_ssh_keygen", "format", "rollback", "hash", "invalid", "missing",
+                 "storage", "stations"}
+        self.assertEqual(codes, set(self.gs.ERROR_TEXTS))
+        set_language("de")
+        self.assertEqual(self.gs.error_text("signature"), "Die Signatur der Liste ist ungültig: nichts wurde geändert.")
+        self.assertEqual(self.gs.error_text(""), "")

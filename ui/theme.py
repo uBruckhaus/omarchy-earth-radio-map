@@ -699,6 +699,10 @@ class ThemeManager:
             color: {red_readable};
             border-color: {red};
         }}
+        .erm-error-text {{
+            color: {red_readable};
+            font-size: 12px;
+        }}
         progressbar.erm-ask-progress > trough {{
             min-height: 3px;
             background-color: {surface_alt};
