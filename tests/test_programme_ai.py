@@ -342,8 +342,34 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(entry.duration_min, hit.item.duration_min)
         self.assertEqual(entry.next_fire_epoch, hit.item.start_utc)
 
+    def test_unknown_station_or_reference_never_touches_other_starts(self):
+        dlf = self.ask("Starte morgen um 7 Uhr Deutschlandfunk").entry
+        for text in ("Move the Radio Paradiso start to 9", "Delete Radio Paradiso tomorrow",
+                     "Verschiebe den Morning-News-Start auf 9 Uhr", "Lösche den Radio Paradiso Start morgen um 7"):
+            with self.subTest(text=text):
+                self.assertIn(self.ask(text).kind, ("nothing", "no_station", "unclear"))
+                self.assertEqual(self.store.get(dlf.id).next_fire_epoch, epoch("2026-12-03T06:00:00Z"))
+        base = {k: None for k in FIELDS}
+        for obj in (base | {"intent": "modify_schedule", "stations": ["Radio Paradiso"], "time_from": "09:00",
+                            "schedule_ref": "Radio Paradiso start"},
+                    base | {"intent": "delete_schedule", "stations": ["Radio Paradiso"], "day_from": "2026-12-03",
+                            "day_to": "2026-12-03"},
+                    base | {"intent": "modify_schedule", "time_from": "09:00", "schedule_ref": "the Morning News start"}):
+            with self.subTest(ai=obj):
+                self.ctx.runner, self.ctx.helper_id = FakeRunner([obj]), "fake"
+                self.assertEqual(self.ask("…").kind, "nothing")
+                self.assertEqual(self.store.get(dlf.id).next_fire_epoch, epoch("2026-12-03T06:00:00Z"))
+        self.ctx.runner = self.ctx.helper_id = None
+        self.assertEqual(self.ask("Lösche den Start morgen um 7").kind, "deleted")
+
     def test_unclear(self):
         self.assertEqual(self.ask("Tell me a joke").kind, "unclear")
+
+
+class ReadmeTest(unittest.TestCase):
+    def test_readme_says_when_the_tab_shows_without_a_helper(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Ask AI: Always on", readme)
 
 
 class RankingTest(unittest.TestCase):

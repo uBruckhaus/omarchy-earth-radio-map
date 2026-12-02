@@ -6,7 +6,9 @@ from __future__ import annotations
 import datetime as dt
 import os
 import sys
+import inspect
 import tempfile
+from types import SimpleNamespace
 import time
 import unittest
 from pathlib import Path
@@ -172,12 +174,18 @@ class FakeApp:
         self._sched_cold = False
         self._window_ever_shown = False
         self._window_visible = False
+        self._sched_quit_id = 0
+        self._timer_sync_id = 0
+        self._timer_sync_busy = False
+        self._timer_sync_again = False
 
     def _play_station(self, st, *, scheduled=False):
         self.calls.append(("play", st.uuid, scheduled))
 
-    def _notify_or_toast(self, msg):
+    def _notify_or_toast(self, msg, *, wait=False):
         self.calls.append(("notify", msg))
+        if wait:
+            self.calls.append(("notify_wait", msg))
 
     def _quit_completely(self):
         self.calls.append(("quit",))
@@ -200,7 +208,7 @@ class FakeApp:
 if appmod is not None:
     for _name in ("_run_scheduled", "_fire_scheduled", "_arm_scheduled_stop", "_cancel_scheduled_play",
                   "_watch_scheduled_snapshot", "_retry_scheduled", "_scheduled_failed", "_handle_args",
-                  "_sync_timer_now"):
+                  "_sync_timer_now", "_quit_when_idle", "_cancel_quit_when_idle", "_flush_timer_sync"):
         setattr(FakeApp, _name, getattr(appmod.EarthRadioApp, _name))
 
 
@@ -322,6 +330,71 @@ class TestAppDispatcher(unittest.TestCase):
         self.app._cancel_scheduled_play()
         self.assertFalse(self.app._sched_autostop)
         self.assertIn(("cancel_sleep", True), self.app.calls)
+
+
+    # agy round 1
+
+    def test_delayed_quit_does_not_kill_a_back_to_back_start(self) -> None:
+        self.app._sched_cold = True
+        self.app._quit_when_idle(500)
+        quit_cb = [t for t in self.timeouts if t[0] == 500][-1]
+        self._due(0, station=station("wdr", "WDR 5"))
+        self.app._run_scheduled(cold=False, lookahead=0)       # the next start fires within those 500 ms
+        self.assertIn(("play", "wdr", True), self.app.calls)
+        quit_cb[1](*quit_cb[2])
+        self.assertNotIn(("quit",), self.app.calls)
+        self.app._sched_watch = None
+        self.app._quit_when_idle(500)
+        self.app._window_ever_shown = True                      # opened from the bar meanwhile
+        cb = [t for t in self.timeouts if t[0] == 500][-1]
+        cb[1](*cb[2])
+        self.assertNotIn(("quit",), self.app.calls)
+        self.app._window_ever_shown = False
+        self.app._quit_when_idle(500)
+        cb = [t for t in self.timeouts if t[0] == 500][-1]
+        cb[1](*cb[2])
+        self.assertIn(("quit",), self.app.calls)
+
+    def test_quit_flushes_a_pending_timer_sync(self) -> None:
+        self._due(3600)
+        self.app._timer_sync_id = 5                              # debounced sync not run yet
+        self.app._flush_timer_sync()
+        self.assertTrue((self.units / schedules.TIMER_UNIT).exists())
+        self.assertEqual(self.app._timer_sync_id, 0)
+        src = inspect.getsource(appmod.EarthRadioApp._quit_completely)
+        self.assertLess(src.index("_flush_timer_sync()"), src.index("_stop_schedule_watch()"))
+
+    def test_same_station_playing_still_takes_the_new_stop_time(self) -> None:
+        self._due(0, duration_min=30)
+        self.app._last_snapshot = PlaybackSnapshot(status="playing", station=station())
+        self.app._run_scheduled(cold=False, lookahead=0)
+        self.assertFalse([c for c in self.app.calls if c[0] == "play"])
+        self.assertTrue(self.app._sched_autostop)
+        self.assertTrue([t for t in self.timeouts if t[0] == 1])
+        self._due(0, station=station())                          # an open-ended start ends the earlier stop
+        self.app._run_scheduled(cold=False, lookahead=0)
+        self.assertFalse(self.app._sched_autostop)
+        self.assertIn(("cancel_sleep", True), self.app.calls)
+
+    def test_cold_missed_only_waits_for_the_notification(self) -> None:
+        self._due(-3600)
+        self.app._run_scheduled(cold=True)
+        self.assertTrue([c for c in self.app.calls if c[0] == "notify_wait"])
+        self.assertIn(("quit",), self.app.calls)
+
+    def test_cancel_while_the_programme_worker_runs_stays_cancelling(self) -> None:
+        import threading as _th
+        states = []
+        fake = SimpleNamespace(
+            _programme_cancel=_th.Event(), _ask_ai_gen=0, _ask_cancelling=False,
+            _ask_runner=SimpleNamespace(busy=False, cancel=lambda: None),
+            _ask_worker_thread=SimpleNamespace(is_alive=lambda: True),
+            _ask_ai_view=SimpleNamespace(set_running=lambda r, cancelling=False: states.append((r, cancelling))))
+        appmod.EarthRadioApp._on_ask_ai_cancel(fake)
+        self.assertTrue(fake._programme_cancel.is_set())
+        self.assertTrue(fake._ask_cancelling)
+        self.assertEqual(states, [(True, True)])
+        self.assertIn("_programme_cancel", inspect.getsource(appmod.EarthRadioApp._shutdown_ask_ai))
 
 
 if __name__ == "__main__":

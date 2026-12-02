@@ -301,6 +301,24 @@ today tomorrow morning evening afternoon night overnight weekend weekends week d
 which programme programmes program programs playing play start give tell please there's my i can you get
 """.split())
 _STOP_WEEKDAYS = frozenset(set(_WEEKDAYS) | {w + "s" for w in _WEEKDAYS})
+_REF_GENERIC = frozenset({"start", "starts", "starte", "starten", "startet", "geplant", "geplanten", "geplante",
+                          "scheduled", "schedule", "loesche", "losche", "delete", "remove", "entferne", "move",
+                          "verschiebe", "change", "aendere", "andere", "mach", "make", "let", "stop", "stopp"})
+
+
+def ref_words(text: str) -> list[str]:
+    """The words of a station or schedule reference that can name an entry (no days, times, filler)."""
+    out = []
+    for raw in re.split(r"[^\w]+", text or ""):
+        w = _kfold(raw)
+        if len(w) < 3 or w.isdigit() or fold_de(raw) in _STOP or w in _STOP or w in _STOP_WEEKDAYS:
+            continue
+        if w in _REF_GENERIC or fold_de(raw) in _REF_GENERIC:
+            continue
+        out.append(w)
+    return out
+
+
 # keyword equivalents DE <-> EN (SPEC: add the other language's word when known)
 _EQUIV = {
     "wissenschaft": "science", "science": "wissenschaft", "nachrichten": "news", "news": "nachrichten",
@@ -689,6 +707,10 @@ def parse_request(text: str, now: _dt.datetime, index: StationIndex | None = Non
             m = re.search(r"\b(?:start|termin|schedule|wecker)\w*\s+(.+)$", low, re.IGNORECASE)
             if m:
                 ref = m.group(1).strip(" ?.!")
+            # "den Morning-News-Start": the words before "start" name the entry
+            before = re.search(r"^(.*?)[\s-]*(?:start|termin|schedule|wecker)", text, re.IGNORECASE)
+            if before and ref_words(before.group(1)):
+                ref = " ".join(ref_words(before.group(1)))
         obj["schedule_ref"] = (ref or None) and ref[:120]
         if not explicit_today and day_from is None:
             obj["day_from"] = obj["day_to"] = None

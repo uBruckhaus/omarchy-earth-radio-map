@@ -103,3 +103,88 @@ class ProgrammeModelTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _Widget:
+    """Stand-in for a GTK widget (no display needed)."""
+
+    def __init__(self, visible=True, active=False):
+        self.visible, self.active, self.text, self.sensitive, self.label = visible, active, "", True, ""
+
+    def set_visible(self, v):
+        self.visible = v
+
+    def get_visible(self):
+        return self.visible
+
+    def set_text(self, t):
+        self.text = t
+
+    def set_sensitive(self, v):
+        self.sensitive = v
+
+    def set_label(self, t):
+        self.label = t
+
+    def set_active(self, v):
+        self.active = v
+
+    def get_active(self):
+        return self.active
+
+    def set_visible_child_name(self, name):
+        self.child = name
+
+
+@unittest.skipIf(ProgrammeModel is None, "GTK 4 not available")
+class AgyRound1UiTest(unittest.TestCase):
+    """agy round 1 Lows: guarded spin fields, unschedule errors, no source line without a guide, Undo/Edit."""
+
+    def test_schedule_editor_spin_fields_are_guarded(self):
+        import inspect
+        from ui.schedule_editor import ScheduleEditor
+        self.assertIn("guard_text_field(spin", inspect.getsource(ScheduleEditor._spin))
+
+    def test_unschedule_error_reverts_the_toggle(self):
+        from types import SimpleNamespace
+        from ui.programme_dialog import ProgrammeDialog
+        msgs, reverted = [], []
+
+        def fail(_it):
+            raise TimeoutError("lock")
+
+        fake = SimpleNamespace(_msg=_Widget(), _model=SimpleNamespace(unschedule=fail),
+                               _revert=lambda tog, active: reverted.append(active), _show_msg=msgs.append)
+        ProgrammeDialog._on_clock_toggled(fake, _Widget(active=False), object())
+        self.assertEqual(reverted, [True])
+        self.assertEqual(msgs, ["The schedule could not be saved."])
+
+    def test_no_guide_hides_the_source_line(self):
+        from types import SimpleNamespace
+        from radio.programme import DayGuide
+        from ui.programme_dialog import ProgrammeDialog
+        today = dt.date(2026, 12, 2)
+        fake = SimpleNamespace(_closed=False, _gen=1, _refresh_btn=_Widget(), _guide=None, _day=today,
+                               _model=SimpleNamespace(days=lambda g: [], today=lambda: today,
+                                                      source=SimpleNamespace(source_label="AzuraCast (x)")),
+                               _rebuild_days=lambda: None, _stack=_Widget(), _day_row=_Widget(),
+                               _stop_check=_Widget(), _source_lbl=_Widget(visible=True), _render=lambda: None,
+                               _ensure_tick=lambda: None)
+        ProgrammeDialog._loaded(fake, 1, DayGuide("none", [], "AzuraCast (x)", 1, ""), None)
+        self.assertEqual(fake._stack.child, "none")
+        self.assertFalse(fake._source_lbl.visible)
+
+    def test_undo_of_a_new_start_disables_edit(self):
+        from types import SimpleNamespace
+        from ui.programme_answer import _undo_clicked
+        undo, edit = _Widget(), _Widget()
+        _undo_clicked(undo, object(), SimpleNamespace(undo_answer=lambda a: True), disable=[edit])
+        self.assertFalse(undo.sensitive)
+        self.assertFalse(edit.sensitive)
+        self.assertIn("disable=[edit] if kind == \"scheduled\"",
+                      (ROOT / "ui" / "programme_answer.py").read_text(encoding="utf-8"))
+
+    def test_bar_widget_epoch_is_not_a_32_bit_int(self):
+        qml = (ROOT / "BarWidget.qml").read_text(encoding="utf-8")
+        self.assertIn("property double schedNextEpoch", qml)
+        self.assertNotIn("property int schedNextEpoch", qml)

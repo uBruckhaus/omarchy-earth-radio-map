@@ -314,6 +314,7 @@ class ScheduleEditor(Gtk.Window):
     def _spin(self, lo: int, hi: int, value: int, *, pad: bool = True,
               on_change: Callable[[], None] | None = None) -> Gtk.SpinButton:
         spin = Gtk.SpinButton.new_with_range(lo, hi, 1)
+        guard_text_field(spin, max_length=4)    # bounded paste, no drop target (like every other field)
         spin.set_value(value)
         spin.set_numeric(True)
         spin.set_width_chars(3 if not pad else 2)

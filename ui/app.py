@@ -198,6 +198,7 @@ class EarthRadioApp(Gtk.Application):
         self._timer_sync_id: int = 0
         self._timer_sync_busy: bool = False
         self._timer_sync_again: bool = False
+        self._sched_quit_id: int = 0         # delayed quit of a hidden schedule-only process
         self._last_schedule_sig: tuple = ()
         self._last_snapshot: PlaybackSnapshot = self.player.snapshot()
         self._starttime = pidfile.process_starttime(os.getpid())
@@ -975,6 +976,7 @@ class EarthRadioApp(Gtk.Application):
             return
         self._window_visible = True
         self._window_ever_shown = True
+        self._cancel_quit_when_idle()
         self._window.set_visible(True)
         self._window.present()
         self._sync_view_tickers()
@@ -1010,6 +1012,7 @@ class EarthRadioApp(Gtk.Application):
         self._window_visible = False
         self._cancel_sleep_timer(restore_volume=False)
         self._stop_scan_mode()
+        self._flush_timer_sync()
         self._stop_schedule_watch()
         self._shutdown_ask_ai()
         self._sync_view_tickers()
@@ -1676,7 +1679,7 @@ class EarthRadioApp(Gtk.Application):
                 self._show_toast(_("Scheduled stop"))
                 if self._sched_cold and not self._window_ever_shown:
                     # started hidden by a schedule and never opened: nothing left to do
-                    GLib.timeout_add(500, lambda: (self._quit_completely(), False)[1])
+                    self._quit_when_idle(500)
             else:
                 self._show_toast(_("Sleep timer finished"))
             return False
@@ -1719,6 +1722,7 @@ class EarthRadioApp(Gtk.Application):
         return True
 
     def _play_station(self, station: RadioStation, *, scheduled: bool = False) -> None:
+        self._cancel_quit_when_idle()
         if not scheduled:
             self._cancel_scheduled_play()   # a station the user picks ends a schedule's watch and auto-stop
         self.last_station_store.save(station)
@@ -2749,7 +2753,9 @@ class EarthRadioApp(Gtk.Application):
             cancel.set()
         self._ask_ai_gen += 1
         self._ask_runner.cancel()
-        if self._ask_runner.busy:
+        worker = self._ask_worker_thread
+        if self._ask_runner.busy or (worker is not None and worker.is_alive()):
+            # the worker (an AI call or a guide download) ends on its own soon; Ask comes back then
             self._ask_cancelling = True
             if self._ask_ai_view is not None:
                 self._ask_ai_view.set_running(True, cancelling=True)
@@ -2785,6 +2791,9 @@ class EarthRadioApp(Gtk.Application):
 
     def _shutdown_ask_ai(self) -> None:
         """Cancel any active Ask, wait briefly for worker cleanup, then release loaded local models."""
+        cancel = getattr(self, "_programme_cancel", None)
+        if cancel is not None:
+            cancel.set()
         self._ask_ai_gen += 1
         self._ask_runner.cancel()
         if self._ask_ai_view is not None:
@@ -3086,7 +3095,8 @@ class EarthRadioApp(Gtk.Application):
             )
             if len(result.missed) > 1:
                 msg = f"{msg} (+{len(result.missed) - 1})"
-            self._notify_or_toast(msg)
+            # a cold run that starts nothing quits at once: deliver the notification first
+            self._notify_or_toast(msg, wait=cold and result.fire is None and not self._window_ever_shown)
         if result.fire is not None:
             self._fire_scheduled(result.fire, result.stop_at)
         if cold:
@@ -3098,13 +3108,21 @@ class EarthRadioApp(Gtk.Application):
     def _fire_scheduled(self, entry: ScheduleEntry, stop_at: int) -> None:
         st = entry.station
         snap = self._last_snapshot
+        self._cancel_quit_when_idle()
         if (
             not snap.is_on_demand
             and snap.station is not None
             and snap.station.uuid == st.uuid
             and snap.status in ("playing", "connecting", "buffering")
         ):
-            return   # that station is already on: nothing to do
+            # that station is already on: keep playing, but this start's stop time replaces an earlier one
+            remaining = stop_at - int(time.time()) if stop_at > 0 else 0
+            if remaining > 0:
+                self._arm_scheduled_stop(remaining)
+            elif self._sched_autostop:
+                self._sched_autostop = False
+                self._cancel_sleep_timer(restore_volume=True)
+            return
         self._cancel_scheduled_play()
         self._play_station(st, scheduled=True)
         self._sched_watch = {"id": entry.id, "station": st, "attempts": 0, "retry_id": 0}
@@ -3164,14 +3182,36 @@ class EarthRadioApp(Gtk.Application):
             self._cancel_sleep_timer(restore_volume=True)
         self._notify_or_toast(_("Scheduled start failed: {0}").format(watch["station"].display_name))
         if self._sched_cold and not self._window_ever_shown:
-            GLib.timeout_add(1500, lambda: (self._quit_completely(), False)[1])
+            self._quit_when_idle(1500)
 
-    def _notify_or_toast(self, message: str) -> None:
-        """A toast while the window is shown, else one desktop notification (the window is never raised)."""
+    def _quit_when_idle(self, delay_ms: int) -> None:
+        """Quit a hidden schedule-only process after ``delay_ms`` unless by then the window was shown, a station
+        plays or another scheduled start is being watched (a back-to-back start fired in between)."""
+        if self._sched_quit_id:
+            GLib.source_remove(self._sched_quit_id)
+
+        def check() -> bool:
+            self._sched_quit_id = 0
+            snap = self._last_snapshot
+            busy = snap.status in ("playing", "connecting", "buffering") or self._sched_watch is not None
+            if self._sched_cold and not self._window_ever_shown and not busy:
+                self._quit_completely()
+            return False
+
+        self._sched_quit_id = GLib.timeout_add(delay_ms, check)
+
+    def _cancel_quit_when_idle(self) -> None:
+        if self._sched_quit_id:
+            GLib.source_remove(self._sched_quit_id)
+            self._sched_quit_id = 0
+
+    def _notify_or_toast(self, message: str, *, wait: bool = False) -> None:
+        """A toast while the window is shown, else one desktop notification (the window is never raised).
+        ``wait``: deliver it before returning (the process is about to quit)."""
         if self._window_visible:
             self._show_toast(message, 3500)
         else:
-            notify.send(message)
+            notify.send(message, background=not wait)
 
     # systemd user timer (static service + the earliest start), off the GTK thread
 
@@ -3205,6 +3245,17 @@ class EarthRadioApp(Gtk.Application):
             self._timer_sync_again = False
             self._request_timer_sync()
         return False
+
+    def _flush_timer_sync(self) -> None:
+        """On quit: a debounced or queued timer sync runs now (a running one finishes first: TimerSync locks),
+        so a start saved just before quitting still wakes the app and a deleted one does not."""
+        pending = bool(self._timer_sync_id) or self._timer_sync_busy or self._timer_sync_again
+        if self._timer_sync_id:
+            GLib.source_remove(self._timer_sync_id)
+            self._timer_sync_id = 0
+        self._timer_sync_again = False
+        if pending:
+            self._sync_timer_now()
 
     def _sync_timer_now(self) -> None:
         if not self._timer_sync.enabled:

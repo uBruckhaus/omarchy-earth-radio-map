@@ -47,7 +47,7 @@ from .schedules import (
 from .station import RadioStation, is_safe_stream_url, sanitize_text
 from .when_parser import (
     DAY_CODES, FIELDS, INTENTS, REPEATS, ParseFacts, Resolved, StationIndex, calendar_table, cross_check,
-    parse_request, resolve,
+    parse_request, ref_words as _ref_words, resolve,
 )
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "data" / "intent_schema.json"
@@ -525,13 +525,18 @@ def entry_matches(entry: ScheduleEntry, res: Resolved, tz: _dt.tzinfo, station_k
                   ) -> bool:
     """delete/modify/list filters: station (keys or the schedule_ref words), day, time."""
     f = res.fields
+    name = fold(entry.station.display_name + " " + entry.label)
     if res.station_keys:
         if station_key_of(entry.station) not in res.station_keys:
             return False
-    elif f.get("schedule_ref") and res.intent != "list_schedules" and not (f.get("day_from") or f.get("time_from")):
-        ref = fold(f["schedule_ref"])
-        name = fold(entry.station.display_name + " " + entry.label)
-        if not any(w in name for w in ref.split() if len(w) >= 3):
+    elif res.station_keys is not None:
+        # a station was named that the app does not know: only entries whose name has its words
+        words = _ref_words(" ".join(f.get("stations") or []) or f.get("schedule_ref") or "")
+        if not words or not any(w in name for w in words):
+            return False
+    elif f.get("schedule_ref") and res.intent != "list_schedules":
+        words = _ref_words(f["schedule_ref"])
+        if words and not any(w in name for w in words):
             return False
     fire = entry.next_fire_epoch or entry.recurrence.start_at
     local = _dt.datetime.fromtimestamp(fire, tz) if fire else None

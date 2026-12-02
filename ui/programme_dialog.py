@@ -379,12 +379,13 @@ class ProgrammeDialog(Gtk.Window):
         elif guide.state == "none" and self._day == self._model.today():
             self._day_row.set_visible(False)
             self._stop_check.set_visible(False)
+            self._source_lbl.set_visible(False)     # nothing shown, so no source either
             self._stack.set_visible_child_name("none")
         elif not guide.items:
             self._stack.set_visible_child_name("empty")
         else:
             self._render()
-        if guide.source_label:
+        if guide.source_label and self._source_lbl.get_visible():
             self._source_lbl.set_text(source_line(guide.source_label))
         self._ensure_tick()
 
@@ -535,7 +536,11 @@ class ProgrammeDialog(Gtk.Window):
             if self._on_scheduled is not None:
                 self._on_scheduled(entry)
         else:
-            self._model.unschedule(it)
+            try:
+                self._model.unschedule(it)
+            except OSError:
+                self._revert(tog, True)
+                self._show_msg(_("The schedule could not be saved."))
 
     @staticmethod
     def _revert(tog: Gtk.ToggleButton, active: bool) -> None:

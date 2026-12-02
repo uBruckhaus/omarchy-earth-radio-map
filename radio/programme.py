@@ -126,6 +126,9 @@ def clean_text(value: Any, cap: int, *, multiline: bool = False) -> str:
     text = _BLOCK_TAG_RE.sub("\n", text)
     text = _TAG_RE.sub("", text)
     text = html.unescape(text)
+    # escaped markup ("&lt;img src=…&gt;", common in JSON feeds) must not come back as markup
+    text = _BLOCK_TAG_RE.sub("\n", text)
+    text = _TAG_RE.sub("", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     out = []
     for ch in text:

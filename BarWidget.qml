@@ -40,7 +40,7 @@ BarWidget {
   property string red: "#e06c75"
   property string yellow: ""
   property int schedPending: 0
-  property int schedNextEpoch: 0
+  property double schedNextEpoch: 0   // epoch seconds: past 2038 for an int
   property string schedNextName: ""
 
   implicitWidth: button.implicitWidth

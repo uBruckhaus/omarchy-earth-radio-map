@@ -480,8 +480,11 @@ def should_fire(entry: ScheduleEntry, now: int) -> bool:
         ok = True
     if not ok and entry.duration_min > 0 and now < nf + entry.duration_min * 60 - END_MARGIN_SEC:
         ok = True
-    if ok and entry.duration_min > 0 and nf + entry.duration_min * 60 - now < END_MARGIN_SEC:
-        ok = False   # a planned stop less than a minute away: nothing left worth starting
+    # a planned stop less than a minute away: nothing left worth starting (half the length for 1-minute starts,
+    # so a start that is a few seconds late still plays)
+    margin = min(END_MARGIN_SEC, entry.duration_min * 30)
+    if ok and entry.duration_min > 0 and nf + entry.duration_min * 60 - now < margin:
+        ok = False
     return ok
 
 
@@ -832,6 +835,10 @@ class ScheduleStore:
             out: dict[str, int] = {}
             for e in doc.entries:
                 if e.enabled and e.recurrence.is_repeating and (e.next_fire_epoch > now or e.next_fire_epoch == 0):
+                    if e.next_fire_epoch and e.recurrence.next_after(e.next_fire_epoch - 1, tz) == e.next_fire_epoch:
+                        # still an occurrence in this zone: keep it (the dispatcher may have advanced it past
+                        # a start it skipped or played a few seconds early; pulling it back would fire again)
+                        continue
                     nxt = e.recurrence.next_after(now, tz)
                     if nxt != e.next_fire_epoch:
                         out[e.id] = nxt

@@ -107,9 +107,11 @@ def build_card(ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActio
         _assumed(box, ans)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         undo = _button(_("Undo"), lambda: None)
-        undo.connect("clicked", lambda b: _undo_clicked(b, ans, actions))
+        edit = _button(_("Edit"), lambda: actions.edit_entry(ans.entry))
+        # an undone new start is gone: nothing left to edit
+        undo.connect("clicked", lambda b: _undo_clicked(b, ans, actions, disable=[edit] if kind == "scheduled" else []))
         row.append(undo)
-        row.append(_button(_("Edit"), lambda: actions.edit_entry(ans.entry)))
+        row.append(edit)
         row.append(_button(_("Open schedule"), actions.open_schedule))
         box.append(row)
     elif kind == "list":
@@ -156,10 +158,13 @@ def build_card(ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActio
     return box
 
 
-def _undo_clicked(btn: Gtk.Button, ans: ProgrammeAnswer, actions: ProgrammeCardActions) -> None:
+def _undo_clicked(btn: Gtk.Button, ans: ProgrammeAnswer, actions: ProgrammeCardActions, *,
+                  disable: list | tuple = ()) -> None:
     if actions.undo_answer(ans):
         btn.set_label(_("Undone"))
         btn.set_sensitive(False)
+        for other in disable:
+            other.set_sensitive(False)
 
 
 def _assumed(box: Gtk.Box, ans: ProgrammeAnswer) -> None:

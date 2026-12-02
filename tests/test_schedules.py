@@ -371,6 +371,32 @@ class TestDispatcher(StoreCase):
         self._write(e2)
         self.assertEqual([m.id for m in self.store.claim_due().missed], [e2.id])
 
+    def test_one_minute_start_a_few_seconds_late_still_plays(self) -> None:
+        e = self._entry(-5, duration_min=1)
+        self._write(e)
+        self.assertEqual(self.store.claim_due().fire.id, e.id)
+        gone = self._entry(-40, duration_min=1)          # less than half of its minute left
+        self._write(gone)
+        self.assertEqual([m.id for m in self.store.claim_due().missed], [gone.id])
+
+    def test_skipped_repeat_is_not_pulled_back_by_refresh(self) -> None:
+        # a one-shot and a daily repeat at the same minute, dispatched 15 s early by the timer
+        self.clock.now = utc(2026, 12, 3, 5, 59, 45)            # Berlin 06:59:45
+        start = utc(2026, 12, 3, 6, 0, 0)
+        once = ScheduleEntry(id=schedules.new_entry_id(), station=station(), recurrence=Recurrence.once(start, BERLIN),
+                             next_fire_epoch=start, created_at=1)
+        daily_rec = Recurrence.repeating("daily", "07:00", tz=BERLIN)
+        daily = ScheduleEntry(id=schedules.new_entry_id(), station=station("wdr", "WDR 5"), recurrence=daily_rec,
+                              next_fire_epoch=start, created_at=2)
+        self._write(once, daily)
+        res = self.store.claim_due()
+        self.assertEqual((res.fire.id, [x.id for x in res.skipped]), (once.id, [daily.id]))
+        self.clock.now += 10                                      # the in-app check, still before 07:00
+        self.store.refresh_repeats()
+        self.assertEqual(self.store.get(daily.id).next_fire_epoch, utc(2026, 12, 4, 6, 0, 0))
+        self.clock.now = start
+        self.assertTrue(self.store.claim_due(lookahead=0).nothing)
+
     def test_duration_rules(self) -> None:
         e = self._entry(-1800, duration_min=60)
         self._write(e)
