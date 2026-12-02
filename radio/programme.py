@@ -899,6 +899,9 @@ class ProgrammeService:
                                         "items": [i.to_cache() for i in items]}
             self._dirty = True
 
+    def cache_ok_file(self, source: GuideSource, fdate: _dt.date) -> bool:
+        return self._cached(source, fdate) is not None
+
     def cache_ok(self, source: GuideSource, day: _dt.date) -> bool:
         """True when every file of ``day`` is cached and fresh (no request needed)."""
         return all(self._cached(source, d) is not None for d in self.file_dates(source, day))
