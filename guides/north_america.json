@@ -1,0 +1,620 @@
+{
+ "version": 1,
+ "generated": "2026-12-02",
+ "continent": "north_america",
+ "providers": {
+  "azuracast": {
+   "type": "azuracast",
+   "label": "AzuraCast",
+   "hosts": [],
+   "host_from": "stream_url",
+   "url_template": "https://{host}/api/station/{shortcode}/schedule",
+   "probe": {
+    "stream_path_regex": "^/listen/([A-Za-z0-9_-]{1,64})/",
+    "same_host_only": true
+   },
+   "file_timezone": "station",
+   "days_ahead": 1,
+   "terms": "Self-hosted AzuraCast installs expose their schedule publicly (no key). The allowed host is exactly the station's own https stream host; never follow redirects to another host. Mostly playlist blocks, rarely real shows; empty array is the common answer."
+  },
+  "npr_composer": {
+   "type": "npr_composer",
+   "label": "NPR Composer (US public radio)",
+   "hosts": [
+    "api.composer.nprstations.org"
+   ],
+   "url_template": "https://api.composer.nprstations.org/v1/widget/{ucs}/day?date={date_iso}&format=json",
+   "file_timezone": "station",
+   "days_ahead": 6,
+   "terms": "Public widget API behind the schedule widgets that NPR member stations embed on their own sites (no key). No published licence for third-party apps - needs Uwe's decision. Display only, unaltered, cached, source line 'Programme data: <station> via NPR Composer'. The ucs id is per station (found in the station's own schedule page: composer.nprstations.org/widgets/...?station=<ucs>). Times: use date + start_time/end_time as wall clock in params.timezone; IGNORE start_utc/end_utc (their offset label is the server's, e.g. 'GMT-0500 (EST)' for a Colorado station)."
+  }
+ },
+ "stations": [
+  {
+   "key": "azuracast_bgp_west_coast",
+   "names": [
+    "West Coast – G-Funk & Hip-Hop",
+    "West Coast"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "r.bgp.rodeo"
+    ],
+    "stream_path_contains": [
+     "/listen/west_coast/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "r.bgp.rodeo",
+    "shortcode": "west_coast",
+    "url": "https://r.bgp.rodeo/api/station/west_coast/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_euro_nation",
+   "names": [
+    "Euro Nation"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "azuracast.myautodj.com"
+    ],
+    "stream_path_contains": [
+     "/listen/euro_nation/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "azuracast.myautodj.com",
+    "shortcode": "euro_nation",
+    "url": "https://azuracast.myautodj.com/api/station/euro_nation/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_worksafe_sounds",
+   "names": [
+    "WorkSafe Sounds Radio"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "radio.worksafesounds.com"
+    ],
+    "stream_path_contains": [
+     "/listen/wss/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "radio.worksafesounds.com",
+    "shortcode": "wss",
+    "url": "https://radio.worksafesounds.com/api/station/wss/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 2
+   }
+  },
+  {
+   "key": "azuracast_kracradio_ambient",
+   "names": [
+    "KracRadio Ambient"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.kracradio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/ambient/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.kracradio.com",
+    "shortcode": "ambient",
+    "url": "https://stream.kracradio.com/api/station/ambient/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_kracradio_ebm",
+   "names": [
+    "KracRadio EBM Industrial"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.kracradio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/ebm_industrial/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.kracradio.com",
+    "shortcode": "ebm_industrial",
+    "url": "https://stream.kracradio.com/api/station/ebm_industrial/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_kracradio_franco",
+   "names": [
+    "KracRadio Francophonie"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.kracradio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/franco/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.kracradio.com",
+    "shortcode": "franco",
+    "url": "https://stream.kracradio.com/api/station/franco/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 4
+   }
+  },
+  {
+   "key": "azuracast_kracradio",
+   "names": [
+    "KracRadio"
+   ],
+   "country": "CA",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.kracradio.com"
+    ],
+    "stream_path_contains": [
+     "/listen/kracradio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.kracradio.com",
+    "shortcode": "kracradio",
+    "url": "https://stream.kracradio.com/api/station/kracradio/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 5
+   }
+  },
+  {
+   "key": "azuracast_cumbias_inmortales",
+   "names": [
+    "+Cumbias Inmortales Radio (MTY) - Online - www.cumbiasinmortales.com - Grupo Digital Retroland - Monterrey, Nuevo León",
+    "Cumbias Inmortales Radio"
+   ],
+   "country": "MX",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "panel.retrolandigital.com"
+    ],
+    "stream_path_contains": [
+     "/listen/cumbias_inmortales_radio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "panel.retrolandigital.com",
+    "shortcode": "cumbias_inmortales_radio",
+    "url": "https://panel.retrolandigital.com/api/station/cumbias_inmortales_radio/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 2
+   }
+  },
+  {
+   "key": "azuracast_dnbradio",
+   "names": [
+    "DNBRadio - 24-7 Live Dj Mixes - All Flavors of DnB via @dnbradio",
+    "DNBRadio"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "azura.drmnbss.org"
+    ],
+    "stream_path_contains": [
+     "/listen/dnbradio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "azura.drmnbss.org",
+    "shortcode": "dnbradio",
+    "url": "https://azura.drmnbss.org/api/station/dnbradio/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_hack_the_planet",
+   "names": [
+    "Hack The Planet Radio"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "hacktheplanetdnb.com"
+    ],
+    "stream_path_contains": [
+     "/listen/hack_the_planet_radio/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "hacktheplanetdnb.com",
+    "shortcode": "hack_the_planet_radio",
+    "url": "https://hacktheplanetdnb.com/api/station/hack_the_planet_radio/schedule"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 1
+   }
+  },
+  {
+   "key": "npr_kunc",
+   "names": [
+    "KUNC",
+    "KUNC 91.5",
+    "KUNC Community Radio for Northern Colorado"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [
+     "kunc.org"
+    ],
+    "stream_hosts": [
+     "ais-sa1.streamon.fm"
+    ],
+    "stream_path_contains": [
+     "/7891_"
+    ]
+   },
+   "provider": "npr_composer",
+   "params": {
+    "ucs": "50e742a4e1c8e204c0dcca8a",
+    "timezone": "America/Denver"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 12
+   }
+  },
+  {
+   "key": "npr_wusf",
+   "names": [
+    "WUSF",
+    "WUSF NPR",
+    "WUSF Public Radio 89.7 FM",
+    "WUSF 89.7"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [
+     "wusf.org"
+    ],
+    "stream_hosts": [
+     "streaming.wusf.fm",
+     "wusf.streamguys1.com"
+    ],
+    "stream_path_contains": []
+   },
+   "provider": "npr_composer",
+   "params": {
+    "ucs": "53a987a7e1c8a9517b2d9b38",
+    "timezone": "America/New_York"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 16
+   }
+  },
+  {
+   "key": "npr_ksut",
+   "names": [
+    "KSUT Four Corners Public Radio Ignacio, CO",
+    "KSUT Four Corners Public Radio"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [],
+    "stream_path_contains": []
+   },
+   "provider": "npr_composer",
+   "params": {
+    "ucs": "53a97531e1c8c5a64a07689a",
+    "timezone": "America/Denver"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 10
+   }
+  },
+  {
+   "key": "npr_wclk",
+   "names": [
+    "WCLK",
+    "WCLK 91.9",
+    "WCLK 91.9 Atlanta, GA",
+    "WCLK Jazz 91.9"
+   ],
+   "country": "US",
+   "match": {
+    "homepage_hosts": [
+     "wclk.com"
+    ],
+    "stream_hosts": [
+     ".live.streamtheworld.com"
+    ],
+    "stream_path_contains": [
+     "/wclkfm"
+    ]
+   },
+   "provider": "npr_composer",
+   "params": {
+    "ucs": "5187f021e1c8f0a1ae100622",
+    "timezone": "America/New_York"
+   },
+   "continent": "north_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 8
+   }
+  }
+ ],
+ "genre_map": {
+  "tva_content_cs": {
+   "3.1.1": "news",
+   "3.1.2": "religion",
+   "3.1.3": "politics",
+   "3.1.3.1": "politics",
+   "3.1.3.3": "economy",
+   "3.1.4": "culture",
+   "3.1.5": "culture",
+   "3.1.5.3": "history",
+   "3.1.5.4": "culture",
+   "3.1.6": "science",
+   "3.1.7": "talk",
+   "3.2": "sport",
+   "3.4": "drama",
+   "3.5.3": "comedy",
+   "3.5.3.1": "comedy",
+   "3.6": "music",
+   "3.6.1": "classical",
+   "3.6.2": "jazz",
+   "2.1.5": "talk",
+   "2.1.6": "literature",
+   "2.2.3": "documentary"
+  },
+  "observed_labels": {
+   "3.1.1": "Nachrichten",
+   "3.1.1.16": "Zeitgeschehen",
+   "3.1.2.1": "Kirche/Religion",
+   "3.1.3.1": "Politik",
+   "3.1.3.3": "Wirtschaft",
+   "3.1.5.3": "Geschichte",
+   "3.1.5.4": "Kultur",
+   "3.1.6": "Wissenschaft",
+   "3.1.7.2": "Gesellschaft",
+   "3.5": "Unterhaltung",
+   "3.5.3.1": "Comedy/Kabarett",
+   "3.6": "Musik",
+   "2.1.2": "Magazin",
+   "2.1.5": "Gespräch / Diskussion",
+   "2.1.6": "Literatur/Lesung",
+   "2.2.3": "Reportage",
+   "1.3": "Bildung"
+  },
+  "orf_ressort": {
+   "journale": "news",
+   "wissen": "science",
+   "musik": "music",
+   "kultur": "culture",
+   "gesellschaft": "talk",
+   "religion": "religion"
+  },
+  "label_keywords": {
+   "news": [
+    "nachrichten",
+    "news",
+    "journal",
+    "aktuell",
+    "tagesschau",
+    "bulletin"
+   ],
+   "science": [
+    "wissenschaft",
+    "science",
+    "forschung",
+    "wissen",
+    "quarks"
+   ],
+   "jazz": [
+    "jazz"
+   ],
+   "classical": [
+    "klassik",
+    "classical",
+    "konzert",
+    "concert",
+    "oper",
+    "opera",
+    "symphon",
+    "sinfonie"
+   ],
+   "pop": [
+    "pop",
+    "charts",
+    "hits"
+   ],
+   "rock": [
+    "rock"
+   ],
+   "electronic": [
+    "electronic",
+    "elektron",
+    "techno",
+    "house",
+    "dance",
+    "club"
+   ],
+   "talk": [
+    "gespräch",
+    "talk",
+    "interview",
+    "diskussion",
+    "debatte",
+    "phone-in",
+    "call-in"
+   ],
+   "sport": [
+    "sport",
+    "fußball",
+    "fussball",
+    "football",
+    "bundesliga",
+    "cricket",
+    "rugby"
+   ],
+   "culture": [
+    "kultur",
+    "culture",
+    "feuilleton",
+    "kunst",
+    "arts"
+   ],
+   "comedy": [
+    "comedy",
+    "kabarett",
+    "satire"
+   ],
+   "children": [
+    "kinder",
+    "children",
+    "kids",
+    "maus"
+   ],
+   "documentary": [
+    "feature",
+    "reportage",
+    "documentary",
+    "doku"
+   ],
+   "religion": [
+    "religion",
+    "kirche",
+    "andacht",
+    "gottesdienst",
+    "worship",
+    "faith"
+   ],
+   "music": [
+    "musik",
+    "music"
+   ],
+   "drama": [
+    "hörspiel",
+    "drama",
+    "krimi",
+    "play"
+   ],
+   "literature": [
+    "literatur",
+    "lesung",
+    "buch",
+    "book",
+    "poetry",
+    "lyrik"
+   ],
+   "politics": [
+    "politik",
+    "politics",
+    "parlament",
+    "parliament"
+   ],
+   "economy": [
+    "wirtschaft",
+    "economy",
+    "business",
+    "börse",
+    "finanz"
+   ],
+   "history": [
+    "geschichte",
+    "history",
+    "kalenderblatt",
+    "zeitzeichen"
+   ]
+  }
+ }
+}

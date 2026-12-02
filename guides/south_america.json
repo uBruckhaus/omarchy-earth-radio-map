@@ -1,0 +1,292 @@
+{
+ "version": 1,
+ "generated": "2026-12-02",
+ "continent": "south_america",
+ "providers": {
+  "azuracast": {
+   "type": "azuracast",
+   "label": "AzuraCast",
+   "hosts": [],
+   "host_from": "stream_url",
+   "url_template": "https://{host}/api/station/{shortcode}/schedule",
+   "probe": {
+    "stream_path_regex": "^/listen/([A-Za-z0-9_-]{1,64})/",
+    "same_host_only": true
+   },
+   "file_timezone": "station",
+   "days_ahead": 1,
+   "terms": "Self-hosted AzuraCast installs expose their schedule publicly (no key). The allowed host is exactly the station's own https stream host; never follow redirects to another host. Mostly playlist blocks, rarely real shows; empty array is the common answer."
+  }
+ },
+ "stations": [
+  {
+   "key": "azuracast_geracao_sertanejo",
+   "names": [
+    "Geração Sertanejo Universitário | Sertanejona"
+   ],
+   "country": "BR",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "stream.geracaoradios.com.br"
+    ],
+    "stream_path_contains": [
+     "/listen/sertanejouniversitario/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "stream.geracaoradios.com.br",
+    "shortcode": "sertanejouniversitario",
+    "url": "https://stream.geracaoradios.com.br/api/station/sertanejouniversitario/schedule"
+   },
+   "continent": "south_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 2
+   }
+  },
+  {
+   "key": "azuracast_latinpop",
+   "names": [
+    "LatinPOP"
+   ],
+   "country": "PE",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "music.poprockenlinea.com"
+    ],
+    "stream_path_contains": [
+     "/listen/latin/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "music.poprockenlinea.com",
+    "shortcode": "latin",
+    "url": "https://music.poprockenlinea.com/api/station/latin/schedule"
+   },
+   "continent": "south_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 3
+   }
+  },
+  {
+   "key": "azuracast_radio_chiveo",
+   "names": [
+    "Radio Chiveo"
+   ],
+   "country": "UY",
+   "match": {
+    "homepage_hosts": [],
+    "stream_hosts": [
+     "comodin.uy"
+    ],
+    "stream_path_contains": [
+     "/listen/chiveo/"
+    ]
+   },
+   "provider": "azuracast",
+   "params": {
+    "host": "comodin.uy",
+    "shortcode": "chiveo",
+    "url": "https://comodin.uy/api/station/chiveo/schedule"
+   },
+   "continent": "south_america",
+   "verified": {
+    "date": "2026-12-02",
+    "checked_day": "2026-12-03",
+    "items": 1
+   }
+  }
+ ],
+ "genre_map": {
+  "tva_content_cs": {
+   "3.1.1": "news",
+   "3.1.2": "religion",
+   "3.1.3": "politics",
+   "3.1.3.1": "politics",
+   "3.1.3.3": "economy",
+   "3.1.4": "culture",
+   "3.1.5": "culture",
+   "3.1.5.3": "history",
+   "3.1.5.4": "culture",
+   "3.1.6": "science",
+   "3.1.7": "talk",
+   "3.2": "sport",
+   "3.4": "drama",
+   "3.5.3": "comedy",
+   "3.5.3.1": "comedy",
+   "3.6": "music",
+   "3.6.1": "classical",
+   "3.6.2": "jazz",
+   "2.1.5": "talk",
+   "2.1.6": "literature",
+   "2.2.3": "documentary"
+  },
+  "observed_labels": {
+   "3.1.1": "Nachrichten",
+   "3.1.1.16": "Zeitgeschehen",
+   "3.1.2.1": "Kirche/Religion",
+   "3.1.3.1": "Politik",
+   "3.1.3.3": "Wirtschaft",
+   "3.1.5.3": "Geschichte",
+   "3.1.5.4": "Kultur",
+   "3.1.6": "Wissenschaft",
+   "3.1.7.2": "Gesellschaft",
+   "3.5": "Unterhaltung",
+   "3.5.3.1": "Comedy/Kabarett",
+   "3.6": "Musik",
+   "2.1.2": "Magazin",
+   "2.1.5": "Gespräch / Diskussion",
+   "2.1.6": "Literatur/Lesung",
+   "2.2.3": "Reportage",
+   "1.3": "Bildung"
+  },
+  "orf_ressort": {
+   "journale": "news",
+   "wissen": "science",
+   "musik": "music",
+   "kultur": "culture",
+   "gesellschaft": "talk",
+   "religion": "religion"
+  },
+  "label_keywords": {
+   "news": [
+    "nachrichten",
+    "news",
+    "journal",
+    "aktuell",
+    "tagesschau",
+    "bulletin"
+   ],
+   "science": [
+    "wissenschaft",
+    "science",
+    "forschung",
+    "wissen",
+    "quarks"
+   ],
+   "jazz": [
+    "jazz"
+   ],
+   "classical": [
+    "klassik",
+    "classical",
+    "konzert",
+    "concert",
+    "oper",
+    "opera",
+    "symphon",
+    "sinfonie"
+   ],
+   "pop": [
+    "pop",
+    "charts",
+    "hits"
+   ],
+   "rock": [
+    "rock"
+   ],
+   "electronic": [
+    "electronic",
+    "elektron",
+    "techno",
+    "house",
+    "dance",
+    "club"
+   ],
+   "talk": [
+    "gespräch",
+    "talk",
+    "interview",
+    "diskussion",
+    "debatte",
+    "phone-in",
+    "call-in"
+   ],
+   "sport": [
+    "sport",
+    "fußball",
+    "fussball",
+    "football",
+    "bundesliga",
+    "cricket",
+    "rugby"
+   ],
+   "culture": [
+    "kultur",
+    "culture",
+    "feuilleton",
+    "kunst",
+    "arts"
+   ],
+   "comedy": [
+    "comedy",
+    "kabarett",
+    "satire"
+   ],
+   "children": [
+    "kinder",
+    "children",
+    "kids",
+    "maus"
+   ],
+   "documentary": [
+    "feature",
+    "reportage",
+    "documentary",
+    "doku"
+   ],
+   "religion": [
+    "religion",
+    "kirche",
+    "andacht",
+    "gottesdienst",
+    "worship",
+    "faith"
+   ],
+   "music": [
+    "musik",
+    "music"
+   ],
+   "drama": [
+    "hörspiel",
+    "drama",
+    "krimi",
+    "play"
+   ],
+   "literature": [
+    "literatur",
+    "lesung",
+    "buch",
+    "book",
+    "poetry",
+    "lyrik"
+   ],
+   "politics": [
+    "politik",
+    "politics",
+    "parlament",
+    "parliament"
+   ],
+   "economy": [
+    "wirtschaft",
+    "economy",
+    "business",
+    "börse",
+    "finanz"
+   ],
+   "history": [
+    "geschichte",
+    "history",
+    "kalenderblatt",
+    "zeitzeichen"
+   ]
+  }
+ }
+}

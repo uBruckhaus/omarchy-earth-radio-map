@@ -1,0 +1,43 @@
+{
+ "format": 1,
+ "version": 1,
+ "generated": "2026-12-02",
+ "continents": {
+  "europe": {
+   "file": "europe.json",
+   "sha256": "3c5897ab5e19d864dbcd774643bd7bee23b82c565cd29eabed241f04894e6869",
+   "stations": 151,
+   "providers": 8
+  },
+  "north_america": {
+   "file": "north_america.json",
+   "sha256": "e94b492428af0280562b767fb2f2c271e76bea04b877fe9b88630da6a65b070e",
+   "stations": 14,
+   "providers": 2
+  },
+  "south_america": {
+   "file": "south_america.json",
+   "sha256": "0afbcd8e02c5671a5b70766335d9cb4908b8fd76e51822c739f2e9e091864426",
+   "stations": 3,
+   "providers": 1
+  },
+  "asia": {
+   "file": "asia.json",
+   "sha256": "606688464a66a33333dbc1b51ba5517c277c1171f567b7e23493782addcbcbb6",
+   "stations": 6,
+   "providers": 1
+  },
+  "africa": {
+   "file": "africa.json",
+   "sha256": "b3ebe2b4e0cdac920a045f63680594a8db77675db0a8b13f8766cf95ebd4acf8",
+   "stations": 3,
+   "providers": 1
+  },
+  "oceania": {
+   "file": "oceania.json",
+   "sha256": "31ce0d18edcdfe639fe4d286068773be3e560ab0d2402cbbd3e28530999a0a9b",
+   "stations": 28,
+   "providers": 2
+  }
+ }
+}
