@@ -34,6 +34,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_enabled": None,
     "ai_helper": "",
     "ai_token_hint": True,
+    # Programme dialog: a "Start at this time" start stops when the programme ends
+    "programme_stop_at_end": False,
 }
 
 COLUMN_WIDTH_KEYS = ("left_width", "right_width")

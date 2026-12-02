@@ -42,6 +42,7 @@ from radio.i18n import _, current_language, set_language
 from radio.map_skins import MAP_SKINS, MapSkin, skin_from_id
 from radio.mpris import MprisService
 from radio.mpv_player import MpvPlayer, PlaybackSnapshot
+from radio.programme import ProgrammeService
 from radio.playlist_io import (
     create_custom_station,
     export_json_file,
@@ -2732,7 +2733,22 @@ class EarthRadioApp(Gtk.Application):
             on_schedule_start=lambda st: self._open_schedule_editor(st),
             on_open_website=self._open_station_website,
             on_open_schedule=lambda: self._set_schedule_open(True),
+            service=self.programme_service,
+            store=self.schedule_store,
+            settings=self.settings_store,
+            tz=local_zone(),
+            on_scheduled=lambda entry: self._on_schedule_entry_saved(entry, True),
         ).present()
+
+    @property
+    def programme_service(self) -> ProgrammeService:
+        """The programme guide (registry + cache), created on first use; fetches only on user action."""
+        svc = getattr(self, "_programme_service", None)
+        if svc is None:
+            svc = ProgrammeService(lang=current_language())
+            self._programme_service = svc
+        svc.lang = current_language()
+        return svc
 
     def _open_schedule_editor(self, station: RadioStation | None, *, entry: ScheduleEntry | None = None) -> None:
         if self._window is None:
