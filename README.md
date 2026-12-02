@@ -19,10 +19,11 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - **Schedule start…** opens an editor: station (prefilled, or picked from favorites, recent and the whole directory), **Once / Daily / Weekdays / Weekends / Weekly** (day chips), date and time, **Stop after** (15 min … 3 h or a custom 1–720 min, with the 10-second fade of the sleep timer) and an optional label, with a live “Starts Wed 3 Dec, 07:00 — in 18 h 25 min” line and a warning when another start falls into the same minute.
   - The **Schedule** page (also `earth-radio-map-toggle --page schedule`) lists every start under Today / Tomorrow / Later / Off & past with repeat and stop badges, an on/off switch, Edit and Delete (with Undo), plus **Pause all**.
   - Starts also work while the window is closed or the app is not running: a systemd user timer starts the app hidden at the time (see *Maintainer notes*). A sleeping PC is not woken. A start up to 10 minutes late still plays (longer while a planned stop or programme is still ahead), otherwise it is marked **Missed** with one desktop notification; a stream that fails after resume is retried three times (5 s apart). When the app was started only for the schedule and you never opened it, it quits after the planned stop.
-  - **Programme…** shows the station's programme guide where one is known (for now: “No programme guide found for this station.” with **Schedule a start…** and **Open website**).
+  - **Programme…** shows the station's programme guide where one is known (141 public stations of seven providers, see *Programme guides* below, plus AzuraCast stations that publish a schedule): day chips (today and up to a week ahead), a **Now** card with progress, earlier programmes on request, and every upcoming programme with a two-line description (click for all) and a clock button that schedules a start at its beginning (click again to remove it). **Stop when the programme ends** (off by default) gives such a start the programme's length as its stop time. **Refresh** loads the guide again; stations without a guide keep **Schedule a start…** and **Open website**. The source line (“Programme data: ARD (WDR)”) is always shown.
 - **Ask AI (`Ctrl+0`)**:
   - Built on the shared `plugin_ai.py` runner (vendored) supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and free local LLMs (**Ollama**, **llama-server**, **LM Studio**).
-  - Four radio modes: **Topics scout**, **Station finder**, **Now playing** (automatically attaches sanitized active station, ICY song, or on-demand episode context), and **Listening briefing**.
+  - Five modes: **Topics scout**, **Station finder**, **Now playing** (automatically attaches sanitized active station, ICY song, or on-demand episode context), **Listening briefing** and **Programme & schedule**.
+  - **Programme & schedule** answers “What's on Deutschlandfunk tomorrow evening?”, “Science programmes this week”, “Start WDR 5 tomorrow at 7 for an hour”, “Jeden Werktag um halb sieben Deutschlandfunk”, “Show my scheduled starts”, “Move the Deutschlandfunk start to 9” or “Delete tomorrow's start” (German and English, other languages through the AI). The AI only turns the request into a small checked form (station names, days copied from a 14-day calendar it is given, times, repeat, keywords); the app finds the programmes in the guides and creates, changes or deletes starts itself, each with **Undo**, and marks values it had to assume (e.g. “today at 7” said at 14:00 → 19:00). Without an AI helper, or when its answer is unusable after one retry, built-in German and English rules understand the request. Search results are grouped by day with **Schedule** (with Undo), **Programme…** and, while on air, **Play now**. With more than 30 hits the AI may rank at most 40 of them (it sees only ids, times, titles and short descriptions marked as untrusted data, and returns ids).
   - Strictly plain-text answers with clickable **Topic Search** and **Station Filter** action chips validated against allowlists — zero URLs are ever accepted from AI output.
   - Switch directly between **Automatic**, installed CLI agents, and free local LLMs right in the Ask AI header (synced with **Settings › AI**), with quick entry points from the bottom transport bar (`✨` when playing) and Topic Search (`✨ Ask AI`), plus a closable token usage hint (hidden automatically for local LLMs).
 - **Maprisma Radio Core**:
@@ -134,6 +135,27 @@ links (station homepage, episode page, song look-up) open in your browser only w
     never carry a playlist extension or Content-Type, so FFmpeg's HLS demuxer only reads the relay's own rewritten
     playlists. Refusals show in the transport bar (“Blocked stream on a private or unresolvable host”, “DASH
     streams are not supported”, …) in all 8 languages.
+- **Programme guides** (`radio/programme.py`, registry `radio/data/programme_sources.json`), fetched only when you
+  open **Programme…** or ask in **Programme & schedule**, never in the background; each answer at most 1 MiB,
+  8 s, redirects only to the same host, only the hosts listed for its provider, at most 4 requests per host at a
+  time and at most 60 files per Ask (cached files are free); XML parsed without DTDs or entities:
+  - **Deutschlandradio** (`rdns.deutschlandradio.de`, RadioDNS SPI): Deutschlandfunk, Dlf Kultur, Dlf Nova
+  - **ARD** (`de{wdr,swr,br,hr,mdr,rbb,sr,rb}.radiodns.ard.de`, RadioDNS SPI): 87 stations of the ARD broadcasters,
+    source line “ARD (WDR)” etc.
+  - **Global** (`epg.musicradio.com`, RadioDNS SPI): Capital, Heart, Classic FM, LBC, Radio X, Smooth …
+  - **NPO** (`npo.radiodns.metadata.radio`, RadioDNS SPI): NPO Radio 1, 2, 5, 3FM, Klassiek, Blend, FunX
+  - **BBC** (`rms.api.bbc.co.uk`, the schedule API of BBC Sounds): 17 national and nations stations
+  - **ORF** (`audioapi.orf.at`): Ö1, Ö3, FM4 and the regional stations
+  - **AzuraCast** (the station's own stream host over HTTPS, `/api/station/<id>/schedule`): only for a
+    station whose stream URL has the AzuraCast form (two are listed in the registry, others are probed when you open
+    their **Programme…**), never another host.
+
+  The data is shown unaltered (only markup and control characters removed, long descriptions cut at 600
+  characters), always with its source line (“Programme data: ARD (WDR)”), cached in
+  `$XDG_CACHE_HOME/omarchy-earth-radio-map/programme_cache.json` (today's guide 30 min, other days 6 h, “no guide”
+  answers 6 h, an AzuraCast station without a schedule 7 days; at most 64 stations / 4 MiB) and requested with a
+  neutral user agent (`EarthRadioMap/0.7 (programme guide)`). A provider can be switched off by removing its
+  block from the registry.
 - **Ask AI (`plugin_ai.py`)**: runs your chosen installed AI agent in its no-tools or read-only mode (no shell, an
   empty temporary folder, minimal environment) or talks to your local LLM server (`Ollama`, `llama-server`, `LM Studio`) over loopback HTTP only
   after verifying socket ownership. No URLs returned by AI are ever parsed or opened; action chips only run real
@@ -158,6 +180,9 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     station, queue; `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
     with a copy of its station that is re-checked like any station on every read) and its 0600 lock file
     `schedules.json.lock` (`flock`, serialises the app, the timer start and the in-app check).
+  - `$XDG_CACHE_HOME/omarchy-earth-radio-map/programme_cache.json` (`radio/programme.py` → `ProgrammeService`):
+    programme guide files as parsed items (title ≤ 200, description ≤ 600 characters, at most 400 items per file),
+    least recently used stations dropped beyond 64 stations or 4 MiB.
   - `$XDG_CONFIG_HOME/systemd/user/omarchy-earth-radio-map-schedule.service` and `.timer` (`radio/schedules.py` →
     `TimerSync.sync()`), only while a scheduled start is waiting and only for the installed plugin (a copy outside
     `~/.config/omarchy/plugins/` never writes them), see *Service management*.
@@ -205,7 +230,11 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     accounts on this PC can see in the process list while it runs. A question holds your typed text, the
     playing station (name, place, tags, language, current song) or on-demand episode (title, broadcaster, show,
     summary), the current Topic Search query, in Now playing and Station finder up to five recently heard
-    song titles and, in Station finder, up to 15 names of top public directory stations; never files or paths. The answer is plain-text data; its action chips are checked against fixed lists and never run.
+    song titles and, in Station finder, up to 15 names of top public directory stations; in Programme & schedule
+    the typed text, the local date, weekday, time zone and a 14-day calendar, up to 60 station names (favorites
+    and guide stations of your countries) and, only to rank more than 30 hits, up to 40 programme lines from the
+    guides (marked as untrusted data); never files or paths. Local LLM servers get the answer form as a JSON
+    schema (`response_format` for llama-server and LM Studio, `format` for Ollama, temperature 0). The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
   - `notify-send` (`radio/notify.py`, argv after `--`, text stripped of control characters and `<>&` escaped) for
     “Scheduled start: …”, “Missed scheduled start: … at …” (one per check) and “Scheduled start failed: …” while
