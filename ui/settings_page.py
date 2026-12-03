@@ -292,7 +292,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             self._row(
                 _("Include saved favorites in Ask AI"),
                 self._ai_share_fav_sw,
-                _("Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts"),
+                _("Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents."),
             )
         )
 
@@ -366,27 +366,18 @@ class SettingsPage(Gtk.ScrolledWindow):
             finally:
                 self._ready = True
             helper = self._active_helper
-            if helper is None:
+            if helper is None or not is_local_helper(helper):     # never to an agent: nothing to confirm
                 self._ai_fav_confirm_box.set_visible(False)
                 return True
             hname = str(helper.get("name") or helper.get("id") or "AI")
             self._ai_fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(hname))
-            if is_local_helper(helper):
-                self._ai_fav_confirm_body.set_text(
-                    _(
-                        "This includes your saved favorite station names (including custom nicknames) in "
-                        "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
-                        "are not sent and are still matched locally."
-                    ).format(hname)
-                )
-            else:
-                self._ai_fav_confirm_body.set_text(
-                    _(
-                        "This sends your saved favorite station names (including custom nicknames) to {0} "
-                        "(cloud helper) with Programme & schedule requests. Without this, saved favorites "
-                        "are never sent and are still matched locally."
-                    ).format(hname)
-                )
+            self._ai_fav_confirm_body.set_text(
+                _(
+                    "This includes your saved favorite station names (including custom nicknames) in "
+                    "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
+                    "are not sent and are still matched locally."
+                ).format(hname)
+            )
             self._ai_fav_confirm_box.set_visible(True)
             return True
         self._ai_fav_confirm_box.set_visible(False)
@@ -398,7 +389,7 @@ class SettingsPage(Gtk.ScrolledWindow):
 
     def _accept_ai_share_fav(self) -> None:
         self._ai_fav_confirm_box.set_visible(False)
-        if self._active_helper is None:
+        if not is_local_helper(self._active_helper):
             return
         self._ready = False
         try:
@@ -476,11 +467,12 @@ class SettingsPage(Gtk.ScrolledWindow):
                 self._ai_helper_dd.set_selected(target_idx)
             self._ai_token_hint_sw.set_active(bool(token_hint))
             self._ai_typed_only_sw.set_active(bool(typed_only))
-            eff_fav = bool(share_favorites) and self._active_helper is not None
+            local = is_local_helper(self._active_helper)     # favorites only ever go to a local model server
+            eff_fav = bool(share_favorites) and local
             self._ai_share_fav_sw.set_active(eff_fav)
             self._ai_share_fav_sw.set_state(eff_fav)
-            self._ai_share_fav_sw.set_sensitive(not bool(typed_only) and self._active_helper is not None)
-            if eff_fav or typed_only or self._active_helper is None:
+            self._ai_share_fav_sw.set_sensitive(not bool(typed_only) and local)
+            if eff_fav or typed_only or not local:
                 self._ai_fav_confirm_box.set_visible(False)
             self._ai_refresh_btn.set_sensitive(not loading)
 

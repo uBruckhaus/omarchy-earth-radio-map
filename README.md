@@ -238,8 +238,8 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   and 500 entries, every URL validated), Maprisma Radio's `~/.config/maprisma-radio/favorites.json` only on
   **Import favorites from Maprisma Radio** (Settings or the Favorites ⋮ menu), Hyprland's rounding (`hyprctl getoption decoration:rounding -j`, else the Lua
   config read-only, own regular file, 256 KiB cap) and Omarchy's theme colours. For Ask AI's helper list
-  (`plugin_ai.py` → `helpers()`): `~/.pi/agent/settings.json` and `~/.hermes/config.yaml` (default model
-  names only, own regular files), `/proc/net/tcp` and `tcp6` (who listens on the local LLM ports), and whether
+  (`plugin_ai.py` → `helpers()`): `~/.pi/agent/settings.json` and `~/.hermes/config.yaml` (only the default
+  model name, for the helper's label; own regular files), `/proc/net/tcp` and `tcp6` (who listens on the local LLM ports), and whether
   an agent's sign-in file exists (never its contents).
 - **Outbound hosts** (every request through `radio/net.py` → `fetch()`, see *Network & attribution*; nothing
   runs in the background): Radio Browser mirrors, the Topic Search providers and the map tile servers as before,
@@ -287,14 +287,20 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     heard song titles from verified public catalog stations only and, in Station finder, up to 15 names of top public
     directory stations; in Programme & schedule the typed text, the local date, weekday, time zone and a 14-day
     calendar, up to 60 public guide-registry station names for your system locale (saved favorites and custom nicknames
-    are off by default, matched locally, and only included after you explicitly confirm **Include saved favorites** for
-    the active helper — switching helpers or changing local/cloud mode clears that consent, and local-helper requests
-    bind every dispatch including retries and pass-2 ranking to `require_local=True` so a mid-request switch to cloud
-    aborts before spawning) and, only to rank more than
+    are off by default and matched locally; see *Saved favorites and AI* below) and, only to rank more than
     30 hits, up to 40 programme lines from the guides (marked as untrusted data; limited to named or locale-country
     stations unless favorites sharing is on); never files or paths. Local LLM servers get the answer form as a JSON
     schema (`response_format` for llama-server and LM Studio, `format` for Ollama, temperature 0). The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
+  - **Saved favorites and AI** (one rule): saved favorite names and custom nicknames only ever go to a **local
+    model server** that the plugin itself talks to over loopback HTTP (llama-server, Ollama, LM Studio; see *Local
+    LLMs* below), and only after you confirm **Include saved favorites** for that server. AI agents (Claude Code,
+    Codex, Hermes, pi and every other one) never get them, whatever model they are set up with: the plugin cannot
+    pin an agent's final endpoint, so an agent never counts as local (`plugin_ai.py` → `is_local()`, by helper id
+    only) and the option is greyed out with a short explanation while one is chosen. Requests with favorites are
+    sent with `require_local=True`, which `plugin_ai.py` → `ask()` refuses for every agent id before anything runs
+    (`radio/programme_ai.py` → `run_programme_ask()` forces it whenever favorites are included); switching to another
+    helper clears the consent.
   - `ssh-keygen -Y verify` (`radio/guides.py` → `verify_signature()`), only after you click Check / Update in
     *Programme guides & stations*: fixed argv (no shell), the index on stdin, the signature and a one-line
     allowed-signers file in a private temporary folder, `PATH=/usr/bin:/bin`, 10 s; its output is not read,
@@ -319,8 +325,10 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
 - **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when Settings opens
   and on the Ask AI page's ↻ button, the plugin asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and 1234
   (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only when
-  every socket listening on it belongs to you or to a system service; plain loopback HTTP without a proxy, one
-  deadline per request and a 1 MiB reply cap. When the app quits (Ctrl+Q, `--quit`, MPRIS Quit, a
+  every socket listening on it belongs to you or to a system service; plain loopback HTTP on its own socket to
+  `127.0.0.1` / `::1` (no proxy variables, no redirects followed: any 3xx is an error), one deadline per request
+  and a 1 MiB reply cap. Ollama's cloud models (`…-cloud` / `:cloud`, or listed with `remote_host`), which Ollama
+  forwards to ollama.com, are not listed, and an ask to one is refused (`_ask_server()` checks the model list first). When the app quits (Ctrl+Q, `--quit`, MPRIS Quit, a
   stop signal; hiding the window keeps it), a model that one of its own questions loaded is unloaded again (llama-server `POST /models/unload`, Ollama `keep_alive: 0`), never another one.
 - **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a local model whose server is not
   running, `systemctl --user start --no-block llama-server.service` (port 8080) or `ollama.service` (port

@@ -734,6 +734,10 @@ def _station_label(key: str, index: StationIndex, registry: Registry, *, country
 def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation | None = None,
                       pick_key: str | None = None, pick_entry: str | None = None) -> ProgrammeAnswer:
     """Interpret (unless ``interp`` is given: a chip pick re-runs without a new AI call) and act."""
+    if ctx.include_favorites and not ctx.require_local:
+        # Saved favorites only ever go to a local model server: plugin_ai.ask(require_local=True)
+        # refuses every agent id before it runs (the rules answer instead).
+        ctx = replace(ctx, require_local=True)
     if interp is None:
         prompt_names = [] if ctx.typed_only else ctx.known_names
         interp = interpret(question, ctx.now, ctx.index, runner=ctx.runner, helper_id=ctx.helper_id,

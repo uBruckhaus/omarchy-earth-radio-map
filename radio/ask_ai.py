@@ -146,21 +146,14 @@ def ai_effective(setting: Any, ready_helpers: Any) -> bool:
 
 
 def is_local_helper(helper: dict[str, Any] | str | None) -> bool:
-    """Return True if the helper dict or id represents a local free LLM."""
-    if helper is None:
-        return False
-    if isinstance(helper, dict):
-        if helper.get("local") is not None:
-            return bool(helper.get("local"))
-        if helper.get("kind") == "local" or helper.get("tokens") == "free":
-            return True
-        if helper.get("tokens") in ("plan", "api"):
-            return False
-        hid = helper.get("id")
-        return isinstance(hid, str) and plugin_ai.is_local(hid)
-    if isinstance(helper, str):
-        return plugin_ai.is_local(helper)
-    return False
+    """Whether the helper (a helper_states() dict or an id) is a local model server that the
+    plugin itself talks to over loopback (llama-server, Ollama, LM Studio).
+
+    Decided by the id alone (``plugin_ai.is_local``), never by a dict's kind/tokens/local
+    fields: AI agents (pi, Hermes, Claude …) are never local, whatever model they use, so saved
+    favorites can never reach them."""
+    hid = helper.get("id") if isinstance(helper, dict) else helper
+    return isinstance(hid, str) and plugin_ai.is_local(hid)
 
 
 def selectable_helpers(states: list[dict[str, Any]] | None) -> list[dict[str, Any]]:

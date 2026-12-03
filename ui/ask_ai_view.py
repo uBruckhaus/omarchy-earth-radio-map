@@ -741,10 +741,15 @@ class AskAiView(Gtk.Box):
         finally:
             self._syncing_privacy = False
         show_fav = self._category == "programme" and self._active_helper is not None
+        local = is_local_helper(self._active_helper)      # favorites only ever go to a local model server
         self._share_fav_chk.set_visible(show_fav)
-        self._share_fav_chk.set_sensitive(not self._running and not self._typed_only)
+        self._share_fav_chk.set_sensitive(local and not self._running and not self._typed_only)
+        self._share_fav_chk.set_tooltip_text(
+            _("Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.")
+            if local else _("Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.")
+        )
         self._typed_only_chk.set_sensitive(not self._running)
-        if not show_fav or self._typed_only or self._running:
+        if not show_fav or not local or self._typed_only or self._running:
             self._fav_confirm_banner.set_visible(False)
         summary = format_context_summary(self._context)
         self._context_card.set_visible(bool(summary) and not self._typed_only)
@@ -772,34 +777,17 @@ class AskAiView(Gtk.Box):
             finally:
                 self._syncing_privacy = False
             helper = self._active_helper
-            if helper is not None:
-                hname = str(helper.get("name") or helper.get("id") or "AI")
-                self._fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(hname))
-                if is_local_helper(helper):
-                    self._fav_confirm_body.set_text(
-                        _(
-                            "This includes your saved favorite station names (including custom nicknames) in "
-                            "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
-                            "are not sent and are still matched locally."
-                        ).format(hname)
-                    )
-                else:
-                    self._fav_confirm_body.set_text(
-                        _(
-                            "This sends your saved favorite station names (including custom nicknames) to {0} "
-                            "(cloud helper) with Programme & schedule requests. Without this, saved favorites "
-                            "are never sent and are still matched locally."
-                        ).format(hname)
-                    )
-            else:
-                self._fav_confirm_title.set_text(_("Include saved favorites in Ask AI?"))
-                self._fav_confirm_body.set_text(
-                    _(
-                        "This sends your saved favorite station names (including custom nicknames) with "
-                        "Programme & schedule AI prompts. Without this, saved favorites are never sent and "
-                        "are still matched locally."
-                    )
-                )
+            if not is_local_helper(helper):        # never to an agent: nothing to confirm
+                return
+            hname = str(helper.get("name") or helper.get("id") or "AI")
+            self._fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(hname))
+            self._fav_confirm_body.set_text(
+                _(
+                    "This includes your saved favorite station names (including custom nicknames) in "
+                    "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
+                    "are not sent and are still matched locally."
+                ).format(hname)
+            )
             self._fav_confirm_banner.set_visible(True)
             return
         self._fav_confirm_banner.set_visible(False)
@@ -814,6 +802,8 @@ class AskAiView(Gtk.Box):
 
     def _on_fav_confirm_accept(self) -> None:
         self._fav_confirm_banner.set_visible(False)
+        if not is_local_helper(self._active_helper):
+            return
         self._share_favorites = True
         self._sync_privacy_ui()
         if self._on_set_share_favorites is not None:

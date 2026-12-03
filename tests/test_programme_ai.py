@@ -9,6 +9,7 @@ import json
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -603,6 +604,8 @@ class PrivacyAndConsentTest(unittest.TestCase):
         )
         cloud = {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True}
         local = {"id": "ollama:llama3.2", "name": "Ollama", "kind": "local", "tokens": "free", "ready": True}
+        # A stale/forged dict that claims an agent is local is still an agent (decided by id only)
+        pi_claims_local = {"id": "pi", "name": "pi", "kind": "local", "tokens": "free", "local": True, "ready": True}
         view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
         view.open_with("programme")
 
@@ -611,24 +614,30 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertFalse(view._share_fav_chk.get_active())
         self.assertFalse(view._fav_confirm_banner.get_visible())
 
-        # Clicking "Include saved favorites" must NOT enable silently; it must ask first
+        # With an AI agent active, "Include saved favorites" is greyed out with the explanation and refused
+        for agent in (cloud, pi_claims_local):
+            view.set_helper_state(agent, helpers=[agent, local], token_hint_enabled=True)
+            self.assertTrue(view._share_fav_chk.get_visible())
+            self.assertFalse(view._share_fav_chk.get_sensitive())
+            self.assertIn("never to AI agents", view._share_fav_chk.get_tooltip_text())
+            view._share_fav_chk.set_active(True)
+            self.assertFalse(view._share_fav_chk.get_active())
+            self.assertFalse(view._fav_confirm_banner.get_visible())
+            view._on_fav_confirm_accept()
+            self.assertFalse(view._share_fav_chk.get_active())
+        self.assertEqual(fav_events, [])
+
+        # A local model server: it must ask first, naming the server
+        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
+        self.assertTrue(view._share_fav_chk.get_sensitive())
         view._share_fav_chk.set_active(True)
         self.assertFalse(view._share_fav_chk.get_active())
         self.assertTrue(view._fav_confirm_banner.get_visible())
-        self.assertIn("Claude Code", view._fav_confirm_title.get_text())
+        self.assertIn("Ollama", view._fav_confirm_title.get_text())
         self.assertEqual(fav_events, [])
 
-        # Switching helper dismisses stale confirmation banner
-        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
-        self.assertFalse(view._fav_confirm_banner.get_visible())
-
-        # Same helper ID switching locality (pi local -> pi cloud) also dismisses stale confirmation banner
-        pi_local = {"id": "pi", "name": "pi", "kind": "local", "tokens": "free", "local": True, "ready": True}
-        pi_cloud = {"id": "pi", "name": "pi", "kind": "agent", "tokens": "plan", "local": False, "ready": True}
-        view.set_helper_state(pi_local, helpers=[pi_local], token_hint_enabled=True)
-        view._share_fav_chk.set_active(True)
-        self.assertTrue(view._fav_confirm_banner.get_visible())
-        view.set_helper_state(pi_cloud, helpers=[pi_cloud], token_hint_enabled=True)
+        # Switching to an agent dismisses the stale confirmation banner
+        view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
         self.assertFalse(view._fav_confirm_banner.get_visible())
         view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
 
@@ -655,7 +664,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertFalse(view._context_card.get_visible())
         self.assertFalse(view._share_fav_chk.get_sensitive())
 
-        # SettingsPage also asks before enabling ai_share_favorites, naming the active helper
+        # SettingsPage: only a local model server can get saved favorites, after confirming
         settings_changes: list[tuple[str, object]] = []
         sp = SettingsPage(
             settings={"ai_share_favorites": False, "ai_typed_only": False},
@@ -671,36 +680,31 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertFalse(sp._ai_fav_confirm_box.get_visible())
         self.assertEqual(settings_changes, [])
 
-        # With cloud helper active, confirmation names the helper and cloud status
-        sp.set_ai_state(
-            helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="",
-            token_hint=True, typed_only=False, share_favorites=False, active_helper=cloud,
-        )
-        self.assertTrue(sp._ai_share_fav_sw.get_sensitive())
-        sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
-        self.assertTrue(sp._ai_fav_confirm_box.get_visible())
-        self.assertIn("Claude Code", sp._ai_fav_confirm_title.get_text())
-        self.assertIn("cloud", sp._ai_fav_confirm_body.get_text().lower())
-        self.assertFalse(sp._ai_share_fav_sw.get_active())
+        # An AI agent active (even a dict claiming to be local): greyed out, never offered, consent stays off
+        for agent in (cloud, pi_claims_local):
+            sp.set_ai_state(
+                helpers=[agent, local], loading=False, ai_enabled=None, current_helper=agent["id"],
+                token_hint=True, typed_only=False, share_favorites=True, active_helper=agent,
+            )
+            self.assertFalse(sp._ai_share_fav_sw.get_sensitive())
+            self.assertFalse(sp._ai_share_fav_sw.get_active())
+            sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
+            self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+            sp._accept_ai_share_fav()
+            self.assertFalse(sp._ai_share_fav_sw.get_active())
         self.assertEqual(settings_changes, [])
 
-        # Switching active helper dismisses stale Settings confirmation box
+        # Local model server: confirmation names it, then switching to an agent dismisses the stale box
         sp.set_ai_state(
             helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="ollama:llama3.2",
             token_hint=True, typed_only=False, share_favorites=False, active_helper=local,
         )
-        self.assertFalse(sp._ai_fav_confirm_box.get_visible())
-
-        # Same helper ID switching locality (pi local -> pi cloud) dismisses stale Settings confirmation box
-        sp.set_ai_state(
-            helpers=[pi_local], loading=False, ai_enabled=None, current_helper="pi",
-            token_hint=True, typed_only=False, share_favorites=False, active_helper=pi_local,
-        )
+        self.assertTrue(sp._ai_share_fav_sw.get_sensitive())
         sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
         self.assertTrue(sp._ai_fav_confirm_box.get_visible())
         sp.set_ai_state(
-            helpers=[pi_cloud], loading=False, ai_enabled=None, current_helper="pi",
-            token_hint=True, typed_only=False, share_favorites=False, active_helper=pi_cloud,
+            helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="claude",
+            token_hint=True, typed_only=False, share_favorites=False, active_helper=cloud,
         )
         self.assertFalse(sp._ai_fav_confirm_box.get_visible())
         sp.set_ai_state(
@@ -726,9 +730,6 @@ class PrivacyAndConsentTest(unittest.TestCase):
         from radio.stores import SettingsStore, SongLogEntry, SongLogStore
 
         with tempfile.TemporaryDirectory() as td:
-            live_local_state = {"pi": True}
-            refresh_calls: list[int] = []
-
             class _AppStub:
                 _active_ai_helper = EarthRadioApp._active_ai_helper
                 _ready_ai_helpers = EarthRadioApp._ready_ai_helpers
@@ -736,22 +737,12 @@ class PrivacyAndConsentTest(unittest.TestCase):
                 _helper_consent_key = EarthRadioApp._helper_consent_key
                 _effective_share_favorites = EarthRadioApp._effective_share_favorites
                 _reconcile_favorites_consent = EarthRadioApp._reconcile_favorites_consent
-                _on_helper_locality_drifted = EarthRadioApp._on_helper_locality_drifted
-                _check_helper_drifted_to_cloud = EarthRadioApp._check_helper_drifted_to_cloud
                 _on_ai_helpers_loaded = EarthRadioApp._on_ai_helpers_loaded
                 _on_setting_changed = EarthRadioApp._on_setting_changed
-                _on_ask_ai_submit = EarthRadioApp._on_ask_ai_submit
-                _on_programme_ask = EarthRadioApp._on_programme_ask
                 _sync_ai_ui = EarthRadioApp._sync_ai_ui
                 _sync_ai_context = EarthRadioApp._sync_ai_context
                 _verified_public_stations = EarthRadioApp._verified_public_stations
                 _current_ai_context = EarthRadioApp._current_ai_context
-
-                def _live_helper_is_local(self, hid: str) -> bool:
-                    return bool(live_local_state.get(hid, False))
-
-                def _refresh_ai_helpers_async(self) -> None:
-                    refresh_calls.append(1)
 
             app = _AppStub()
             app.settings_store = SettingsStore(path=Path(td) / "settings.json")
@@ -767,11 +758,12 @@ class PrivacyAndConsentTest(unittest.TestCase):
             app._ask_runner = type("_R", (), {"busy": False})()
             app._active_view_id = "atlas"
 
-            # Confirm for local Ollama (bound to ID + locality)
-            app.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": "ollama:llama3.2|local"})
+            # Confirm for local Ollama (bound to its ID)
+            app._on_setting_changed("ai_share_favorites", True)
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "ollama:llama3.2|local")
             self.assertTrue(app._effective_share_favorites())
 
-            # Simulate restart where Automatic now picks a cloud helper (prev_helper was None)
+            # Simulate restart where Automatic now picks a cloud agent: consent cleared
             app._ai_helpers = []
             self.assertFalse(app._effective_share_favorites())
             app._on_ai_helpers_loaded([
@@ -782,67 +774,36 @@ class PrivacyAndConsentTest(unittest.TestCase):
             self.assertIs(app.settings_store.get("ai_share_favorites"), False)
             self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")
 
-            # Confirm for claude, then switch to grok -> consent cleared
+            # Agents can never be given consent: claude, and pi even when a stale dict claims it is local
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertTrue(app._effective_share_favorites())
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "claude|cloud")
-            app._ai_helpers.append(
-                {"id": "grok", "name": "Grok", "kind": "agent", "tokens": "plan", "ready": True}
-            )
-            app._on_setting_changed("ai_helper", "grok")
-            self.assertFalse(app._effective_share_favorites())
             self.assertIs(app.settings_store.get("ai_share_favorites"), False)
-
-            # Same helper ID switching from local to cloud (live on disk without helper refresh!) clears consent
+            self.assertFalse(app._effective_share_favorites())
             app._ai_helpers = [
-                {"id": "pi", "name": "pi (local)", "kind": "local", "tokens": "free", "local": True, "ready": True},
+                {"id": "pi", "name": "pi", "kind": "local", "tokens": "free", "local": True, "ready": True},
             ]
             app.settings_store.update({"ai_helper": "pi"})
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "pi|local")
-            self.assertTrue(app._effective_share_favorites(live=True))
-
-            # User reconfigures ~/.pi to cloud while app stays running (cached _ai_helpers is stale!)
-            live_local_state["pi"] = False
-            self.assertFalse(app._effective_share_favorites(live=True))
-
-            # Both _on_ask_ai_submit() and _on_programme_ask() abort before dispatch, revoke consent, and refresh
-            view_errors: list[str] = []
-            running_calls: list[bool] = []
-            app._ask_cancelling = False
-            app._ask_worker_thread = None
-            app._ask_ai_view = type(
-                "_V", (),
-                {
-                    "set_error": lambda _self, msg, **_kw: view_errors.append(str(msg)),
-                    "set_running": lambda _self, r: running_calls.append(bool(r)),
-                    "set_helper_state": lambda _self, *_a, **_kw: None,
-                    "set_privacy_state": lambda _self, *_a, **_kw: None,
-                },
-            )()
-            app._on_ask_ai_submit("now_playing", "What is playing?")
-            self.assertEqual(running_calls, [])
-            self.assertEqual(len(view_errors), 1)
             self.assertIs(app.settings_store.get("ai_share_favorites"), False)
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")
-            self.assertEqual(len(refresh_calls), 1)
+            self.assertEqual(app._helper_consent_key(app._ai_helpers[0]), "")
 
-            app._on_programme_ask("What is on tonight?")
-            self.assertEqual(running_calls, [])
-            self.assertEqual(len(view_errors), 2)
-            self.assertEqual(len(refresh_calls), 2)
-            app._ask_ai_view = None
+            # A consent saved by <= 0.7.7 for a cloud agent or pi is ignored and cleared
+            for legacy in ("claude|cloud", "pi|local", "hermes|local"):
+                app.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": legacy})
+                self.assertFalse(app._effective_share_favorites())
+                app._reconcile_favorites_consent()
+                self.assertIs(app.settings_store.get("ai_share_favorites"), False)
 
-            # Confirming a stale local banner after disk switched to cloud is also refused
+            # Switching from the confirmed local server to an agent clears consent
+            app._ai_helpers = [
+                {"id": "ollama:llama3.2", "name": "Ollama", "kind": "local", "tokens": "free", "ready": True},
+                {"id": "grok", "name": "Grok", "kind": "agent", "tokens": "plan", "ready": True},
+            ]
+            app.settings_store.update({"ai_helper": "ollama:llama3.2"})
             app._on_setting_changed("ai_share_favorites", True)
+            self.assertTrue(app._effective_share_favorites())
+            app._on_setting_changed("ai_helper", "grok")
+            self.assertFalse(app._effective_share_favorites())
             self.assertIs(app.settings_store.get("ai_share_favorites"), False)
-            self.assertEqual(len(refresh_calls), 3)
-
-            # Reloading helpers with pi as cloud keeps consent off
-            app._on_ai_helpers_loaded([
-                {"id": "pi", "name": "pi (cloud)", "kind": "agent", "tokens": "plan", "local": False, "ready": True},
-            ])
-            self.assertFalse(app._effective_share_favorites(live=True))
 
             # Imported / unverified stations in favorites, history, playback, or song log MUST NOT leak
             imported_fav = RadioStation.from_api_dict({
@@ -1051,6 +1012,66 @@ class PrivacyAndConsentTest(unittest.TestCase):
             self.assertEqual(server_calls, [("ollama", "qwen2.5"), ("ollama", "qwen2.5")])
             self.assertFalse(ans_local.interp.used_rules)
             self.assertFalse(ans_local.local_drifted)
+
+            # Backstop: favorites included for an agent (caller forgot require_local) never reach it
+            with (
+                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/claude"),
+                mock.patch.object(plugin_ai, "_run_helper",
+                                  side_effect=AssertionError("favorites must never reach an agent")),
+            ):
+                ctx_agent = replace(ctx_local, helper_id="claude", require_local=False)
+                ans_agent = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?", ctx_agent)
+            self.assertTrue(ans_agent.interp.used_rules)
+            self.assertEqual(ans_agent.interp.ai_note, LOCAL_DRIFT_ERROR)
+
+    def test_local_server_dispatch_stays_on_this_pc(self):
+        """Ollama cloud models are neither listed nor asked; redirects are errors; only loopback ports."""
+        from unittest import mock
+        import plugin_ai
+
+        tags = {"models": [
+            {"name": "qwen2.5:latest"},
+            {"name": "gpt-oss:120b-cloud"},
+            {"name": "kimi-k2:cloud"},
+            {"name": "my-alias:latest", "remote_host": "https://ollama.com:443", "remote_model": "gpt-oss:120b"},
+        ]}
+        calls: list[tuple[str, int, str]] = []
+
+        def fake_http(method, port, path, body=None, **_kw):
+            calls.append((method, port, path))
+            if path == "/api/tags":
+                return 200, tags
+            if path == "/api/chat":
+                return 200, {"message": {"content": "local answer"}}
+            return 404, None
+
+        with (
+            mock.patch.object(plugin_ai, "local_http", side_effect=fake_http),
+            mock.patch.object(plugin_ai, "_prepare_local", return_value=True),
+            mock.patch.object(plugin_ai, "record", return_value=None),
+        ):
+            self.assertEqual(plugin_ai._server_models("ollama", 11434), ["qwen2.5:latest"])
+            for cloud in ("gpt-oss:120b-cloud", "kimi-k2:cloud", "my-alias:latest"):
+                calls.clear()
+                with self.assertRaises(plugin_ai.AskError):
+                    plugin_ai.ask(f"ollama:{cloud}", "hi", plugin="t", task="t", require_local=True)
+                self.assertNotIn(("POST", 11434, "/api/chat"), calls, msg=cloud)
+            calls.clear()
+            self.assertEqual(plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t", require_local=True),
+                             "local answer")
+            self.assertIn(("POST", 11434, "/api/chat"), calls)
+
+        # A redirect from the local server is an error, never followed
+        with (
+            mock.patch.object(plugin_ai, "local_http", return_value=(307, None)),
+            mock.patch.object(plugin_ai, "_prepare_local", return_value=True),
+            mock.patch.object(plugin_ai, "record", return_value=None),
+        ):
+            with self.assertRaises(plugin_ai.AskError):
+                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", require_local=True)
+        # local_http only ever talks to the fixed local ports
+        with self.assertRaises(plugin_ai.AskError):
+            plugin_ai.local_http("GET", 443, "/v1/models")
 
 
 if __name__ == "__main__":
