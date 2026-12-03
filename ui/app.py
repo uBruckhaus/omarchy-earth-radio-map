@@ -2860,21 +2860,61 @@ class EarthRadioApp(Gtk.Application):
 
         run_in_background(worker, done)
 
-    def _effective_share_favorites(self, active_helper: dict[str, Any] | None = None) -> bool:
-        """Favorites sharing is only active when explicitly confirmed for the currently active helper ID."""
+    @staticmethod
+    def _live_helper_is_local(helper_id: str) -> bool:
+        """Re-check live disk config locality for helpers whose backend can switch between local and cloud."""
+        return is_local_helper(helper_id)
+
+    def _helper_consent_key(self, helper: dict[str, Any] | None, *, live: bool = False) -> str:
+        if not isinstance(helper, dict):
+            return ""
+        hid = str(helper.get("id") or "").strip()
+        if not hid:
+            return ""
+        local = is_local_helper(helper)
+        if live and hid in ("pi", "hermes"):
+            local = bool(self._live_helper_is_local(hid))
+        return f"{hid}|{'local' if local else 'cloud'}"
+
+    def _effective_share_favorites(self, active_helper: dict[str, Any] | None = None, *, live: bool = False) -> bool:
+        """Favorites sharing is only active when explicitly confirmed for the currently active helper ID + locality."""
         if self.settings_store.get("ai_share_favorites") is not True:
             return False
         helper = self._active_ai_helper() if active_helper is None else active_helper
-        active_id = str(helper.get("id") or "").strip() if isinstance(helper, dict) else ""
-        consented_id = str(self.settings_store.get("ai_share_favorites_helper") or "").strip()
-        return bool(active_id) and consented_id == active_id
+        active_key = self._helper_consent_key(helper, live=live)
+        consented_key = str(self.settings_store.get("ai_share_favorites_helper") or "").strip()
+        return bool(active_key) and consented_key == active_key
 
-    def _reconcile_favorites_consent(self) -> None:
+    def _reconcile_favorites_consent(self, *, live: bool = False) -> None:
         """Clear saved favorites consent whenever the active helper no longer matches the confirmed helper."""
         if self.settings_store.get("ai_share_favorites") is not True:
             return
-        if not self._effective_share_favorites():
+        if not self._effective_share_favorites(live=live):
             self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
+
+    def _on_helper_locality_drifted(self) -> bool:
+        """Revoke stale favorites consent and refresh helper metadata after live local/cloud drift."""
+        self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
+        self._sync_ai_ui()
+        self._refresh_ai_helpers_async()
+        return False
+
+    def _check_helper_drifted_to_cloud(self, helper: dict[str, Any] | None) -> bool:
+        """If a cached local pi/hermes helper switched to cloud on disk, abort the send, revoke consent, and refresh."""
+        if not isinstance(helper, dict):
+            return False
+        hid = str(helper.get("id") or "").strip()
+        if hid not in ("pi", "hermes"):
+            return False
+        if is_local_helper(helper) and not self._live_helper_is_local(hid):
+            self._on_helper_locality_drifted()
+            if self._ask_ai_view is not None:
+                self._ask_ai_view.set_error(
+                    _("Helper switched from local to cloud. Helper list refreshed — please review and ask again."),
+                    show_settings_link=True,
+                )
+            return True
+        return False
 
     def _on_ai_helpers_loaded(self, helpers: list[dict[str, Any]]) -> bool:
         self._ai_helpers_loading = False
@@ -2926,36 +2966,25 @@ class EarthRadioApp(Gtk.Application):
             if self._active_view_id == "ask_ai":
                 self._select_view("atlas", animate=False, keep_settings=True)
 
-    def _current_ai_context(self) -> dict[str, Any]:
-        topic_q = self._topic_view.current_query().query if self._topic_view is not None else ""
-        # Never leak private station nicknames or custom stream names in Ask AI playback context
-        public_by_uuid: dict[str, str] = {}
-        for pool in (
-            self._all_stations,
-            self._remote_hits,
-            [h.station for h in self.history_store.items],
-            self.favorites_store.items,
-        ):
+    def _verified_public_stations(self) -> dict[str, RadioStation]:
+        """Stations with verified public catalog provenance (never favorites, history, or imports)."""
+        verified: dict[str, RadioStation] = {}
+        for pool in (self._all_stations, self._remote_hits):
             for st in pool:
                 if st.uuid and not st.uuid.startswith("custom-") and st.name:
-                    public_by_uuid.setdefault(st.uuid, st.name)
-        songs_for_ai: list[dict[str, str]] = [
-            {
-                "title": s.title,
-                "station_uuid": s.station_uuid,
-                "station": (
-                    "" if (not s.station_uuid or s.station_uuid.startswith("custom-"))
-                    else public_by_uuid.get(s.station_uuid, "")
-                ),
-            }
-            for s in self.song_log_store.items[:6]
-        ]
+                    verified.setdefault(st.uuid, st)
+        return verified
+
+    def _current_ai_context(self) -> dict[str, Any]:
+        topic_q = self._topic_view.current_query().query if self._topic_view is not None else ""
+        # Only include live station & recent-song metadata proven against the public catalog
         return build_radio_context(
             self._last_snapshot,
-            recent_songs=songs_for_ai,
+            recent_songs=self.song_log_store.items[:6],
             current_topic_query=topic_q,
             language=current_language(),
             include_private_names=False,
+            verified_stations=self._verified_public_stations(),
         )
 
     def _sync_ai_context(self) -> None:
@@ -3007,6 +3036,9 @@ class EarthRadioApp(Gtk.Application):
             )
             return
 
+        if self._check_helper_drifted_to_cloud(helper):
+            return
+
         helper_id = str(helper.get("id") or "")
         typed_only = bool(self.settings_store.get("ai_typed_only", False))
         ctx = None if typed_only else self._current_ai_context()
@@ -3053,9 +3085,14 @@ class EarthRadioApp(Gtk.Application):
         if view is None or (self._ask_worker_thread is not None and self._ask_worker_thread.is_alive()):
             return
         helper = self._active_ai_helper() if interp is None else None
+        if self._check_helper_drifted_to_cloud(helper):
+            return
         helper_id = str(helper.get("id") or "") if helper else ""
         typed_only = bool(self.settings_store.get("ai_typed_only", False))
-        share_favorites = self._effective_share_favorites(helper) and not typed_only
+        cached_share = self._effective_share_favorites(helper, live=False) and not typed_only
+        share_favorites = self._effective_share_favorites(helper, live=True) and not typed_only
+        if cached_share and not share_favorites:
+            self._on_helper_locality_drifted()
         service = self.programme_service
         registry = service.registry
         favorites = list(self.favorites_store.items)
@@ -3721,11 +3758,14 @@ class EarthRadioApp(Gtk.Application):
         if key == "ai_share_favorites":
             if value is True:
                 active = self._active_ai_helper()
-                active_id = str(active.get("id") or "").strip() if isinstance(active, dict) else ""
-                if active_id:
-                    self.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": active_id})
+                cached_key = self._helper_consent_key(active, live=False)
+                live_key = self._helper_consent_key(active, live=True)
+                if live_key and live_key == cached_key:
+                    self.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": live_key})
                 else:
                     self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
+                    if cached_key and live_key != cached_key:
+                        self._refresh_ai_helpers_async()
             else:
                 self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
         else:

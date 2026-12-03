@@ -552,5 +552,6 @@
   "This sends your saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Without this, saved favorites are never sent and are still matched locally.": "Dit verzendt je opgeslagen favoriete zendernamen (inclusief eigen bijnamen) bij Programma & planning-AI-verzoeken. Zonder dit worden favorieten nooit verzonden en toch lokaal herkend.",
   "Limit Ask AI requests to the text you type — no playing station, recent songs, or station list": "Beperk AI-verzoeken tot de getypte tekst — geen spelende zender, recente nummers of zenderlijst",
   "Include saved favorites in Ask AI": "Opgeslagen favorieten meezenden in Vraag AI",
-  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts": "Verzend opgeslagen favoriete zendernamen (inclusief eigen bijnamen) bij Programma & planning-AI-verzoeken"
+  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts": "Verzend opgeslagen favoriete zendernamen (inclusief eigen bijnamen) bij Programma & planning-AI-verzoeken",
+  "Helper switched from local to cloud. Helper list refreshed — please review and ask again.": "De assistent is overgeschakeld van lokaal naar de cloud. Lijst vernieuwd — controleer en vraag opnieuw."
 }

@@ -148,8 +148,12 @@ def is_local_helper(helper: dict[str, Any] | str | None) -> bool:
     if helper is None:
         return False
     if isinstance(helper, dict):
-        if helper.get("kind") == "local" or helper.get("tokens") == "free" or helper.get("local") is True:
+        if helper.get("local") is not None:
+            return bool(helper.get("local"))
+        if helper.get("kind") == "local" or helper.get("tokens") == "free":
             return True
+        if helper.get("tokens") in ("plan", "api"):
+            return False
         hid = helper.get("id")
         return isinstance(hid, str) and plugin_ai.is_local(hid)
     if isinstance(helper, str):
@@ -405,9 +409,18 @@ def build_radio_context(
     language: str = "en",
     *,
     include_private_names: bool = False,
+    verified_stations: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build sanitized playback & listening context dict (zero URLs, control chars stripped)."""
+    """Build sanitized playback & listening context dict (zero URLs, control chars stripped).
+
+    When ``include_private_names`` is False (the default), live station metadata and
+    recent-song entries are fail-closed: they are included ONLY when proven against a
+    verified public catalog entry in ``verified_stations`` (matching UUID and non-empty
+    stream URL for both live stations and recent songs), taking metadata strictly from
+    the catalog record so imported or private records never leak to an AI helper.
+    """
     lang = language if isinstance(language, str) and language in SUPPORTED_CODES else "en"
+    verified = verified_stations if isinstance(verified_stations, dict) else {}
     ctx: dict[str, Any] = {
         "language": lang,
         "mode": "idle",
@@ -439,57 +452,76 @@ def build_radio_context(
                 "duration_sec": min(dur_int, 7 * 86400),
             }
         elif station is not None:
-            ctx["mode"] = "live"
-            raw_tags = getattr(station, "tags", ()) or ()
-            clean_tags = [
-                t for t in (sanitize_text(x, 32) for x in list(raw_tags)[:8]) if t
-            ]
-            br = getattr(snap, "live_bitrate", 0) or getattr(station, "bitrate", 0)
-            br_int = int(br) if isinstance(br, (int, float)) and not isinstance(br, bool) and br > 0 else 0
-            codec = sanitize_text(getattr(snap, "live_codec", "") or getattr(station, "codec", ""), 24)
             raw_uuid = str(getattr(station, "uuid", "") or "")
-            if include_private_names:
-                station_name = getattr(station, "display_name", "") or getattr(station, "name", "")
-            elif raw_uuid.startswith("custom-"):
-                station_name = ""
-            else:
-                station_name = getattr(station, "name", "")
-            ctx["station"] = {
-                "name": sanitize_text(station_name, 140),
-                "country": sanitize_text(getattr(station, "country", ""), 64),
-                "state": sanitize_text(getattr(station, "state", ""), 64),
-                "language": sanitize_text(getattr(station, "language", ""), 40),
-                "tags": clean_tags,
-                "codec": codec,
-                "bitrate": min(br_int, 10000),
-            }
-            ctx["stream_title"] = sanitize_text(getattr(snap, "stream_title", ""), 180)
+            pub_station = station
+            allowed = True
+            if not include_private_names:
+                cat = verified.get(raw_uuid) if (raw_uuid and not raw_uuid.startswith("custom-")) else None
+                cat_url = str(getattr(cat, "stream_url", "") or "").strip() if cat is not None else ""
+                st_url = str(getattr(station, "stream_url", "") or "").strip()
+                if cat is None or not cat_url or cat_url != st_url:
+                    allowed = False
+                else:
+                    pub_station = cat
+            if allowed:
+                ctx["mode"] = "live"
+                raw_tags = getattr(pub_station, "tags", ()) or ()
+                clean_tags = [
+                    t for t in (sanitize_text(x, 32) for x in list(raw_tags)[:8]) if t
+                ]
+                br = getattr(snap, "live_bitrate", 0) or getattr(pub_station, "bitrate", 0)
+                br_int = int(br) if isinstance(br, (int, float)) and not isinstance(br, bool) and br > 0 else 0
+                codec = sanitize_text(getattr(snap, "live_codec", "") or getattr(pub_station, "codec", ""), 24)
+                if include_private_names:
+                    station_name = getattr(pub_station, "display_name", "") or getattr(pub_station, "name", "")
+                else:
+                    station_name = getattr(pub_station, "name", "")
+                ctx["station"] = {
+                    "name": sanitize_text(station_name, 140),
+                    "country": sanitize_text(getattr(pub_station, "country", ""), 64),
+                    "state": sanitize_text(getattr(pub_station, "state", ""), 64),
+                    "language": sanitize_text(getattr(pub_station, "language", ""), 40),
+                    "tags": clean_tags,
+                    "codec": codec,
+                    "bitrate": min(br_int, 10000),
+                }
+                ctx["stream_title"] = sanitize_text(getattr(snap, "stream_title", ""), 180)
 
     if recent_songs:
         songs_out: list[dict[str, str]] = []
         for entry in list(recent_songs)[:6]:
             if isinstance(entry, str):
+                if not include_private_names:
+                    continue
                 t = sanitize_text(entry, 140)
                 if t:
                     songs_out.append({"title": t, "station": ""})
             elif isinstance(entry, dict):
                 t = sanitize_text(entry.get("title", ""), 140)
                 suuid = str(entry.get("station_uuid") or "")
-                st = (
-                    ""
-                    if (not include_private_names and suuid.startswith("custom-"))
-                    else sanitize_text(entry.get("station_name") or entry.get("station") or "", 100)
-                )
+                if not include_private_names:
+                    cat = verified.get(suuid) if (suuid and not suuid.startswith("custom-")) else None
+                    cat_url = str(getattr(cat, "stream_url", "") or "").strip() if cat is not None else ""
+                    entry_url = str(entry.get("stream_url") or "").strip()
+                    if cat is None or not cat_url or cat_url != entry_url:
+                        continue
+                    st = sanitize_text(getattr(cat, "name", ""), 100)
+                else:
+                    st = sanitize_text(entry.get("station_name") or entry.get("station") or "", 100)
                 if t:
                     songs_out.append({"title": t, "station": st})
             else:
                 t = sanitize_text(getattr(entry, "title", ""), 140)
                 suuid = str(getattr(entry, "station_uuid", "") or "")
-                st = (
-                    ""
-                    if (not include_private_names and suuid.startswith("custom-"))
-                    else sanitize_text(getattr(entry, "station_name", ""), 100)
-                )
+                if not include_private_names:
+                    cat = verified.get(suuid) if (suuid and not suuid.startswith("custom-")) else None
+                    cat_url = str(getattr(cat, "stream_url", "") or "").strip() if cat is not None else ""
+                    entry_url = str(getattr(entry, "stream_url", "") or "").strip()
+                    if cat is None or not cat_url or cat_url != entry_url:
+                        continue
+                    st = sanitize_text(getattr(cat, "name", ""), 100)
+                else:
+                    st = sanitize_text(getattr(entry, "station_name", ""), 100)
                 if t:
                     songs_out.append({"title": t, "station": st})
         ctx["recent_songs"] = songs_out

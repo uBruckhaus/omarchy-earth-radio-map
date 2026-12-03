@@ -39,7 +39,7 @@ from .paths import runtime_dir
 from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
-USER_AGENT = "EarthRadioMap/0.7.5"
+USER_AGENT = "EarthRadioMap/0.7.6"
 
 
 def _finite_secs(value) -> float | None:

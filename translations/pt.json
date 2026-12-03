@@ -552,5 +552,6 @@
   "This sends your saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Without this, saved favorites are never sent and are still matched locally.": "Isso envia os nomes das suas estações favoritas salvas (incluindo apelidos personalizados) nas solicitações de IA de Programação e agendamentos. Sem isso, os favoritos nunca são enviados e continuam sendo reconhecidos localmente.",
   "Limit Ask AI requests to the text you type — no playing station, recent songs, or station list": "Limitar as solicitações de IA ao texto digitado — sem estação atual, músicas recentes ou lista de estações",
   "Include saved favorites in Ask AI": "Incluir favoritos salvos em Perguntar à IA",
-  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts": "Enviar nomes de estações favoritas salvas (incluindo apelidos próprios) nas solicitações de IA de Programação e agendamentos"
+  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts": "Enviar nomes de estações favoritas salvas (incluindo apelidos próprios) nas solicitações de IA de Programação e agendamentos",
+  "Helper switched from local to cloud. Helper list refreshed — please review and ask again.": "O assistente mudou de local para a nuvem. Lista atualizada — verifique e pergunte novamente."
 }

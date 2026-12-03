@@ -9,7 +9,7 @@ from typing import Any
 
 from .map_skins import VALID_SKIN_IDS
 from .paths import atomic_write_json, config_dir, read_json_file
-from .station import RadioStation, finite_float, sanitize_text
+from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -353,6 +353,7 @@ class SongLogEntry:
     station_name: str
     station_uuid: str
     heard_at: int = 0
+    stream_url: str = ""
 
 
 MAX_SONG_LOG_ITEMS = 200
@@ -383,13 +384,23 @@ class SongLogStore:
                     continue
                 st_name = sanitize_text(entry.get("station_name") or "", 140)
                 st_uuid = sanitize_text(entry.get("station_uuid") or "", 128)
+                raw_url = str(entry.get("stream_url") or "").strip()
+                st_url = raw_url if is_safe_stream_url(raw_url) else ""
                 raw_ts = entry.get("heard_at")
                 ts = None if isinstance(raw_ts, str) else finite_float(raw_ts)  # 309-digit int: no OverflowError
                 if ts is not None:
                     heard_at = max(0, min(int(ts), 253402300799))  # up to year 9999
                 else:
                     heard_at = 0
-                out.append(SongLogEntry(title=title, station_name=st_name, station_uuid=st_uuid, heard_at=heard_at))
+                out.append(
+                    SongLogEntry(
+                        title=title,
+                        station_name=st_name,
+                        station_uuid=st_uuid,
+                        heard_at=heard_at,
+                        stream_url=st_url,
+                    )
+                )
                 if len(out) >= self._max_items:
                     break
         self._items = out
@@ -402,6 +413,7 @@ class SongLogStore:
                 "station_name": e.station_name,
                 "station_uuid": e.station_uuid,
                 "heard_at": e.heard_at,
+                "stream_url": e.stream_url,
             }
             for e in self._items
         ]
@@ -414,11 +426,17 @@ class SongLogStore:
         cleaned = sanitize_text(title, 180)
         if not cleaned or cleaned.lower() == station.display_name.lower():
             return False
-        if self._items and self._items[0].title == cleaned and self._items[0].station_uuid == station.uuid:
+        st_url = station.stream_url if is_safe_stream_url(station.stream_url) else ""
+        if (
+            self._items
+            and self._items[0].title == cleaned
+            and self._items[0].station_uuid == station.uuid
+            and self._items[0].stream_url == st_url
+        ):
             return False
-        # Deduplicate identical song+station further down the log by bumping to top
+        # Deduplicate identical song+station+stream further down the log by bumping to top
         for idx, existing in enumerate(self._items):
-            if existing.title == cleaned and existing.station_uuid == station.uuid:
+            if existing.title == cleaned and existing.station_uuid == station.uuid and existing.stream_url == st_url:
                 self._items.pop(idx)
                 break
         self._items.insert(
@@ -428,6 +446,7 @@ class SongLogStore:
                 station_name=station.display_name,
                 station_uuid=station.uuid,
                 heard_at=int(time.time()),
+                stream_url=st_url,
             ),
         )
         if len(self._items) > self._max_items:

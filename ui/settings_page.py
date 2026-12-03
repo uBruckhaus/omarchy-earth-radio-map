@@ -426,10 +426,18 @@ class SettingsPage(Gtk.ScrolledWindow):
     ) -> None:
         self._ready = False
         try:
-            prev_hid = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
+            prev_sig = (
+                (self._active_helper.get("id"), is_local_helper(self._active_helper))
+                if isinstance(self._active_helper, dict)
+                else None
+            )
             self._active_helper = dict(active_helper) if isinstance(active_helper, dict) else None
-            new_hid = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
-            if prev_hid != new_hid:
+            new_sig = (
+                (self._active_helper.get("id"), is_local_helper(self._active_helper))
+                if isinstance(self._active_helper, dict)
+                else None
+            )
+            if prev_sig != new_sig:
                 self._ai_fav_confirm_box.set_visible(False)
             mode = _ai_mode_from_setting(ai_enabled)
             if mode in self._ai_mode_ids:

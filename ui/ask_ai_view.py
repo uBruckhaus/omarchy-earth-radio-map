@@ -515,10 +515,18 @@ class AskAiView(Gtk.Box):
         token_hint_enabled: bool,
         helpers_loading: bool = False,
     ) -> None:
-        prev_hid = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
+        prev_sig = (
+            (self._active_helper.get("id"), is_local_helper(self._active_helper))
+            if isinstance(self._active_helper, dict)
+            else None
+        )
         self._active_helper = dict(active_helper) if isinstance(active_helper, dict) else None
-        new_hid = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
-        if prev_hid != new_hid:
+        new_sig = (
+            (self._active_helper.get("id"), is_local_helper(self._active_helper))
+            if isinstance(self._active_helper, dict)
+            else None
+        )
+        if prev_sig != new_sig:
             self._fav_confirm_banner.set_visible(False)
         if helpers is not None:
             self._all_helpers = list(helpers)

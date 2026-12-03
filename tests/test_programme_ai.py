@@ -620,6 +620,16 @@ class PrivacyAndConsentTest(unittest.TestCase):
         view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
         self.assertFalse(view._fav_confirm_banner.get_visible())
 
+        # Same helper ID switching locality (pi local -> pi cloud) also dismisses stale confirmation banner
+        pi_local = {"id": "pi", "name": "pi", "kind": "local", "tokens": "free", "local": True, "ready": True}
+        pi_cloud = {"id": "pi", "name": "pi", "kind": "agent", "tokens": "plan", "local": False, "ready": True}
+        view.set_helper_state(pi_local, helpers=[pi_local], token_hint_enabled=True)
+        view._share_fav_chk.set_active(True)
+        self.assertTrue(view._fav_confirm_banner.get_visible())
+        view.set_helper_state(pi_cloud, helpers=[pi_cloud], token_hint_enabled=True)
+        self.assertFalse(view._fav_confirm_banner.get_visible())
+        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
+
         # Ask again and cancel -> remains off
         view._share_fav_chk.set_active(True)
         self.assertTrue(view._fav_confirm_banner.get_visible())
@@ -679,6 +689,23 @@ class PrivacyAndConsentTest(unittest.TestCase):
         )
         self.assertFalse(sp._ai_fav_confirm_box.get_visible())
 
+        # Same helper ID switching locality (pi local -> pi cloud) dismisses stale Settings confirmation box
+        sp.set_ai_state(
+            helpers=[pi_local], loading=False, ai_enabled=None, current_helper="pi",
+            token_hint=True, typed_only=False, share_favorites=False, active_helper=pi_local,
+        )
+        sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
+        self.assertTrue(sp._ai_fav_confirm_box.get_visible())
+        sp.set_ai_state(
+            helpers=[pi_cloud], loading=False, ai_enabled=None, current_helper="pi",
+            token_hint=True, typed_only=False, share_favorites=False, active_helper=pi_cloud,
+        )
+        self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+        sp.set_ai_state(
+            helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="ollama:llama3.2",
+            token_hint=True, typed_only=False, share_favorites=False, active_helper=local,
+        )
+
         # Re-open for local helper and accept
         sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
         self.assertIn("Ollama", sp._ai_fav_confirm_title.get_text())
@@ -694,20 +721,35 @@ class PrivacyAndConsentTest(unittest.TestCase):
         except Exception as exc:  # noqa: BLE001
             self.skipTest(f"GTK4 unavailable: {exc}")
         from radio.mpv_player import PlaybackSnapshot
-        from radio.stores import SettingsStore, SongLogEntry
+        from radio.stores import SettingsStore, SongLogEntry, SongLogStore
 
         with tempfile.TemporaryDirectory() as td:
+            live_local_state = {"pi": True}
+            refresh_calls: list[int] = []
+
             class _AppStub:
                 _active_ai_helper = EarthRadioApp._active_ai_helper
                 _ready_ai_helpers = EarthRadioApp._ready_ai_helpers
                 _ai_enabled_effective = EarthRadioApp._ai_enabled_effective
+                _helper_consent_key = EarthRadioApp._helper_consent_key
                 _effective_share_favorites = EarthRadioApp._effective_share_favorites
                 _reconcile_favorites_consent = EarthRadioApp._reconcile_favorites_consent
+                _on_helper_locality_drifted = EarthRadioApp._on_helper_locality_drifted
+                _check_helper_drifted_to_cloud = EarthRadioApp._check_helper_drifted_to_cloud
                 _on_ai_helpers_loaded = EarthRadioApp._on_ai_helpers_loaded
                 _on_setting_changed = EarthRadioApp._on_setting_changed
+                _on_ask_ai_submit = EarthRadioApp._on_ask_ai_submit
+                _on_programme_ask = EarthRadioApp._on_programme_ask
                 _sync_ai_ui = EarthRadioApp._sync_ai_ui
                 _sync_ai_context = EarthRadioApp._sync_ai_context
+                _verified_public_stations = EarthRadioApp._verified_public_stations
                 _current_ai_context = EarthRadioApp._current_ai_context
+
+                def _live_helper_is_local(self, hid: str) -> bool:
+                    return bool(live_local_state.get(hid, False))
+
+                def _refresh_ai_helpers_async(self) -> None:
+                    refresh_calls.append(1)
 
             app = _AppStub()
             app.settings_store = SettingsStore(path=Path(td) / "settings.json")
@@ -723,8 +765,8 @@ class PrivacyAndConsentTest(unittest.TestCase):
             app._ask_runner = type("_R", (), {"busy": False})()
             app._active_view_id = "atlas"
 
-            # Confirm for local Ollama
-            app.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": "ollama:llama3.2"})
+            # Confirm for local Ollama (bound to ID + locality)
+            app.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": "ollama:llama3.2|local"})
             self.assertTrue(app._effective_share_favorites())
 
             # Simulate restart where Automatic now picks a cloud helper (prev_helper was None)
@@ -741,7 +783,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
             # Confirm for claude, then switch to grok -> consent cleared
             app._on_setting_changed("ai_share_favorites", True)
             self.assertTrue(app._effective_share_favorites())
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "claude")
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "claude|cloud")
             app._ai_helpers.append(
                 {"id": "grok", "name": "Grok", "kind": "agent", "tokens": "plan", "ready": True}
             )
@@ -749,27 +791,110 @@ class PrivacyAndConsentTest(unittest.TestCase):
             self.assertFalse(app._effective_share_favorites())
             self.assertIs(app.settings_store.get("ai_share_favorites"), False)
 
-            # Removed favorite's private nickname in song_log_store must NOT leak in _current_ai_context()
+            # Same helper ID switching from local to cloud (live on disk without helper refresh!) clears consent
+            app._ai_helpers = [
+                {"id": "pi", "name": "pi (local)", "kind": "local", "tokens": "free", "local": True, "ready": True},
+            ]
+            app.settings_store.update({"ai_helper": "pi"})
+            app._on_setting_changed("ai_share_favorites", True)
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "pi|local")
+            self.assertTrue(app._effective_share_favorites(live=True))
+
+            # User reconfigures ~/.pi to cloud while app stays running (cached _ai_helpers is stale!)
+            live_local_state["pi"] = False
+            self.assertFalse(app._effective_share_favorites(live=True))
+
+            # Both _on_ask_ai_submit() and _on_programme_ask() abort before dispatch, revoke consent, and refresh
+            view_errors: list[str] = []
+            running_calls: list[bool] = []
+            app._ask_cancelling = False
+            app._ask_worker_thread = None
+            app._ask_ai_view = type(
+                "_V", (),
+                {
+                    "set_error": lambda _self, msg, **_kw: view_errors.append(str(msg)),
+                    "set_running": lambda _self, r: running_calls.append(bool(r)),
+                    "set_helper_state": lambda _self, *_a, **_kw: None,
+                    "set_privacy_state": lambda _self, *_a, **_kw: None,
+                },
+            )()
+            app._on_ask_ai_submit("now_playing", "What is playing?")
+            self.assertEqual(running_calls, [])
+            self.assertEqual(len(view_errors), 1)
+            self.assertIs(app.settings_store.get("ai_share_favorites"), False)
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")
+            self.assertEqual(len(refresh_calls), 1)
+
+            app._on_programme_ask("What is on tonight?")
+            self.assertEqual(running_calls, [])
+            self.assertEqual(len(view_errors), 2)
+            self.assertEqual(len(refresh_calls), 2)
+            app._ask_ai_view = None
+
+            # Confirming a stale local banner after disk switched to cloud is also refused
+            app._on_setting_changed("ai_share_favorites", True)
+            self.assertIs(app.settings_store.get("ai_share_favorites"), False)
+            self.assertEqual(len(refresh_calls), 3)
+
+            # Reloading helpers with pi as cloud keeps consent off
+            app._on_ai_helpers_loaded([
+                {"id": "pi", "name": "pi (cloud)", "kind": "agent", "tokens": "plan", "local": False, "ready": True},
+            ])
+            self.assertFalse(app._effective_share_favorites(live=True))
+
+            # Imported / unverified stations in favorites, history, playback, or song log MUST NOT leak
+            imported_fav = RadioStation.from_api_dict({
+                "stationuuid": "imported-private-uuid-42",
+                "name": "Imported Secret Studio",
+                "url": "https://private.example.org/studio.mp3",
+                "country": "PrivateCountry",
+            })
+            spoofed_dlf = RadioStation.from_api_dict({
+                "stationuuid": DLF.uuid,
+                "name": "Spoofed DLF Private Stream",
+                "url": "https://private.example.org/spoofed.mp3",
+                "country": "SecretCountry",
+            })
             app._all_stations = [DLF]
             app._remote_hits = []
-            app.favorites_store = type("_F", (), {"items": []})()
-            app.history_store = type("_H", (), {"items": []})()
-            app.song_log_store = type(
-                "_S", (),
-                {"items": [
-                    SongLogEntry(title="Song A", station_name="Removed Private Nickname",
-                                 station_uuid="old-removed-uuid", heard_at=2),
-                    SongLogEntry(title="Song B", station_name="Renamed DLF Nickname",
-                                 station_uuid=DLF.uuid, heard_at=1),
-                ]},
-            )()
-            app._last_snapshot = PlaybackSnapshot(status="stopped")
-            ctx = app._current_ai_context()
-            blob = json.dumps(ctx)
-            self.assertNotIn("Removed Private Nickname", blob)
-            self.assertNotIn("Renamed DLF Nickname", blob)
-            self.assertEqual(ctx["recent_songs"][0]["station"], "")
-            self.assertEqual(ctx["recent_songs"][1]["station"], "Deutschlandfunk")
+            app.favorites_store = type("_F", (), {"items": [imported_fav, spoofed_dlf]})()
+            app.history_store = type("_H", (), {"items": [type("_HE", (), {"station": imported_fav})()]})()
+            song_store = SongLogStore(path=Path(td) / "songs.json")
+            song_store.record(DLF.with_custom_name("Renamed DLF Nickname"), "Song B")
+            song_store.record(spoofed_dlf, "Internal Briefing — Q4")
+            song_store.record(imported_fav, "Secret Imported Song")
+            app.song_log_store = song_store
+
+            # 1. Playing an imported non-custom favorite: excluded from playback & song log (including spoofed UUID!)
+            app._last_snapshot = PlaybackSnapshot(status="playing", station=imported_fav, stream_title="Private Feed")
+            ctx_imp = app._current_ai_context()
+            blob_imp = json.dumps(ctx_imp)
+            self.assertEqual(ctx_imp["mode"], "idle")
+            self.assertIsNone(ctx_imp["station"])
+            self.assertEqual(ctx_imp["stream_title"], "")
+            self.assertNotIn("Imported Secret Studio", blob_imp)
+            self.assertNotIn("Internal Briefing", blob_imp)
+            self.assertNotIn("Secret Imported Song", blob_imp)
+            self.assertNotIn("Renamed DLF Nickname", blob_imp)
+            self.assertEqual(ctx_imp["recent_songs"], [{"title": "Song B", "station": "Deutschlandfunk"}])
+
+            # 2. Playing a spoofed station reusing DLF's UUID with another stream_url: excluded
+            app._last_snapshot = PlaybackSnapshot(status="playing", station=spoofed_dlf, stream_title="Spoofed Feed")
+            ctx_spoof = app._current_ai_context()
+            self.assertEqual(ctx_spoof["mode"], "idle")
+            self.assertIsNone(ctx_spoof["station"])
+            self.assertNotIn("Spoofed", json.dumps(ctx_spoof))
+
+            # 3. Playing verified DLF with a local private nickname: only catalog metadata is sent
+            app._last_snapshot = PlaybackSnapshot(
+                status="playing",
+                station=DLF.with_custom_name("Kitchen DLF Nickname"),
+                stream_title="Nachrichten",
+            )
+            ctx_pub = app._current_ai_context()
+            self.assertEqual(ctx_pub["mode"], "live")
+            self.assertEqual(ctx_pub["station"]["name"], "Deutschlandfunk")
+            self.assertNotIn("Kitchen DLF", json.dumps(ctx_pub))
 
 
 if __name__ == "__main__":
