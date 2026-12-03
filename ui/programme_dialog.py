@@ -62,6 +62,14 @@ def source_line(label: str) -> str:
     return _("Programme data: {source}").format(source=label) if label else ""
 
 
+def collapse_description(text: str) -> str:
+    """Single-paragraph preview for a collapsed two-line label: GTK4/Pango's
+    ``set_lines(2)`` limits lines per paragraph, so ``\\n`` lines would otherwise stay expanded."""
+    if "\n" not in text and "\r" not in text:
+        return text
+    return " · ".join(line.strip() for line in text.splitlines() if line.strip())
+
+
 class ProgrammeModel:
     """The dialog's decisions without GTK: days, Now/upcoming split, progress, start toggles."""
 
@@ -463,29 +471,30 @@ class ProgrammeDialog(Gtk.Window):
             box.append(sub)
         if it.description:
             desc = Gtk.Label(label="")
-            desc.set_text(it.description)
             desc.add_css_class("erm-station-meta")
             desc.set_xalign(0.0)
             desc.set_wrap(True)
             desc.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-            self._set_expanded(desc, it.id in self._expanded)
+            desc.set_cursor_from_name("pointer")
+            self._set_expanded(desc, it.description, it.id in self._expanded)
             click = Gtk.GestureClick()
-            click.connect("released", lambda *_a, d=desc, i=it.id: self._toggle_expand(d, i))
+            click.connect("released", lambda *_a, d=desc, t=it.description, i=it.id: self._toggle_expand(d, t, i))
             desc.add_controller(click)
             desc.set_tooltip_text(_("Click to show more or less"))
             box.append(desc)
 
     @staticmethod
-    def _set_expanded(label: Gtk.Label, expanded: bool) -> None:
+    def _set_expanded(label: Gtk.Label, text: str, expanded: bool) -> None:
+        label.set_text(text if expanded else collapse_description(text))
         label.set_lines(-1 if expanded else 2)
         label.set_ellipsize(Pango.EllipsizeMode.NONE if expanded else Pango.EllipsizeMode.END)
 
-    def _toggle_expand(self, label: Gtk.Label, item_id: str) -> None:
+    def _toggle_expand(self, label: Gtk.Label, text: str, item_id: str) -> None:
         if item_id in self._expanded:
             self._expanded.discard(item_id)
         else:
             self._expanded.add(item_id)
-        self._set_expanded(label, item_id in self._expanded)
+        self._set_expanded(label, text, item_id in self._expanded)
 
     def _now_card(self, it: ProgrammeItem) -> Gtk.Widget:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)

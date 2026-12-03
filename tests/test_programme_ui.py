@@ -235,5 +235,56 @@ class ClockToggleStyleTest(unittest.TestCase):
         self.assertRegex(css, r"\.erm-icon-btn:checked,\s*\.erm-icon-btn\.active \{\{")
 
 
+@unittest.skipIf(ProgrammeModel is None, "GTK 4 not available")
+class MultilineDescriptionCollapseTest(unittest.TestCase):
+    def test_collapse_description_flattens_newlines_for_two_line_preview(self):
+        from ui.programme_dialog import collapse_description
+        raw = "06:30-06:35 Nachrichten\n07:00-07:05 Nachrichten\n\n07:05-07:14 Presseschau"
+        self.assertEqual(
+            collapse_description(raw),
+            "06:30-06:35 Nachrichten · 07:00-07:05 Nachrichten · 07:05-07:14 Presseschau",
+        )
+        single = "Themen u.a.: Kinder- und Jugendgipfel"
+        self.assertEqual(collapse_description(single), single)
+
+    def test_set_expanded_switches_between_single_paragraph_and_full_multiline(self):
+        from gi.repository import Pango
+        from ui.programme_dialog import ProgrammeDialog
+        from ui.programme_answer import _label
+
+        class FakeLabel:
+            def __init__(self):
+                self.text = ""
+                self.lines = 0
+                self.ellipsize = None
+
+            def set_text(self, text):
+                self.text = text
+
+            def set_lines(self, lines):
+                self.lines = lines
+
+            def set_ellipsize(self, mode):
+                self.ellipsize = mode
+
+        raw = "06:30-06:35 Nachrichten\n07:00-07:05 Nachrichten\n07:05-07:14 Presseschau"
+        lbl = FakeLabel()
+        ProgrammeDialog._set_expanded(lbl, raw, False)
+        self.assertNotIn("\n", lbl.text)
+        self.assertEqual(lbl.lines, 2)
+        self.assertEqual(lbl.ellipsize, Pango.EllipsizeMode.END)
+
+        ProgrammeDialog._set_expanded(lbl, raw, True)
+        self.assertEqual(lbl.text, raw)
+        self.assertEqual(lbl.lines, -1)
+        self.assertEqual(lbl.ellipsize, Pango.EllipsizeMode.NONE)
+
+        # programme_answer._label also flattens newlines when lines > 0
+        ans_lbl = _label(raw, "erm-station-meta", lines=2)
+        self.assertNotIn("\n", ans_lbl.get_text())
+        multi_lbl = _label("Tomorrow\n07:00–08:00", "erm-sched-time", wrap=False)
+        self.assertIn("\n", multi_lbl.get_text())
+
+
 if __name__ == "__main__":
     unittest.main()

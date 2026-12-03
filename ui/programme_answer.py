@@ -23,7 +23,7 @@ from radio.programme_ai import HitSchedule, ProgrammeAnswer, ProgrammeHit
 from radio.schedule_text import format_date, format_time, format_when, repeat_label
 from radio.schedules import ScheduleEntry
 
-from .programme_dialog import day_label, source_line
+from .programme_dialog import collapse_description, day_label, source_line
 
 MAX_ROWS_SHOWN = 60
 ASSUMED_LABELS = {"day_from": N_("day"), "time_from": N_("time"), "time_to": N_("stop time")}
@@ -55,7 +55,7 @@ class ProgrammeCardActions:
 def _label(text: str, *classes: str, wrap: bool = True, lines: int = 0) -> Gtk.Label:
     lbl = Gtk.Label(label="")
     lbl.set_use_markup(False)
-    lbl.set_text(text)
+    lbl.set_text(collapse_description(text) if lines else text)
     lbl.set_xalign(0.0)
     for c in classes:
         lbl.add_css_class(c)
