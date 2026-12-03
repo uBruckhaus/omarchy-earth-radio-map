@@ -36,7 +36,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .ask_ai import AskError, AskRunner, _contains_url, _escape_delimiters
+from .ask_ai import AskError, AskRunner, LOCAL_DRIFT_ERROR, _contains_url, _escape_delimiters
 from .i18n import LANGUAGE_NAMES
 from .programme import (
     MAX_FILES_PER_ASK, GuideSource, ProgrammeItem, ProgrammeService, Registry, fold, load_registry, normalize_name,
@@ -276,7 +276,7 @@ class Interpretation:
 
 def interpret(question: str, now: _dt.datetime, index: StationIndex, *, runner: AskRunner | None = None,
               helper_id: str | None = None, known_names: list[str] | None = None,
-              language: str = "en") -> Interpretation:
+              language: str = "en", require_local: bool = False) -> Interpretation:
     """Pass 1 (+ one re-ask), else the rule parser; resolved against ``now`` and ``index``."""
     rule_obj, rule_facts = parse_request(question, now, index)
     obj: dict[str, Any] | None = None
@@ -286,8 +286,13 @@ def interpret(question: str, now: _dt.datetime, index: StationIndex, *, runner: 
         error = ""
         for attempt in range(2):
             try:
-                text = runner.run(helper_id, prompt if attempt == 0 else build_reask_prompt(prompt, error),
-                                  intent_schema(), task="ask-programme")
+                text = runner.run(
+                    helper_id,
+                    prompt if attempt == 0 else build_reask_prompt(prompt, error),
+                    intent_schema(),
+                    task="ask-programme",
+                    require_local=require_local,
+                )
             except AskError as err:
                 if str(err) == "cancelled":
                     raise
@@ -525,15 +530,24 @@ def apply_ranking(answer: str, ids: dict[str, ProgrammeHit]) -> int:
 
 
 def rank_hits(runner: AskRunner, helper_id: str, question: str, hits: list[ProgrammeHit], tz: _dt.tzinfo,
-              language: str) -> int:
+              language: str, *, require_local: bool = False,
+              on_local_drift: Callable[[], None] | None = None) -> int:
     if len(hits) <= RANK_THRESHOLD or not helper_id:
         return 0
     prompt, ids = build_rank_prompt(question, hits, tz, language)
     try:
-        answer = runner.run(helper_id, prompt, RANK_SCHEMA, task="ask-programme-rank")
+        answer = runner.run(
+            helper_id,
+            prompt,
+            RANK_SCHEMA,
+            task="ask-programme-rank",
+            require_local=require_local,
+        )
     except AskError as err:
         if str(err) == "cancelled":
             raise
+        if str(err) == LOCAL_DRIFT_ERROR and on_local_drift is not None:
+            on_local_drift()
         return 0
     return apply_ranking(answer, ids)
 
@@ -675,6 +689,7 @@ class ProgrammeAnswer:
     station: RadioStation | None = None
     candidates: list[tuple[str, str]] = field(default_factory=list)
     message: str = ""
+    local_drifted: bool = False
 
     @property
     def resolved(self) -> Resolved:
@@ -705,6 +720,7 @@ class AskContext:
     typed_only: bool = False
     include_favorites: bool = False
     locale_countries: list[str] = field(default_factory=list)
+    require_local: bool = False
 
 
 def _station_label(key: str, index: StationIndex, registry: Registry, *, country: bool = False) -> str:
@@ -721,9 +737,10 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
     if interp is None:
         prompt_names = [] if ctx.typed_only else ctx.known_names
         interp = interpret(question, ctx.now, ctx.index, runner=ctx.runner, helper_id=ctx.helper_id,
-                           known_names=prompt_names, language=ctx.language)
+                           known_names=prompt_names, language=ctx.language,
+                           require_local=ctx.require_local)
     res = interp.resolved
-    ans = ProgrammeAnswer("unclear", question, interp)
+    ans = ProgrammeAnswer("unclear", question, interp, local_drifted=(interp.ai_note == LOCAL_DRIFT_ERROR))
     if res.intent == "unclear":
         return ans
     tz = ctx.now.tzinfo
@@ -760,7 +777,19 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
                     h for h in ans.search.hits
                     if (reg_st := registry.by_key(h.station_key)) is not None and reg_st.country in loc_set
                 ]
-            ans.ranked = rank_hits(ctx.runner, ctx.helper_id, question, rank_pool, tz, ctx.language)
+            def _mark_drift() -> None:
+                ans.local_drifted = True
+
+            ans.ranked = rank_hits(
+                ctx.runner,
+                ctx.helper_id,
+                question,
+                rank_pool,
+                tz,
+                ctx.language,
+                require_local=ctx.require_local,
+                on_local_drift=_mark_drift,
+            )
         ans.kind = "search"
         return ans
 

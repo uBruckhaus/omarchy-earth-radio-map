@@ -288,7 +288,9 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     directory stations; in Programme & schedule the typed text, the local date, weekday, time zone and a 14-day
     calendar, up to 60 public guide-registry station names for your system locale (saved favorites and custom nicknames
     are off by default, matched locally, and only included after you explicitly confirm **Include saved favorites** for
-    the active helper — switching helpers or changing local/cloud mode clears that consent) and, only to rank more than
+    the active helper — switching helpers or changing local/cloud mode clears that consent, and local-helper requests
+    bind every dispatch including retries and pass-2 ranking to `require_local=True` so a mid-request switch to cloud
+    aborts before spawning) and, only to rank more than
     30 hits, up to 40 programme lines from the guides (marked as untrusted data; limited to named or locale-country
     stations unless favorites sharing is on); never files or paths. Local LLM servers get the answer form as a JSON
     schema (`response_format` for llama-server and LM Studio, `format` for Ollama, temperature 0). The answer is plain-text data; its action chips are checked against fixed lists and never run.

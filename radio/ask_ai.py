@@ -43,6 +43,7 @@ __all__ = [
     "AskError",
     "AskRunner",
     "Helper",
+    "LOCAL_DRIFT_ERROR",
     "RadioAiAnswer",
     "StationFilterAction",
     "TopicSearchAction",
@@ -62,6 +63,7 @@ __all__ = [
 ]
 
 PLUGIN = "earth-radio-map"
+LOCAL_DRIFT_ERROR = plugin_ai.LOCAL_DRIFT_ERROR
 ASK_TIMEOUT = 240.0
 MAX_ANSWER_BYTES = plugin_ai.MAX_ANSWER
 MAX_ANSWER_CHARS = 20_000
@@ -302,6 +304,7 @@ class AskRunner:
         task: str,
         web: bool = False,
         result_of: Callable[[str], object] | None = None,
+        require_local: bool = False,
     ) -> str:
         """Run one Ask and return raw answer text (raises AskError on failure/cancel)."""
         with self.session() as cancel:
@@ -327,6 +330,7 @@ class AskRunner:
                     web=web and can_search_web(helper_id),
                     cancel=cancel,
                     result_of=checked,
+                    require_local=bool(require_local),
                 )
             except AskError:
                 raise
@@ -850,6 +854,7 @@ def ask_radio_ai(
     catalog_hint: list[str] | None = None,
     web: bool = False,
     typed_only: bool = False,
+    require_local: bool = False,
 ) -> RadioAiAnswer:
     """Build prompt, execute through ``AskRunner``, and parse into a safe ``RadioAiAnswer``."""
     cat = category if category in ASK_CATEGORIES else "topics"
@@ -867,5 +872,6 @@ def ask_radio_ai(
         None,
         task=f"ask-{cat}",
         web=web,
+        require_local=require_local,
     )
     return parse_ai_response(raw)

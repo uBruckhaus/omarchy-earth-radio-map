@@ -79,9 +79,11 @@ class FakeRunner:
     def __init__(self, answers):
         self.answers = list(answers)
         self.calls = []
+        self.require_locals = []
 
-    def run(self, helper_id, prompt, schema=None, *, task, web=False, result_of=None):
+    def run(self, helper_id, prompt, schema=None, *, task, web=False, result_of=None, require_local=False):
         self.calls.append((helper_id, prompt, schema, task))
+        self.require_locals.append(bool(require_local))
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -895,6 +897,214 @@ class PrivacyAndConsentTest(unittest.TestCase):
             self.assertEqual(ctx_pub["mode"], "live")
             self.assertEqual(ctx_pub["station"]["name"], "Deutschlandfunk")
             self.assertNotIn("Kitchen DLF", json.dumps(ctx_pub))
+
+    def test_require_local_aborts_retry_and_rank_on_mid_request_cloud_switch(self):
+        """A local-only pi/hermes request that switches to cloud before retry or pass-2 ranking never spawns cloud."""
+        from unittest import mock
+        import plugin_ai
+        from radio.ask_ai import AskError, AskRunner, LOCAL_DRIFT_ERROR
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            pi_dir = home / ".pi" / "agent"
+            pi_dir.mkdir(parents=True)
+            (pi_dir / "models.json").write_text(json.dumps({
+                "providers": {
+                    "local": {
+                        "baseUrl": "http://127.0.0.1:11434/v1",
+                        "models": [{"id": "qwen2.5"}],
+                    },
+                },
+            }), encoding="utf-8")
+            (pi_dir / "settings.json").write_text(json.dumps({
+                "defaultProvider": "local",
+                "defaultModel": "qwen2.5",
+            }), encoding="utf-8")
+
+            spawned: list[list[str]] = []
+
+            def fake_run_helper(argv, data, *, env, cwd, timeout, stopped):
+                spawned.append(list(argv))
+                # Simulate user reconfiguring pi to cloud DURING attempt 0 (before the automatic retry!)
+                (pi_dir / "settings.json").write_text(json.dumps({
+                    "defaultProvider": "anthropic",
+                    "defaultModel": "claude-sonnet-4",
+                }), encoding="utf-8")
+                return b"not valid json at all", b"", 0
+
+            def ask_in_home(helper_id, prompt, **kw):
+                return plugin_ai.ask(helper_id, prompt, home=str(home), **kw)
+
+            runner = AskRunner(ask=ask_in_home)
+            clock_val = epoch("2026-12-02T14:30:00Z")
+            fetch = FakeFetch({"d210/0/20261202_PI.xml": fixture("spi_PI_dlf_20261202.xml")})
+            service = ProgrammeService(REG, home / "c.json", fetch, clock=lambda: clock_val, zone=lambda: BERLIN)
+            store = ScheduleStore(home / "schedules.json", clock=lambda: clock_val, zone=lambda: BERLIN)
+            fav_nick = DLF.with_custom_name("Mom's Secret Kitchen Radio")
+            resolver = pai.StationResolver(REG, [[fav_nick, WDR5]])
+            index = StationIndex(resolver.index_entries([fav_nick]))
+
+            with (
+                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/pi"),
+                mock.patch.object(plugin_ai, "_prepare_local", return_value=None),
+                mock.patch.object(plugin_ai, "_remember", return_value=None),
+                mock.patch.object(plugin_ai, "_run_helper", side_effect=fake_run_helper),
+            ):
+                ctx = pai.AskContext(
+                    now=dt.datetime.fromtimestamp(clock_val, BERLIN),
+                    index=index,
+                    store=store,
+                    service=service,
+                    station_lookup=resolver.lookup,
+                    station_key_of=resolver.key_of,
+                    favorites_keys=["dlf"],
+                    countries=["DE"],
+                    known_names=["Mom's Secret Kitchen Radio"],
+                    runner=runner,
+                    helper_id="pi",
+                    typed_only=False,
+                    include_favorites=True,
+                    locale_countries=["DE"],
+                    require_local=True,
+                )
+                ans = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?", ctx)
+
+            # Attempt 0 ran strictly offline with --offline; attempt 1 retry aborted before spawning cloud!
+            self.assertEqual(len(spawned), 1)
+            self.assertIn("--offline", spawned[0])
+            self.assertTrue(ans.interp.used_rules)
+            self.assertEqual(ans.interp.ai_note, LOCAL_DRIFT_ERROR)
+            self.assertTrue(ans.local_drifted)
+
+            # Direct Pass-2 rank_hits with require_local=True after cloud switch also aborts without spawning
+            drift_hits: list[bool] = []
+            hits = [
+                pai.ProgrammeHit(
+                    ProgrammeItem(f"id{i}", "", 1796238000 + i * 60, 1796238000 + i * 60 + 1800,
+                                  f"Show {i}", "", "Desc", ("jazz",), "ard_spi"),
+                    "wdr_5", "WDR 5", "ARD (WDR)",
+                )
+                for i in range(40)
+            ]
+            with (
+                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/pi"),
+                mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("must not spawn cloud")),
+            ):
+                ranked = pai.rank_hits(
+                    runner, "pi", "jazz", hits, BERLIN, "en",
+                    require_local=True, on_local_drift=lambda: drift_hits.append(True),
+                )
+            self.assertEqual(ranked, 0)
+            self.assertEqual(drift_hits, [True])
+
+            # Hermes configured for cloud and cloud-only claude both fail closed under require_local=True
+            hermes_dir = home / ".hermes"
+            hermes_dir.mkdir(parents=True)
+            (hermes_dir / "config.yaml").write_text(
+                "model:\n  default: claude-sonnet\n  provider: openrouter\nproviders:\n  openrouter:\n    api: https://openrouter.ai/api/v1\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/hermes"),
+                mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("must not spawn cloud")),
+            ):
+                with self.assertRaises(plugin_ai.AskError) as h_err:
+                    plugin_ai.ask("hermes", "hello", plugin="test", task="t", home=str(home), require_local=True)
+                self.assertEqual(str(h_err.exception), LOCAL_DRIFT_ERROR)
+                with self.assertRaises(plugin_ai.AskError) as c_err:
+                    plugin_ai.ask("claude", "hello", plugin="test", task="t", home=str(home), require_local=True)
+                self.assertEqual(str(c_err.exception), LOCAL_DRIFT_ERROR)
+                with self.assertRaises(AskError) as r_err:
+                    runner.run("hermes", "hello", None, task="ask-topics", require_local=True)
+                self.assertEqual(str(r_err.exception), LOCAL_DRIFT_ERROR)
+
+            # Hermes local pins --provider/--model, strips cloud API keys, and aborts if config drifts during _prepare_local
+            (hermes_dir / "config.yaml").write_text(
+                "model:\n  default: qwen2.5\n  provider: ollama\nproviders:\n  ollama:\n    api: http://127.0.0.1:11434/v1\n",
+                encoding="utf-8",
+            )
+            hermes_seen: list[tuple[list[str], dict]] = []
+
+            def fake_hermes_run(argv, data, *, env, cwd, timeout, stopped):
+                hermes_seen.append((list(argv), dict(env)))
+                return b"local hermes answer", b"", 0
+
+            with (
+                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/hermes"),
+                mock.patch.object(plugin_ai, "_prepare_local", return_value=None),
+                mock.patch.object(plugin_ai, "_remember", return_value=None),
+                mock.patch.object(plugin_ai, "_run_helper", side_effect=fake_hermes_run),
+            ):
+                out = plugin_ai.ask(
+                    "hermes", "hello", plugin="test", task="t", home=str(home),
+                    env={"PATH": "/usr/bin", "OPENROUTER_API_KEY": "sk-secret", "OPENAI_API_KEY": "sk-secret2"},
+                    require_local=True,
+                )
+            self.assertEqual(out, "local hermes answer")
+            self.assertEqual(len(hermes_seen), 1)
+            self.assertIn("--provider", hermes_seen[0][0])
+            self.assertIn("ollama", hermes_seen[0][0])
+            self.assertIn("--model", hermes_seen[0][0])
+            self.assertIn("qwen2.5", hermes_seen[0][0])
+            self.assertNotIn("OPENROUTER_API_KEY", hermes_seen[0][1])
+            self.assertNotIn("OPENAI_API_KEY", hermes_seen[0][1])
+
+            # Hermes drifting to cloud DURING _prepare_local() wait aborts before _run_helper
+            def drift_during_prepare(_local, _env, _stopped):
+                (hermes_dir / "config.yaml").write_text(
+                    "model:\n  default: claude-sonnet\n  provider: openrouter\nproviders:\n  openrouter:\n    api: https://openrouter.ai/api/v1\n",
+                    encoding="utf-8",
+                )
+                return None
+
+            with (
+                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/hermes"),
+                mock.patch.object(plugin_ai, "_prepare_local", side_effect=drift_during_prepare),
+                mock.patch.object(plugin_ai, "_remember", return_value=None),
+                mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("must not spawn after drift")),
+            ):
+                with self.assertRaises(plugin_ai.AskError) as d_err:
+                    plugin_ai.ask("hermes", "hello", plugin="test", task="t", home=str(home), require_local=True)
+                self.assertEqual(str(d_err.exception), LOCAL_DRIFT_ERROR)
+
+            # Hermes with cloud fallback_providers (indented, zero-indent PyYAML, or quoted key) is NOT local
+            for fb_yaml in (
+                "fallback_providers:\n  - openrouter\n",
+                "fallback_providers:\n- provider: openrouter\n  model: claude\n",
+                "fallback_model:\n- provider: openrouter\n  model: claude\n",
+                '"fallback_providers":\n- openrouter\n',
+            ):
+                (hermes_dir / "config.yaml").write_text(
+                    "model:\n  default: qwen2.5\n  provider: ollama\n"
+                    + fb_yaml
+                    + "providers:\n  ollama:\n    api: http://127.0.0.1:11434/v1\n",
+                    encoding="utf-8",
+                )
+                self.assertIsNone(plugin_ai.hermes_model(str(home))[1], msg=fb_yaml)
+            with (
+                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/hermes"),
+                mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("must not spawn with fallback")),
+            ):
+                with self.assertRaises(plugin_ai.AskError) as fb_err:
+                    plugin_ai.ask("hermes", "hello", plugin="test", task="t", home=str(home), require_local=True)
+                self.assertEqual(str(fb_err.exception), LOCAL_DRIFT_ERROR)
+
+            # pi:<provider>/<model> whose baseUrl changes from loopback to cloud raises LOCAL_DRIFT_ERROR under require_local
+            (pi_dir / "models.json").write_text(json.dumps({
+                "providers": {
+                    "local": {
+                        "baseUrl": "https://api.openai.com/v1",
+                        "models": [{"id": "qwen2.5"}],
+                    },
+                },
+            }), encoding="utf-8")
+            with (
+                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/pi"),
+                mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("must not spawn drifted pi:*")),
+            ):
+                with self.assertRaises(plugin_ai.AskError) as pi_err:
+                    plugin_ai.ask("pi:local/qwen2.5", "hello", plugin="test", task="t", home=str(home), require_local=True)
+                self.assertEqual(str(pi_err.exception), LOCAL_DRIFT_ERROR)
 
 
 if __name__ == "__main__":

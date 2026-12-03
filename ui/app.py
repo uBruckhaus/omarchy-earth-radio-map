@@ -23,6 +23,7 @@ import screenshots
 from radio.ask_ai import (
     AskError,
     AskRunner,
+    LOCAL_DRIFT_ERROR,
     RadioAiAnswer,
     StationFilterAction,
     TopicSearchAction,
@@ -3040,6 +3041,7 @@ class EarthRadioApp(Gtk.Application):
             return
 
         helper_id = str(helper.get("id") or "")
+        require_local = is_local_helper(helper)
         typed_only = bool(self.settings_store.get("ai_typed_only", False))
         ctx = None if typed_only else self._current_ai_context()
         lang = current_language()
@@ -3070,6 +3072,7 @@ class EarthRadioApp(Gtk.Application):
                 catalog_hint=catalog_hint,
                 web=False,
                 typed_only=typed_only,
+                require_local=require_local,
             )
 
         def done(result: Any, error: BaseException | None) -> None:
@@ -3088,6 +3091,7 @@ class EarthRadioApp(Gtk.Application):
         if self._check_helper_drifted_to_cloud(helper):
             return
         helper_id = str(helper.get("id") or "") if helper else ""
+        require_local = bool(helper and is_local_helper(helper))
         typed_only = bool(self.settings_store.get("ai_typed_only", False))
         cached_share = self._effective_share_favorites(helper, live=False) and not typed_only
         share_favorites = self._effective_share_favorites(helper, live=True) and not typed_only
@@ -3134,7 +3138,8 @@ class EarthRadioApp(Gtk.Application):
                 runner=self._ask_runner if helper_id else None, helper_id=helper_id or None,
                 progress=progress, cancel=cancel,
                 typed_only=typed_only, include_favorites=share_favorites,
-                locale_countries=locale_countries)
+                locale_countries=locale_countries,
+                require_local=require_local)
             ans = programme_ai.run_programme_ask(prompt, ctx, interp=interp, pick_key=pick_key,
                                                  pick_entry=pick_entry)
             playable: dict[str, RadioStation | None] = {}
@@ -3162,6 +3167,8 @@ class EarthRadioApp(Gtk.Application):
                 view.set_error(msg, show_settings_link=isinstance(error, AskError))
             return False
         ans, playable = result
+        if getattr(ans, "local_drifted", False) or ans.interp.ai_note == LOCAL_DRIFT_ERROR:
+            self._on_helper_locality_drifted()
         tz = local_zone()
         store = self.schedule_store
 
@@ -3250,6 +3257,13 @@ class EarthRadioApp(Gtk.Application):
         if error is not None:
             msg = str(error).strip() or _("Ask AI request failed.")
             if msg.lower() == "cancelled":
+                return False
+            if isinstance(error, AskError) and msg == LOCAL_DRIFT_ERROR:
+                self._on_helper_locality_drifted()
+                self._ask_ai_view.set_error(
+                    _("Helper switched from local to cloud. Helper list refreshed — please review and ask again."),
+                    show_settings_link=True,
+                )
                 return False
             self._ask_ai_view.set_error(msg, show_settings_link=isinstance(error, AskError))
             return False
