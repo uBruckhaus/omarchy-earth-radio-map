@@ -952,3 +952,19 @@ class StationResolver:
             if st.display_name:
                 out.append((st.display_name, self.key_of(st)))
         return out
+
+
+def ask_station_inputs(resolver: StationResolver, favorites: Iterable[RadioStation], *, share_favorites: bool,
+                       env: dict[str, str] | None = None) -> tuple[StationIndex, list[str], list[str]]:
+    """Station index, favorite registry keys and search countries for one programme Ask.
+
+    Saved favorites (names, nicknames, their stations and countries) only take part when they are shared
+    with a local model server. Otherwise (always for an agent, in typed-only mode and without a helper)
+    stations resolve through the public guide registry alone, so a nickname (typed, or matched as part of
+    a word the AI returns) names no station, and a search without a named station covers the locale's
+    country only: nothing an AI call carries (pass 1 or pass-2 ranking) is derived from favorites."""
+    favs = list(favorites) if share_favorites else []
+    index = StationIndex(resolver.index_entries(favs))
+    fav_keys = [k for k in (resolver.key_of(st) for st in favs) if not k.startswith("fav:")]
+    countries = user_countries((st.country_code for st in favs), env)
+    return index, fav_keys, countries

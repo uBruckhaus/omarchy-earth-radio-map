@@ -571,8 +571,46 @@ class PrivacyAndConsentTest(unittest.TestCase):
             self.assertEqual(ans.kind, "search")
             self.assertEqual(len(runner.calls), 1)
             self.assertNotIn("KNOWN STATIONS", runner.calls[0][1])
-            # Favorite typed by user was still resolved locally without sending favorites list
+            # (this index was built with the favorite on purpose; the app builds it from the registry alone
+            # unless favorites are shared with a local model server, see the nickname test below)
             self.assertEqual(ans.resolved.station_keys, ["dlf"])
+
+    def test_agent_never_learns_which_station_a_nickname_stands_for(self):
+        """A typed favorite nickname (or a word the AI returns that is part of one) names no station when
+        favorites are not shared with a local model server: no station resolved, no pass-2 ranking, nothing
+        favorite-derived in any call."""
+        with tempfile.TemporaryDirectory() as td:
+            clock_val = epoch("2026-12-02T14:30:00Z")
+            fetch = FakeFetch({"d210/0/20261202_PI.xml": fixture("spi_PI_dlf_20261202.xml")})
+            service = ProgrammeService(REG, Path(td) / "c.json", fetch, clock=lambda: clock_val, zone=lambda: BERLIN)
+            store = ScheduleStore(Path(td) / "schedules.json", clock=lambda: clock_val, zone=lambda: BERLIN)
+            fav_nick = replace(DLF.with_custom_name("Mom's Secret Kitchen Radio"), country_code="AT")
+            favorites = [fav_nick]
+            resolver = pai.StationResolver(REG, [favorites, [WDR5]])
+            env = {"LANG": "de_DE.UTF-8"}
+
+            # Not shared (agent, typed-only or no helper): registry names only, no favorite keys or countries
+            index, fav_keys, countries = pai.ask_station_inputs(resolver, favorites, share_favorites=False, env=env)
+            self.assertEqual((fav_keys, countries), ([], ["DE"]))
+            self.assertEqual(index.resolve_name("Mom's Secret Kitchen Radio"), ())
+            for station_word in ("Mom's Secret Kitchen Radio", "Kitchen"):
+                runner = FakeRunner([{"intent": "search_programmes", "stations": [station_word]}])
+                ctx = pai.AskContext(
+                    now=dt.datetime.fromtimestamp(clock_val, BERLIN), index=index, store=store, service=service,
+                    station_lookup=resolver.lookup, station_key_of=resolver.key_of, favorites_keys=fav_keys,
+                    countries=countries, known_names=[], runner=runner, helper_id="claude",
+                    include_favorites=False, locale_countries=["DE"])
+                ans = pai.run_programme_ask("What is on Mom's Secret Kitchen Radio tonight?", ctx)
+                self.assertEqual(ans.kind, "no_station", station_word)
+                self.assertFalse(ans.resolved.station_keys)
+                self.assertIsNone(ans.search)
+                self.assertEqual(len(runner.calls), 1)      # pass 1 only, no ranking call
+                self.assertNotIn("Deutschlandfunk", runner.calls[0][1])
+
+            # Shared with a local model server: the nickname resolves, favorites and their countries count
+            index, fav_keys, countries = pai.ask_station_inputs(resolver, favorites, share_favorites=True, env=env)
+            self.assertEqual((fav_keys, countries), (["dlf"], ["DE", "AT"]))
+            self.assertEqual(index.resolve_name("Mom's Secret Kitchen Radio"), ("dlf",))
 
     def test_ask_ai_view_asks_before_enabling_favorites_and_supports_typed_only(self):
         try:
@@ -653,6 +691,13 @@ class PrivacyAndConsentTest(unittest.TestCase):
         view._share_fav_chk.set_active(True)
         view._on_fav_confirm_accept()
         self.assertFalse(view._fav_confirm_banner.get_visible())
+        self.assertTrue(view._share_fav_chk.get_active())
+        self.assertEqual(fav_events, [True])
+
+        # A bare helper switch to an agent never shows the box ticked (masked with "local")
+        view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
+        self.assertFalse(view._share_fav_chk.get_active())
+        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
         self.assertTrue(view._share_fav_chk.get_active())
         self.assertEqual(fav_events, [True])
 
@@ -1069,6 +1114,38 @@ class PrivacyAndConsentTest(unittest.TestCase):
         ):
             with self.assertRaises(plugin_ai.AskError):
                 plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", require_local=True)
+        # Only a 2xx status is an answer: a 1xx reply with a JSON body is an error too
+        with (
+            mock.patch.object(plugin_ai, "local_http", return_value=(101, {"choices": [{"message": {"content": "x"}}]})),
+            mock.patch.object(plugin_ai, "_prepare_local", return_value=True),
+            mock.patch.object(plugin_ai, "record", return_value=None),
+        ):
+            with self.assertRaises(plugin_ai.AskError):
+                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", require_local=True)
+        # Cancelled while the server is still loading (503): no further request; the model list
+        # check gets the cancel too
+        import threading
+        stop = threading.Event()
+        seen: list[tuple[str, object]] = []
+
+        def loading_http(method, port, path, body=None, *, cancel=None, **_kw):
+            seen.append((path, cancel))
+            if path == "/api/tags":
+                return 200, tags
+            stop.set()
+            return 503, None
+
+        with (
+            mock.patch.object(plugin_ai, "local_http", side_effect=loading_http),
+            mock.patch.object(plugin_ai, "_prepare_local", return_value=True),
+            mock.patch.object(plugin_ai, "record", return_value=None),
+            mock.patch.object(plugin_ai.time, "sleep", return_value=None),
+        ):
+            with self.assertRaises(plugin_ai.AskError) as err:
+                plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t", cancel=stop, require_local=True)
+        self.assertEqual(str(err.exception), "cancelled")
+        self.assertEqual([path for path, _c in seen], ["/api/tags", "/api/chat"])
+        self.assertTrue(all(c is not None for _p, c in seen))
         # local_http only ever talks to the fixed local ports
         with self.assertRaises(plugin_ai.AskError):
             plugin_ai.local_http("GET", 443, "/v1/models")

@@ -736,12 +736,14 @@ class AskAiView(Gtk.Box):
         try:
             if self._typed_only_chk.get_active() != self._typed_only:
                 self._typed_only_chk.set_active(self._typed_only)
-            if self._share_fav_chk.get_active() != self._share_favorites:
-                self._share_fav_chk.set_active(self._share_favorites)
+            # favorites only ever go to a local model server: never shown as on for an agent
+            local = is_local_helper(self._active_helper)
+            eff_fav = bool(self._share_favorites) and local
+            if self._share_fav_chk.get_active() != eff_fav:
+                self._share_fav_chk.set_active(eff_fav)
         finally:
             self._syncing_privacy = False
         show_fav = self._category == "programme" and self._active_helper is not None
-        local = is_local_helper(self._active_helper)      # favorites only ever go to a local model server
         self._share_fav_chk.set_visible(show_fav)
         self._share_fav_chk.set_sensitive(local and not self._running and not self._typed_only)
         self._share_fav_chk.set_tooltip_text(
@@ -785,7 +787,7 @@ class AskAiView(Gtk.Box):
                 _(
                     "This includes your saved favorite station names (including custom nicknames) in "
                     "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
-                    "are not sent and are still matched locally."
+                    "are not sent."
                 ).format(hname)
             )
             self._fav_confirm_banner.set_visible(True)

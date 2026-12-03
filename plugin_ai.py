@@ -444,8 +444,7 @@ def per_day(all_runs: list[dict], days: int = 14, now: dt.datetime | None = None
 #
 # A port of Maprisma's helper catalog (maprisma_core_kit helpers_shipped.g.dart / helpers_catalog.dart)
 # and of Maprisma Chords' ask_ai.dart: one-shot asks without tools, sign-in recognised per helper,
-# pi's and Hermes' local models, direct local servers, the port owner check and the unloading of
-# models an ask loaded itself.
+# direct local servers, the port owner check and the unloading of models an ask loaded itself.
 
 ARGV_PROMPT_MAX = 128 * 1024 - 1     # Linux MAX_ARG_STRLEN: the longest prompt one argument carries
 MAX_PROMPT = 1024 * 1024             # the longest prompt ask() sends at all (stdin or HTTP)
@@ -866,11 +865,16 @@ def local_http(method: str, port: int, path: str, body=None, *, timeout: float =
     return int(status[1]), value
 
 
-def _server_models(kind: str, port: int) -> list[str]:
+def _ok(code: int) -> bool:
+    """A 2xx status (local_http() takes any 3-digit one; 1xx and 3xx are no answer)."""
+    return 200 <= code < 300
+
+
+def _server_models(kind: str, port: int, cancel=None) -> list[str]:
     """The chat models a running local server offers (its model list). Ollama's cloud models
     (remote_host/remote_model, a "cloud" tag) are left out: Ollama forwards those off this PC."""
-    code, data = local_http("GET", port, "/api/tags" if kind == "ollama" else "/v1/models")
-    if code >= 300 or not isinstance(data, dict):
+    code, data = local_http("GET", port, "/api/tags" if kind == "ollama" else "/v1/models", cancel=cancel)
+    if not _ok(code) or not isinstance(data, dict):
         return []
     items = data.get("models") if kind == "ollama" else data.get("data")
     out = []
@@ -990,7 +994,7 @@ def _loaded(kind: str, port: int, model: str) -> bool | None:
     try:
         if kind == "llama":
             code, data = local_http("GET", port, "/models")
-            entries = data.get("data") if isinstance(data, dict) and code < 300 else None
+            entries = data.get("data") if isinstance(data, dict) and _ok(code) else None
             if not isinstance(entries, list) or not any(isinstance(e, dict) and "status" in e for e in entries):
                 return None
             entry = next((e for e in entries if isinstance(e, dict) and e.get("id") == model), None)
@@ -999,7 +1003,7 @@ def _loaded(kind: str, port: int, model: str) -> bool | None:
             return value in ("loaded", "loading", "sleeping") if isinstance(value, str) else None
         if kind == "ollama":
             code, data = local_http("GET", port, "/api/ps")
-            if code >= 300 or not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            if not _ok(code) or not isinstance(data, dict) or not isinstance(data.get("models"), list):
                 return None
             names = {str(e.get("name") or e.get("model") or "") for e in data["models"] if isinstance(e, dict)}
             return model in names or f"{model}:latest" in names
@@ -1083,7 +1087,7 @@ def release_local(keep: str | None = None) -> list[str]:
                                      timeout=10)
         except AskError:
             continue
-        if code < 300:
+        if _ok(code):
             with _OWNED_LOCK:
                 _OWNED.pop(key, None)
             done.append(key)
@@ -1309,10 +1313,12 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
     deadline = time.monotonic() + timeout
     before = _prepare_local(local, env, stopped)
     try:
-        if kind == "ollama" and not {model, f"{model}:latest"} & set(_server_models(kind, port)):
+        if kind == "ollama" and not {model, f"{model}:latest"} & set(_server_models(kind, port, cancel=stopped)):
             # only a model Ollama has on this PC: it forwards its cloud models to ollama.com
             raise AskError("Ollama: not a model on this PC (cloud models are not used)")
         while True:
+            if stopped():                        # also after a 503 pause: no further request
+                raise AskError("cancelled")
             left = deadline - time.monotonic()
             if left <= 0:
                 raise AskError("no answer in time")
@@ -1327,7 +1333,7 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
             time.sleep(1)
     finally:
         _remember(local, before)
-    if code >= 300 or not isinstance(data, dict):
+    if not _ok(code) or not isinstance(data, dict):
         error = data.get("error") if isinstance(data, dict) else None
         message = error.get("message") if isinstance(error, dict) else error
         raise AskError(f"{LOCAL_NAMES[kind]}: {str(message or f'HTTP {code}')[:200]}")

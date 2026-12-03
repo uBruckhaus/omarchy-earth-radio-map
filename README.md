@@ -287,9 +287,12 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     heard song titles from verified public catalog stations only and, in Station finder, up to 15 names of top public
     directory stations; in Programme & schedule the typed text, the local date, weekday, time zone and a 14-day
     calendar, up to 60 public guide-registry station names for your system locale (saved favorites and custom nicknames
-    are off by default and matched locally; see *Saved favorites and AI* below) and, only to rank more than
+    are off by default; see *Saved favorites and AI* below) and, only to rank more than
     30 hits, up to 40 programme lines from the guides (marked as untrusted data; limited to named or locale-country
-    stations unless favorites sharing is on); never files or paths. Local LLM servers get the answer form as a JSON
+    stations unless favorites sharing is on); never files or paths. Unless saved favorites are shared with a local
+    model server, a request names stations through the public guide registry alone (a nickname, typed or as part of
+    a word, names no station) and a search without a named station covers your locale's country only, not your
+    favorites or their countries (`radio/programme_ai.py` → `ask_station_inputs()`). Local LLM servers get the answer form as a JSON
     schema (`response_format` for llama-server and LM Studio, `format` for Ollama, temperature 0). The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
   - **Saved favorites and AI** (one rule): saved favorite names and custom nicknames only ever go to a **local

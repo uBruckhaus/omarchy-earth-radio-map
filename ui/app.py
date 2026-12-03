@@ -46,7 +46,6 @@ from radio.mpris import MprisService
 from radio.mpv_player import MpvPlayer, PlaybackSnapshot
 from radio import programme_ai
 from radio.programme import ProgrammeService
-from radio.when_parser import StationIndex
 from radio.playlist_io import (
     create_custom_station,
     export_json_file,
@@ -3084,9 +3083,11 @@ class EarthRadioApp(Gtk.Application):
 
         def worker() -> tuple[programme_ai.ProgrammeAnswer, dict]:
             import datetime as _dt
-            fav_keys = [k for k in (resolver.key_of(st) for st in favorites) if not k.startswith("fav:")]
+            # favorites (names, nicknames, their stations and countries) only when shared with a local model
+            # server; otherwise stations resolve through the public guide registry alone
+            index, fav_keys, countries = programme_ai.ask_station_inputs(
+                resolver, favorites, share_favorites=share_favorites)
             locale_countries = programme_ai.user_countries(())
-            countries = programme_ai.user_countries(st.country_code for st in favorites)
             names = programme_ai.prompt_known_names(
                 favorites,
                 registry,
@@ -3095,7 +3096,7 @@ class EarthRadioApp(Gtk.Application):
                 typed_only=typed_only,
             )
             ctx = programme_ai.AskContext(
-                now=_dt.datetime.now(tz), index=StationIndex(resolver.index_entries(favorites)),
+                now=_dt.datetime.now(tz), index=index,
                 store=self.schedule_store, service=service, station_lookup=resolver.lookup,
                 station_key_of=resolver.key_of, favorites_keys=fav_keys, countries=countries,
                 known_names=names, language=current_language(),

@@ -309,8 +309,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._ai_fav_confirm_body = Gtk.Label(
             label=_(
                 "This sends your saved favorite station names (including custom nicknames) with "
-                "Programme & schedule AI prompts. Without this, saved favorites are never sent and "
-                "are still matched locally."
+                "Programme & schedule AI prompts. Without this, saved favorites are never sent."
             )
         )
         self._ai_fav_confirm_body.set_use_markup(False)
@@ -375,7 +374,7 @@ class SettingsPage(Gtk.ScrolledWindow):
                 _(
                     "This includes your saved favorite station names (including custom nicknames) in "
                     "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
-                    "are not sent and are still matched locally."
+                    "are not sent."
                 ).format(hname)
             )
             self._ai_fav_confirm_box.set_visible(True)
