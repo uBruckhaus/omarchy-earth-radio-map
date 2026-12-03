@@ -39,7 +39,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
 
 ## Languages and settings
 
-Built-in support for 8 languages (**English, Deutsch, Français, Español, Italiano, Português, Nederlands, Polski**) selectable in Settings (`⚙`) alongside Appearance, Corners, Start in small view, Hide map column, Default Map Skin, Country Borders, Atlas Auto-Rotation, F12 Screenshots, Radio Directory refresh, and **AI** settings (`Ask AI` mode, `AI helper`, and token usage hint).
+Built-in support for 8 languages (**English, Deutsch, Français, Español, Italiano, Português, Nederlands, Polski**) selectable in Settings (`⚙`) alongside Appearance, Corners, Start in small view, Hide map column, Default Map Skin, Country Borders, Atlas Auto-Rotation, F12 Screenshots, Radio Directory refresh, and **AI** settings (`Ask AI` mode, `AI helper`, token usage hint, `Only send what I typed`, and `Include saved favorites`).
 
 ## Keyboard shortcuts
 
@@ -277,13 +277,19 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     and chosen, each in its no-tools or read-only mode, in a new empty temporary folder, its own process group, a
     minimal environment, `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Claude Code, Codex,
     Hermes and pi get the question on stdin; the others take it as a command-line argument, which other
-    accounts on this PC can see in the process list while it runs. A question holds your typed text, the
-    playing station (name, place, tags, language, current song) or on-demand episode (title, broadcaster, show,
-    summary), the current Topic Search query, in Now playing and Station finder up to five recently heard
-    song titles and, in Station finder, up to 15 names of top public directory stations; in Programme & schedule
-    the typed text, the local date, weekday, time zone and a 14-day calendar, up to 60 station names (favorites
-    and guide stations of your countries) and, only to rank more than 30 hits, up to 40 programme lines from the
-    guides (marked as untrusted data); never files or paths. Local LLM servers get the answer form as a JSON
+    accounts on this PC can see in the process list while it runs. With **Only send what I typed** enabled (in the
+    Ask AI composer or **Settings › AI**), every request sends strictly your typed text (plus the 14-day local
+    calendar in Programme & schedule) — no playing station, recent songs, station list, or pass-2 programme ranking.
+    Otherwise, a question holds your typed text, the playing station's public name (place, tags, language, current
+    song; custom nicknames and custom stream names are never sent in playback context) or on-demand episode (title,
+    broadcaster, show, summary), the current Topic Search query, in Now playing and Station finder up to five recently
+    heard song titles (with confirmed public station names only) and, in Station finder, up to 15 names of top public
+    directory stations; in Programme & schedule the typed text, the local date, weekday, time zone and a 14-day
+    calendar, up to 60 public guide-registry station names for your system locale (saved favorites and custom nicknames
+    are off by default, matched locally, and only included after you explicitly confirm **Include saved favorites** for
+    the active helper — switching helpers clears that consent) and, only to rank more than 30 hits, up to 40
+    programme lines from the guides (marked as untrusted data; limited to named or locale-country stations unless
+    favorites sharing is on); never files or paths. Local LLM servers get the answer form as a JSON
     schema (`response_format` for llama-server and LM Studio, `format` for Ollama, temperature 0). The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
   - `ssh-keygen -Y verify` (`radio/guides.py` → `verify_signature()`), only after you click Check / Update in
@@ -317,15 +323,19 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   running, `systemctl --user start --no-block llama-server.service` (port 8080) or `ollama.service` (port
   11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.
 - **Service management for scheduled starts** (`radio/schedules.py` → `TimerSync`, units in
-  `$XDG_CONFIG_HOME/systemd/user/`, written atomically, 0644, a link in their place is replaced, never followed):
+  `$XDG_CONFIG_HOME/systemd/user/`, written atomically, 0644): before writing, replacing, disabling or removing
+  either file, `TimerSync.sync()` verifies ownership of both paths (regular file owned by the current user, never a
+  symlink or directory, carrying Earth Radio Map's own header marker and unit signature). If either path already holds
+  a foreign local file or symlink, `TimerSync.sync()` refuses without modifying, deleting or running `systemctl`. New
+  unit files are created exclusively so a concurrent local file is never overwritten.
   - `omarchy-earth-radio-map-schedule.service` is static and holds no user data: `Type=simple`,
     `ExecStart=<installed plugin>/earth-radio-map-toggle --run-scheduled`, `ConditionPathExists=` that same path,
     `Requisite=` and `After=graphical-session.target`. The path is the plugin's canonical folder and is refused
     when it has any character outside `A–Z a–z 0–9 . _ / + -`.
   - `omarchy-earth-radio-map-schedule.timer` holds only `OnCalendar=YYYY-MM-DD HH:MM:SS UTC` of the earliest
     waiting start, `AccuracySec=1s`, `Persistent=true`, `WantedBy=timers.target`. It is rewritten after every
-    schedule change and after every start; with no start left (or **Pause all** on) the timer is disabled and both
-    files are deleted.
+    schedule change and after every start; with no start left (or **Pause all** on) the owned timer is disabled and
+    both owned unit files are deleted.
   - `--run-scheduled` reads `schedules.json` itself (no station or URL on any command line), plays the due station
     hidden and re-arms the timer. Station names and URLs never reach the unit files.
   - While the app runs it also checks every 15 s and when `schedules.json` changes (a timer that elapses while

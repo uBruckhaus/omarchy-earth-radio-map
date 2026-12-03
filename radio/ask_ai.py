@@ -403,6 +403,8 @@ def build_radio_context(
     recent_songs: list[Any] | tuple[Any, ...] | None = None,
     current_topic_query: str = "",
     language: str = "en",
+    *,
+    include_private_names: bool = False,
 ) -> dict[str, Any]:
     """Build sanitized playback & listening context dict (zero URLs, control chars stripped)."""
     lang = language if isinstance(language, str) and language in SUPPORTED_CODES else "en"
@@ -445,10 +447,15 @@ def build_radio_context(
             br = getattr(snap, "live_bitrate", 0) or getattr(station, "bitrate", 0)
             br_int = int(br) if isinstance(br, (int, float)) and not isinstance(br, bool) and br > 0 else 0
             codec = sanitize_text(getattr(snap, "live_codec", "") or getattr(station, "codec", ""), 24)
+            raw_uuid = str(getattr(station, "uuid", "") or "")
+            if include_private_names:
+                station_name = getattr(station, "display_name", "") or getattr(station, "name", "")
+            elif raw_uuid.startswith("custom-"):
+                station_name = ""
+            else:
+                station_name = getattr(station, "name", "")
             ctx["station"] = {
-                "name": sanitize_text(
-                    getattr(station, "display_name", "") or getattr(station, "name", ""), 140
-                ),
+                "name": sanitize_text(station_name, 140),
                 "country": sanitize_text(getattr(station, "country", ""), 64),
                 "state": sanitize_text(getattr(station, "state", ""), 64),
                 "language": sanitize_text(getattr(station, "language", ""), 40),
@@ -467,12 +474,22 @@ def build_radio_context(
                     songs_out.append({"title": t, "station": ""})
             elif isinstance(entry, dict):
                 t = sanitize_text(entry.get("title", ""), 140)
-                st = sanitize_text(entry.get("station_name") or entry.get("station") or "", 100)
+                suuid = str(entry.get("station_uuid") or "")
+                st = (
+                    ""
+                    if (not include_private_names and suuid.startswith("custom-"))
+                    else sanitize_text(entry.get("station_name") or entry.get("station") or "", 100)
+                )
                 if t:
                     songs_out.append({"title": t, "station": st})
             else:
                 t = sanitize_text(getattr(entry, "title", ""), 140)
-                st = sanitize_text(getattr(entry, "station_name", ""), 100)
+                suuid = str(getattr(entry, "station_uuid", "") or "")
+                st = (
+                    ""
+                    if (not include_private_names and suuid.startswith("custom-"))
+                    else sanitize_text(getattr(entry, "station_name", ""), 100)
+                )
                 if t:
                     songs_out.append({"title": t, "station": st})
         ctx["recent_songs"] = songs_out
@@ -532,8 +549,12 @@ def build_prompt(
     context: dict[str, Any] | None = None,
     language: str = "en",
     catalog_hint: list[str] | None = None,
+    typed_only: bool = False,
 ) -> str:
     """Build a bounded, prompt-injection-aware prompt for one of the 4 Radio Ask AI categories."""
+    if typed_only:
+        context = None
+        catalog_hint = None
     cat = category if category in ASK_CATEGORIES else "topics"
     lang = language if language in SUPPORTED_CODES else "en"
     lang_label = LANGUAGE_NAMES.get(lang, "English")
@@ -796,6 +817,7 @@ def ask_radio_ai(
     language: str = "en",
     catalog_hint: list[str] | None = None,
     web: bool = False,
+    typed_only: bool = False,
 ) -> RadioAiAnswer:
     """Build prompt, execute through ``AskRunner``, and parse into a safe ``RadioAiAnswer``."""
     cat = category if category in ASK_CATEGORIES else "topics"
@@ -805,6 +827,7 @@ def ask_radio_ai(
         context=context,
         language=language,
         catalog_hint=catalog_hint,
+        typed_only=typed_only,
     )
     raw = runner.run(
         helper_id,

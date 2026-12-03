@@ -133,6 +133,8 @@ class AskAiView(Gtk.Box):
         on_copy_answer: Callable[[str], None],
         on_run_topic_search: Callable[[TopicSearchAction], None],
         on_apply_station_filter: Callable[[StationFilterAction], None],
+        on_set_typed_only: Callable[[bool], None] | None = None,
+        on_set_share_favorites: Callable[[bool], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("erm-ask-view")
@@ -152,6 +154,8 @@ class AskAiView(Gtk.Box):
         self._on_copy_answer = on_copy_answer
         self._on_run_topic_search = on_run_topic_search
         self._on_apply_station_filter = on_apply_station_filter
+        self._on_set_typed_only = on_set_typed_only
+        self._on_set_share_favorites = on_set_share_favorites
 
         self._category: str = "topics"
         self._running: bool = False
@@ -166,6 +170,9 @@ class AskAiView(Gtk.Box):
         self._helpers_loading: bool = False
         self._token_hint_enabled: bool = True
         self._token_hint_closed_session: bool = False
+        self._typed_only: bool = False
+        self._share_favorites: bool = False
+        self._syncing_privacy: bool = False
         self._context: dict[str, Any] = {}
         self._last_question: str = ""
         self._last_answer: RadioAiAnswer | None = None
@@ -331,6 +338,41 @@ class AskAiView(Gtk.Box):
         self._context_card.append(self._context_lbl)
         body.append(self._context_card)
 
+        # 6b. Inline confirmation banner before sending saved favorites to an AI helper
+        self._fav_confirm_banner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._fav_confirm_banner.add_css_class("erm-ask-card-accent")
+        self._fav_confirm_banner.set_visible(False)
+
+        self._fav_confirm_title = Gtk.Label(label="")
+        self._fav_confirm_title.set_use_markup(False)
+        self._fav_confirm_title.add_css_class("erm-station-name")
+        self._fav_confirm_title.set_xalign(0.0)
+        self._fav_confirm_title.set_wrap(True)
+        self._fav_confirm_banner.append(self._fav_confirm_title)
+
+        self._fav_confirm_body = Gtk.Label(label="")
+        self._fav_confirm_body.set_use_markup(False)
+        self._fav_confirm_body.add_css_class("erm-station-meta")
+        self._fav_confirm_body.set_xalign(0.0)
+        self._fav_confirm_body.set_wrap(True)
+        self._fav_confirm_banner.append(self._fav_confirm_body)
+
+        fav_confirm_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._fav_cancel_btn = Gtk.Button(label=_("Cancel"))
+        self._fav_cancel_btn.add_css_class("erm-btn")
+        self._fav_cancel_btn.set_focus_on_click(False)
+        self._fav_cancel_btn.connect("clicked", lambda _b: self._on_fav_confirm_cancel())
+        fav_confirm_btns.append(self._fav_cancel_btn)
+
+        self._fav_accept_btn = Gtk.Button(label=_("Include favorites"))
+        self._fav_accept_btn.add_css_class("erm-btn")
+        self._fav_accept_btn.add_css_class("accent")
+        self._fav_accept_btn.set_focus_on_click(False)
+        self._fav_accept_btn.connect("clicked", lambda _b: self._on_fav_confirm_accept())
+        fav_confirm_btns.append(self._fav_accept_btn)
+        self._fav_confirm_banner.append(fav_confirm_btns)
+        body.append(self._fav_confirm_banner)
+
         # 7. Prompt composer card
         composer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         composer.add_css_class("erm-ask-card")
@@ -341,6 +383,24 @@ class AskAiView(Gtk.Box):
         guard_text_field(self._entry, max_length=MAX_PROMPT_CHARS)
         self._entry.connect("activate", lambda _e: self._submit())
         composer.append(self._entry)
+
+        privacy_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self._typed_only_chk = Gtk.CheckButton.new_with_label(_("Only send what I typed"))
+        self._typed_only_chk.set_focus_on_click(False)
+        self._typed_only_chk.set_tooltip_text(
+            _("Limit the request to the text you type — no playing station, recent songs, or station list.")
+        )
+        self._typed_only_chk.connect("toggled", self._on_typed_only_toggled)
+        privacy_row.append(self._typed_only_chk)
+
+        self._share_fav_chk = Gtk.CheckButton.new_with_label(_("Include saved favorites"))
+        self._share_fav_chk.set_focus_on_click(False)
+        self._share_fav_chk.set_tooltip_text(
+            _("Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.")
+        )
+        self._share_fav_chk.connect("toggled", self._on_share_fav_toggled)
+        privacy_row.append(self._share_fav_chk)
+        composer.append(privacy_row)
 
         action_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._status_spinner = Gtk.Spinner()
@@ -407,6 +467,7 @@ class AskAiView(Gtk.Box):
 
         self._sync_category_ui()
         self._sync_helper_ui()
+        self._sync_privacy_ui()
         self._sync_running_ui()
 
     # --- Public API ---
@@ -454,7 +515,11 @@ class AskAiView(Gtk.Box):
         token_hint_enabled: bool,
         helpers_loading: bool = False,
     ) -> None:
+        prev_hid = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
         self._active_helper = dict(active_helper) if isinstance(active_helper, dict) else None
+        new_hid = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
+        if prev_hid != new_hid:
+            self._fav_confirm_banner.set_visible(False)
         if helpers is not None:
             self._all_helpers = list(helpers)
         self._selected_helper_id = (selected_helper_id or "").strip()
@@ -462,10 +527,18 @@ class AskAiView(Gtk.Box):
         self._helpers_loading = bool(helpers_loading)
         self._sync_helper_dropdown()
         self._sync_helper_ui()
+        self._sync_privacy_ui()
 
     def reset_session_token_hint(self) -> None:
         self._token_hint_closed_session = False
         self._sync_helper_ui()
+
+    def set_privacy_state(self, *, typed_only: bool, share_favorites: bool) -> None:
+        self._typed_only = bool(typed_only)
+        self._share_favorites = bool(share_favorites)
+        if self._share_favorites or self._typed_only:
+            self._fav_confirm_banner.set_visible(False)
+        self._sync_privacy_ui()
 
     def set_context(self, context: dict[str, Any]) -> None:
         prev_mode = self._context.get("mode")
@@ -473,7 +546,7 @@ class AskAiView(Gtk.Box):
         prev_contrib = (self._context.get("contribution") or {}).get("title") if isinstance(self._context.get("contribution"), dict) else ""
         self._context = dict(context or {})
         summary = format_context_summary(self._context)
-        if summary:
+        if summary and not self._typed_only:
             self._context_lbl.set_text(summary)
             self._context_card.set_visible(True)
         else:
@@ -544,6 +617,7 @@ class AskAiView(Gtk.Box):
             return
         self._category = cat
         self._sync_category_ui()
+        self._sync_privacy_ui()
         self._entry.grab_focus()
 
     def _sync_category_ui(self) -> None:
@@ -561,6 +635,8 @@ class AskAiView(Gtk.Box):
         self._rebuild_examples()
         if not self._running and hasattr(self, "_helper_pill"):
             self._sync_helper_ui()
+        if hasattr(self, "_typed_only_chk"):
+            self._sync_privacy_ui()
 
     def _rebuild_examples(self) -> None:
         child = self._examples_flow.get_first_child()
@@ -646,6 +722,94 @@ class AskAiView(Gtk.Box):
             self._refresh_helpers_btn.set_sensitive(not self._running and not self._helpers_loading)
         finally:
             self._syncing_helper_dd = False
+
+    def _sync_privacy_ui(self) -> None:
+        self._syncing_privacy = True
+        try:
+            if self._typed_only_chk.get_active() != self._typed_only:
+                self._typed_only_chk.set_active(self._typed_only)
+            if self._share_fav_chk.get_active() != self._share_favorites:
+                self._share_fav_chk.set_active(self._share_favorites)
+        finally:
+            self._syncing_privacy = False
+        show_fav = self._category == "programme" and self._active_helper is not None
+        self._share_fav_chk.set_visible(show_fav)
+        self._share_fav_chk.set_sensitive(not self._running and not self._typed_only)
+        self._typed_only_chk.set_sensitive(not self._running)
+        if not show_fav or self._typed_only or self._running:
+            self._fav_confirm_banner.set_visible(False)
+        summary = format_context_summary(self._context)
+        self._context_card.set_visible(bool(summary) and not self._typed_only)
+
+    def _on_typed_only_toggled(self, chk: Gtk.CheckButton) -> None:
+        if self._syncing_privacy:
+            return
+        val = bool(chk.get_active())
+        self._typed_only = val
+        if val:
+            self._fav_confirm_banner.set_visible(False)
+        self._sync_privacy_ui()
+        if self._on_set_typed_only is not None:
+            self._on_set_typed_only(val)
+
+    def _on_share_fav_toggled(self, chk: Gtk.CheckButton) -> None:
+        if self._syncing_privacy:
+            return
+        want = bool(chk.get_active())
+        if want:
+            # Always ask before enabling sending saved favorites / custom nicknames
+            self._syncing_privacy = True
+            try:
+                chk.set_active(False)
+            finally:
+                self._syncing_privacy = False
+            helper = self._active_helper
+            if helper is not None:
+                hname = str(helper.get("name") or helper.get("id") or "AI")
+                self._fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(hname))
+                if is_local_helper(helper):
+                    self._fav_confirm_body.set_text(
+                        _(
+                            "This includes your saved favorite station names (including custom nicknames) in "
+                            "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
+                            "are not sent and are still matched locally."
+                        ).format(hname)
+                    )
+                else:
+                    self._fav_confirm_body.set_text(
+                        _(
+                            "This sends your saved favorite station names (including custom nicknames) to {0} "
+                            "(cloud helper) with Programme & schedule requests. Without this, saved favorites "
+                            "are never sent and are still matched locally."
+                        ).format(hname)
+                    )
+            else:
+                self._fav_confirm_title.set_text(_("Include saved favorites in Ask AI?"))
+                self._fav_confirm_body.set_text(
+                    _(
+                        "This sends your saved favorite station names (including custom nicknames) with "
+                        "Programme & schedule AI prompts. Without this, saved favorites are never sent and "
+                        "are still matched locally."
+                    )
+                )
+            self._fav_confirm_banner.set_visible(True)
+            return
+        self._fav_confirm_banner.set_visible(False)
+        self._share_favorites = False
+        if self._on_set_share_favorites is not None:
+            self._on_set_share_favorites(False)
+
+    def _on_fav_confirm_cancel(self) -> None:
+        self._fav_confirm_banner.set_visible(False)
+        self._share_favorites = False
+        self._sync_privacy_ui()
+
+    def _on_fav_confirm_accept(self) -> None:
+        self._fav_confirm_banner.set_visible(False)
+        self._share_favorites = True
+        self._sync_privacy_ui()
+        if self._on_set_share_favorites is not None:
+            self._on_set_share_favorites(True)
 
     def _sync_helper_ui(self) -> None:
         helper = self._active_helper
@@ -740,6 +904,7 @@ class AskAiView(Gtk.Box):
         self._clear_btn.set_sensitive(not running)
         self._helper_dd.set_sensitive(not running)
         self._refresh_helpers_btn.set_sensitive(not running and not self._helpers_loading)
+        self._sync_privacy_ui()
         for btn in self._example_btns:
             btn.set_sensitive(not running)
 

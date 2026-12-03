@@ -54,6 +54,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._ready = False
         self._ai_helper_ids: list[str] = [""]
         self._ai_helper_sig: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+        self._active_helper: dict[str, Any] | None = None
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         outer.set_margin_top(16)
@@ -273,6 +274,65 @@ class SettingsPage(Gtk.ScrolledWindow):
             )
         )
 
+        self._ai_typed_only_sw = self._switch(bool(settings.get("ai_typed_only", False)), "ai_typed_only")
+        card_ai.append(
+            self._row(
+                _("Only send what I typed"),
+                self._ai_typed_only_sw,
+                _("Limit Ask AI requests to the text you type — no playing station, recent songs, or station list"),
+            )
+        )
+
+        self._ai_share_fav_sw = Gtk.Switch()
+        self._ai_share_fav_sw.set_active(False)
+        self._ai_share_fav_sw.set_sensitive(False)
+        self._ai_share_fav_sw.set_valign(Gtk.Align.CENTER)
+        self._ai_share_fav_sw.connect("state-set", self._on_ai_share_fav_state_set)
+        card_ai.append(
+            self._row(
+                _("Include saved favorites in Ask AI"),
+                self._ai_share_fav_sw,
+                _("Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts"),
+            )
+        )
+
+        # Inline confirmation box before enabling saved favorites sharing from Settings
+        self._ai_fav_confirm_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._ai_fav_confirm_box.add_css_class("erm-ask-card-accent")
+        self._ai_fav_confirm_box.set_visible(False)
+        self._ai_fav_confirm_title = Gtk.Label(label=_("Include saved favorites in Ask AI?"))
+        self._ai_fav_confirm_title.set_use_markup(False)
+        self._ai_fav_confirm_title.add_css_class("erm-station-name")
+        self._ai_fav_confirm_title.set_xalign(0.0)
+        self._ai_fav_confirm_title.set_wrap(True)
+        self._ai_fav_confirm_box.append(self._ai_fav_confirm_title)
+        self._ai_fav_confirm_body = Gtk.Label(
+            label=_(
+                "This sends your saved favorite station names (including custom nicknames) with "
+                "Programme & schedule AI prompts. Without this, saved favorites are never sent and "
+                "are still matched locally."
+            )
+        )
+        self._ai_fav_confirm_body.set_use_markup(False)
+        self._ai_fav_confirm_body.add_css_class("erm-station-meta")
+        self._ai_fav_confirm_body.set_xalign(0.0)
+        self._ai_fav_confirm_body.set_wrap(True)
+        self._ai_fav_confirm_box.append(self._ai_fav_confirm_body)
+        fav_c_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        fav_c_cancel = Gtk.Button(label=_("Cancel"))
+        fav_c_cancel.add_css_class("erm-btn")
+        fav_c_cancel.set_focus_on_click(False)
+        fav_c_cancel.connect("clicked", lambda _b: self._cancel_ai_share_fav())
+        fav_c_btns.append(fav_c_cancel)
+        fav_c_accept = Gtk.Button(label=_("Include favorites"))
+        fav_c_accept.add_css_class("erm-btn")
+        fav_c_accept.add_css_class("accent")
+        fav_c_accept.set_focus_on_click(False)
+        fav_c_accept.connect("clicked", lambda _b: self._accept_ai_share_fav())
+        fav_c_btns.append(fav_c_accept)
+        self._ai_fav_confirm_box.append(fav_c_btns)
+        card_ai.append(self._ai_fav_confirm_box)
+
         self._ai_status_lbl = Gtk.Label(label="")
         self._ai_status_lbl.add_css_class("erm-station-meta")
         self._ai_status_lbl.set_wrap(True)
@@ -295,6 +355,59 @@ class SettingsPage(Gtk.ScrolledWindow):
             chosen = self._ai_helper_ids[idx]
             GLib.idle_add(self._emit_deferred, "ai_helper", chosen)
 
+    def _on_ai_share_fav_state_set(self, sw: Gtk.Switch, state: bool) -> bool:
+        if not self._ready:
+            return False
+        if state:
+            self._ready = False
+            try:
+                sw.set_active(False)
+                sw.set_state(False)
+            finally:
+                self._ready = True
+            helper = self._active_helper
+            if helper is None:
+                self._ai_fav_confirm_box.set_visible(False)
+                return True
+            hname = str(helper.get("name") or helper.get("id") or "AI")
+            self._ai_fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(hname))
+            if is_local_helper(helper):
+                self._ai_fav_confirm_body.set_text(
+                    _(
+                        "This includes your saved favorite station names (including custom nicknames) in "
+                        "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
+                        "are not sent and are still matched locally."
+                    ).format(hname)
+                )
+            else:
+                self._ai_fav_confirm_body.set_text(
+                    _(
+                        "This sends your saved favorite station names (including custom nicknames) to {0} "
+                        "(cloud helper) with Programme & schedule requests. Without this, saved favorites "
+                        "are never sent and are still matched locally."
+                    ).format(hname)
+                )
+            self._ai_fav_confirm_box.set_visible(True)
+            return True
+        self._ai_fav_confirm_box.set_visible(False)
+        self._emit("ai_share_favorites", False)
+        return False
+
+    def _cancel_ai_share_fav(self) -> None:
+        self._ai_fav_confirm_box.set_visible(False)
+
+    def _accept_ai_share_fav(self) -> None:
+        self._ai_fav_confirm_box.set_visible(False)
+        if self._active_helper is None:
+            return
+        self._ready = False
+        try:
+            self._ai_share_fav_sw.set_active(True)
+            self._ai_share_fav_sw.set_state(True)
+        finally:
+            self._ready = True
+        self._emit("ai_share_favorites", True)
+
     def _emit_deferred(self, key: str, value: Any) -> bool:
         self._on_change(key, value)
         return False
@@ -307,9 +420,17 @@ class SettingsPage(Gtk.ScrolledWindow):
         ai_enabled: Any,
         current_helper: str,
         token_hint: bool,
+        typed_only: bool = False,
+        share_favorites: bool = False,
+        active_helper: dict[str, Any] | None = None,
     ) -> None:
         self._ready = False
         try:
+            prev_hid = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
+            self._active_helper = dict(active_helper) if isinstance(active_helper, dict) else None
+            new_hid = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
+            if prev_hid != new_hid:
+                self._ai_fav_confirm_box.set_visible(False)
             mode = _ai_mode_from_setting(ai_enabled)
             if mode in self._ai_mode_ids:
                 self._ai_mode_dd.set_selected(self._ai_mode_ids.index(mode))
@@ -346,6 +467,13 @@ class SettingsPage(Gtk.ScrolledWindow):
             if self._ai_helper_dd.get_selected() != target_idx:
                 self._ai_helper_dd.set_selected(target_idx)
             self._ai_token_hint_sw.set_active(bool(token_hint))
+            self._ai_typed_only_sw.set_active(bool(typed_only))
+            eff_fav = bool(share_favorites) and self._active_helper is not None
+            self._ai_share_fav_sw.set_active(eff_fav)
+            self._ai_share_fav_sw.set_state(eff_fav)
+            self._ai_share_fav_sw.set_sensitive(not bool(typed_only) and self._active_helper is not None)
+            if eff_fav or typed_only or self._active_helper is None:
+                self._ai_fav_confirm_box.set_visible(False)
             self._ai_refresh_btn.set_sensitive(not loading)
 
             if loading:

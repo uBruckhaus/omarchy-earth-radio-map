@@ -220,6 +220,70 @@ class TestContextAndPrompts(unittest.TestCase):
         self.assertNotIn("<system>", prompt)
         self.assertIn("<catalog_sample>", prompt)
 
+    def test_private_nicknames_and_custom_stations_omitted_by_default(self) -> None:
+        nick_st = RadioStation.create(
+            uuid="st-pub",
+            name="Deutschlandfunk",
+            custom_name="My Secret Kitchen Radio",
+            stream_url="https://st01.sslstream.dlf.de/dlf/01/128/mp3/stream.mp3",
+            country="Germany",
+        )
+        snap = PlaybackSnapshot(status="playing", station=nick_st, stream_title="News")
+        ctx_default = build_radio_context(snap, language="en")
+        self.assertEqual(ctx_default["station"]["name"], "Deutschlandfunk")
+        self.assertNotIn("Secret Kitchen", json.dumps(ctx_default))
+
+        ctx_optin = build_radio_context(snap, language="en", include_private_names=True)
+        self.assertEqual(ctx_optin["station"]["name"], "My Secret Kitchen Radio")
+
+        custom_st = RadioStation.create(
+            uuid="custom-0123456789abcdef",
+            name="Private Family Stream",
+            stream_url="https://example.org/family.mp3",
+        )
+        snap_custom = PlaybackSnapshot(status="playing", station=custom_st, stream_title="")
+        ctx_custom = build_radio_context(
+            snap_custom,
+            recent_songs=[
+                SongLogEntry(title="Secret Track", station_name="Private Family Stream",
+                             station_uuid="custom-0123456789abcdef", heard_at=1),
+                {"title": "Dict Track", "station": "Private Dict Stream",
+                 "station_uuid": "custom-abcdef0123456789"},
+            ],
+            language="en",
+        )
+        self.assertEqual(ctx_custom["station"]["name"], "")
+        self.assertNotIn("Private Family", json.dumps(ctx_custom))
+        self.assertNotIn("Private Dict", json.dumps(ctx_custom))
+        self.assertEqual([r["station"] for r in ctx_custom["recent_songs"]], ["", ""])
+
+    def test_typed_only_omits_all_context_and_catalog(self) -> None:
+        st = RadioStation.create(
+            uuid="st-1",
+            name="FIP",
+            stream_url="https://icecast.radiofrance.fr/fip-midfi.mp3",
+            country="France",
+        )
+        snap = PlaybackSnapshot(status="playing", station=st, stream_title="Miles Davis – So What")
+        songs = [SongLogEntry(title="Blue in Green", station_name="FIP", station_uuid="st-1", heard_at=1)]
+        ctx = build_radio_context(snap, recent_songs=songs, current_topic_query="climate", language="en")
+        for cat in ASK_CATEGORIES:
+            prompt = build_prompt(
+                cat,
+                "Recommend jazz stations",
+                context=ctx,
+                language="en",
+                catalog_hint=["FIP (France)", "Deutschlandfunk (Germany)"],
+                typed_only=True,
+            )
+            self.assertNotIn("\n<context_data>\n", prompt)
+            self.assertNotIn("\n<catalog_sample>\n", prompt)
+            self.assertNotIn("Miles Davis", prompt)
+            self.assertNotIn("Blue in Green", prompt)
+            self.assertNotIn("climate", prompt)
+            self.assertNotIn("FIP (France)", prompt)
+            self.assertIn("<user_request>\nRecommend jazz stations\n</user_request>", prompt)
+
 
 class TestParseAiResponse(unittest.TestCase):
     def test_valid_fenced_json_stripped_and_validated(self) -> None:
@@ -447,15 +511,24 @@ class TestSettingsAiPersistence(unittest.TestCase):
             self.assertIsNone(store.get("ai_enabled"))
             self.assertEqual(store.get("ai_helper"), "")
             self.assertTrue(store.get("ai_token_hint"))
+            self.assertIs(store.get("ai_share_favorites"), False)
+            self.assertEqual(store.get("ai_share_favorites_helper"), "")
+            self.assertIs(store.get("ai_typed_only"), False)
 
             store.set("ai_enabled", True)
             store.set("ai_helper", "ollama:llama3.2")
             store.set("ai_token_hint", False)
+            store.set("ai_share_favorites", True)
+            store.set("ai_share_favorites_helper", "ollama:llama3.2")
+            store.set("ai_typed_only", True)
 
             reloaded = SettingsStore(path=path)
             self.assertIs(reloaded.get("ai_enabled"), True)
             self.assertEqual(reloaded.get("ai_helper"), "ollama:llama3.2")
             self.assertIs(reloaded.get("ai_token_hint"), False)
+            self.assertIs(reloaded.get("ai_share_favorites"), True)
+            self.assertEqual(reloaded.get("ai_share_favorites_helper"), "ollama:llama3.2")
+            self.assertIs(reloaded.get("ai_typed_only"), True)
 
             reloaded.set("ai_enabled", False)
             reloaded2 = SettingsStore(path=path)
@@ -467,13 +540,23 @@ class TestSettingsAiPersistence(unittest.TestCase):
 
             # Hostile types on disk are ignored cleanly
             path.write_text(
-                json.dumps({"ai_enabled": "yes", "ai_helper": 123, "ai_token_hint": "no"}),
+                json.dumps({
+                    "ai_enabled": "yes",
+                    "ai_helper": 123,
+                    "ai_token_hint": "no",
+                    "ai_share_favorites": "yes",
+                    "ai_share_favorites_helper": 999,
+                    "ai_typed_only": 1,
+                }),
                 encoding="utf-8",
             )
             reloaded4 = SettingsStore(path=path)
             self.assertIsNone(reloaded4.get("ai_enabled"))
             self.assertEqual(reloaded4.get("ai_helper"), "")
             self.assertTrue(reloaded4.get("ai_token_hint"))
+            self.assertIs(reloaded4.get("ai_share_favorites"), False)
+            self.assertEqual(reloaded4.get("ai_share_favorites_helper"), "")
+            self.assertIs(reloaded4.get("ai_typed_only"), False)
 
 
 class TestAskAiUiStaticInvariants(unittest.TestCase):

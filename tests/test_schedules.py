@@ -521,14 +521,72 @@ class TestTimerSync(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedules.service_unit_text("/x y")
 
-    def test_symlinked_unit_is_replaced_not_followed(self) -> None:
+    def test_symlinked_unit_is_refused_and_left_untouched(self) -> None:
         self.units.mkdir(parents=True)
         victim = Path(self._td.name) / "victim"
         victim.write_text("keep", encoding="utf-8")
-        (self.units / schedules.TIMER_UNIT).symlink_to(victim)
-        TimerSync(exec_path=self.EXEC, runner=self.runner, unit_dir=self.units).sync(utc(2026, 12, 3, 6, 0, 0))
+        tmr_path = self.units / schedules.TIMER_UNIT
+        tmr_path.symlink_to(victim)
+        sync = TimerSync(exec_path=self.EXEC, runner=self.runner, unit_dir=self.units)
+        self.assertEqual(sync.sync(utc(2026, 12, 3, 6, 0, 0)), "conflict")
+        self.assertEqual(sync.sync(0), "conflict")
         self.assertEqual(victim.read_text(), "keep")
-        self.assertFalse((self.units / schedules.TIMER_UNIT).is_symlink())
+        self.assertTrue(tmr_path.is_symlink())
+        self.assertFalse((self.units / schedules.SERVICE_UNIT).exists())
+        self.assertEqual(self.calls, [])
+
+    def test_foreign_local_units_never_overwritten_or_removed(self) -> None:
+        self.units.mkdir(parents=True)
+        sync = TimerSync(exec_path=self.EXEC, runner=self.runner, unit_dir=self.units)
+        svc_path = self.units / schedules.SERVICE_UNIT
+        tmr_path = self.units / schedules.TIMER_UNIT
+        epoch = utc(2026, 12, 3, 6, 0, 0)
+
+        # Foreign service unit without plugin marker
+        svc_path.write_text("[Unit]\nDescription=My local unit\n", encoding="utf-8")
+        self.assertEqual(sync.sync(epoch), "conflict")
+        self.assertEqual(sync.sync(0), "conflict")
+        self.assertEqual(svc_path.read_text(), "[Unit]\nDescription=My local unit\n")
+        self.assertFalse(tmr_path.exists())
+        self.assertEqual(self.calls, [])
+
+        # Marker line alone without expected unit signature is still treated as foreign
+        svc_path.write_text(schedules.SERVICE_UNIT_MARKER + "[Unit]\nDescription=Custom\n", encoding="utf-8")
+        self.assertEqual(sync.sync(epoch), "conflict")
+        self.assertEqual(sync.sync(0), "conflict")
+        self.assertEqual(self.calls, [])
+
+        # Owned service + foreign timer: neither is touched
+        svc_path.write_text(schedules.service_unit_text(self.EXEC), encoding="utf-8")
+        tmr_path.write_text("[Unit]\nDescription=User timer\n", encoding="utf-8")
+        self.assertEqual(sync.sync(epoch), "conflict")
+        self.assertEqual(sync.sync(0), "conflict")
+        self.assertEqual(tmr_path.read_text(), "[Unit]\nDescription=User timer\n")
+        self.assertTrue(svc_path.exists())
+        self.assertEqual(self.calls, [])
+
+        # Directory at timer path is refused safely
+        tmr_path.unlink()
+        tmr_path.mkdir()
+        self.assertEqual(sync.sync(epoch), "conflict")
+        self.assertEqual(sync.sync(0), "conflict")
+        self.assertTrue(tmr_path.is_dir())
+        self.assertEqual(self.calls, [])
+        tmr_path.rmdir()
+
+        # Legacy 0.7.0-0.7.4 timer header + Unit= signature IS recognized as owned
+        legacy_tmr = (
+            schedules._LEGACY_TIMER_MARKER
+            + f"[Unit]\nDescription=Earth Radio Map next scheduled start\n\n[Timer]\n"
+            f"OnCalendar=2026-12-03 05:00:00 UTC\nUnit={schedules.SERVICE_UNIT}\n"
+        )
+        tmr_path.write_text(legacy_tmr, encoding="utf-8")
+        self.assertEqual(sync.sync(epoch), "armed")
+        self.assertIn(schedules.TIMER_UNIT_MARKER, tmr_path.read_text())
+        self.calls.clear()
+        self.assertEqual(sync.sync(0), "removed")
+        self.assertFalse(tmr_path.exists())
+        self.assertFalse(svc_path.exists())
 
     def test_dev_checkout_gets_no_exec_path(self) -> None:
         with tempfile.TemporaryDirectory() as cfg:

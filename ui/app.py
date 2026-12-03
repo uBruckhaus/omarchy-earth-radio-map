@@ -694,6 +694,8 @@ class EarthRadioApp(Gtk.Application):
             on_copy_answer=lambda text: self._copy_to_clipboard(text, _("Answer copied")),
             on_run_topic_search=self._run_ai_topic_search,
             on_apply_station_filter=self._apply_ai_station_filter,
+            on_set_typed_only=lambda val: self._on_setting_changed("ai_typed_only", bool(val)),
+            on_set_share_favorites=lambda val: self._on_setting_changed("ai_share_favorites", bool(val)),
         )
         center_stack.add_named(self._ask_ai_view, "ask_ai")
         center_overlay.set_child(center_stack)
@@ -2858,9 +2860,26 @@ class EarthRadioApp(Gtk.Application):
 
         run_in_background(worker, done)
 
+    def _effective_share_favorites(self, active_helper: dict[str, Any] | None = None) -> bool:
+        """Favorites sharing is only active when explicitly confirmed for the currently active helper ID."""
+        if self.settings_store.get("ai_share_favorites") is not True:
+            return False
+        helper = self._active_ai_helper() if active_helper is None else active_helper
+        active_id = str(helper.get("id") or "").strip() if isinstance(helper, dict) else ""
+        consented_id = str(self.settings_store.get("ai_share_favorites_helper") or "").strip()
+        return bool(active_id) and consented_id == active_id
+
+    def _reconcile_favorites_consent(self) -> None:
+        """Clear saved favorites consent whenever the active helper no longer matches the confirmed helper."""
+        if self.settings_store.get("ai_share_favorites") is not True:
+            return
+        if not self._effective_share_favorites():
+            self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
+
     def _on_ai_helpers_loaded(self, helpers: list[dict[str, Any]]) -> bool:
         self._ai_helpers_loading = False
         self._ai_helpers = helpers
+        self._reconcile_favorites_consent()
         self._sync_ai_ui()
         return False
 
@@ -2868,6 +2887,8 @@ class EarthRadioApp(Gtk.Application):
         enabled = self._ai_enabled_effective()
         active_helper = self._active_ai_helper()
         token_hint = self.settings_store.get("ai_token_hint") is not False
+        typed_only = bool(self.settings_store.get("ai_typed_only", False))
+        share_favorites = self._effective_share_favorites(active_helper)
 
         ask_tab = self._tab_buttons.get("ask_ai")
         if ask_tab is not None:
@@ -2884,6 +2905,10 @@ class EarthRadioApp(Gtk.Application):
                 token_hint_enabled=token_hint,
                 helpers_loading=self._ai_helpers_loading,
             )
+            self._ask_ai_view.set_privacy_state(
+                typed_only=typed_only,
+                share_favorites=share_favorites,
+            )
         if self._settings_page is not None:
             self._settings_page.set_ai_state(
                 helpers=self._ai_helpers,
@@ -2891,6 +2916,9 @@ class EarthRadioApp(Gtk.Application):
                 ai_enabled=self.settings_store.get("ai_enabled"),
                 current_helper=str(self.settings_store.get("ai_helper") or ""),
                 token_hint=token_hint,
+                typed_only=typed_only,
+                share_favorites=share_favorites,
+                active_helper=active_helper,
             )
         if not enabled:
             if self._ask_runner.busy:
@@ -2900,11 +2928,34 @@ class EarthRadioApp(Gtk.Application):
 
     def _current_ai_context(self) -> dict[str, Any]:
         topic_q = self._topic_view.current_query().query if self._topic_view is not None else ""
+        # Never leak private station nicknames or custom stream names in Ask AI playback context
+        public_by_uuid: dict[str, str] = {}
+        for pool in (
+            self._all_stations,
+            self._remote_hits,
+            [h.station for h in self.history_store.items],
+            self.favorites_store.items,
+        ):
+            for st in pool:
+                if st.uuid and not st.uuid.startswith("custom-") and st.name:
+                    public_by_uuid.setdefault(st.uuid, st.name)
+        songs_for_ai: list[dict[str, str]] = [
+            {
+                "title": s.title,
+                "station_uuid": s.station_uuid,
+                "station": (
+                    "" if (not s.station_uuid or s.station_uuid.startswith("custom-"))
+                    else public_by_uuid.get(s.station_uuid, "")
+                ),
+            }
+            for s in self.song_log_store.items[:6]
+        ]
         return build_radio_context(
             self._last_snapshot,
-            recent_songs=self.song_log_store.items[:6],
+            recent_songs=songs_for_ai,
             current_topic_query=topic_q,
             language=current_language(),
+            include_private_names=False,
         )
 
     def _sync_ai_context(self) -> None:
@@ -2957,12 +3008,18 @@ class EarthRadioApp(Gtk.Application):
             return
 
         helper_id = str(helper.get("id") or "")
-        ctx = self._current_ai_context()
+        typed_only = bool(self.settings_store.get("ai_typed_only", False))
+        ctx = None if typed_only else self._current_ai_context()
         lang = current_language()
-        catalog_hint = [
-            f"{st.display_name} ({st.country})" if st.country else st.display_name
-            for st in self._all_stations[:15]
-        ]
+        catalog_hint = (
+            None
+            if typed_only
+            else [
+                f"{st.name} ({st.country})" if st.country else st.name
+                for st in self._all_stations[:15]
+                if not st.uuid.startswith("custom-")
+            ]
+        )
 
         self._ask_ai_gen += 1
         gen = self._ask_ai_gen
@@ -2980,6 +3037,7 @@ class EarthRadioApp(Gtk.Application):
                 language=lang,
                 catalog_hint=catalog_hint,
                 web=False,
+                typed_only=typed_only,
             )
 
         def done(result: Any, error: BaseException | None) -> None:
@@ -2996,6 +3054,8 @@ class EarthRadioApp(Gtk.Application):
             return
         helper = self._active_ai_helper() if interp is None else None
         helper_id = str(helper.get("id") or "") if helper else ""
+        typed_only = bool(self.settings_store.get("ai_typed_only", False))
+        share_favorites = self._effective_share_favorites(helper) and not typed_only
         service = self.programme_service
         registry = service.registry
         favorites = list(self.favorites_store.items)
@@ -3020,17 +3080,24 @@ class EarthRadioApp(Gtk.Application):
         def worker() -> tuple[programme_ai.ProgrammeAnswer, dict]:
             import datetime as _dt
             fav_keys = [k for k in (resolver.key_of(st) for st in favorites) if not k.startswith("fav:")]
+            locale_countries = programme_ai.user_countries(())
             countries = programme_ai.user_countries(st.country_code for st in favorites)
-            names = programme_ai.known_station_names(
-                [st.display_name for st in favorites],
-                [n for n, _k in registry.known_names(countries or None)])
+            names = programme_ai.prompt_known_names(
+                favorites,
+                registry,
+                locale_countries=locale_countries,
+                include_favorites=share_favorites,
+                typed_only=typed_only,
+            )
             ctx = programme_ai.AskContext(
                 now=_dt.datetime.now(tz), index=StationIndex(resolver.index_entries(favorites)),
                 store=self.schedule_store, service=service, station_lookup=resolver.lookup,
                 station_key_of=resolver.key_of, favorites_keys=fav_keys, countries=countries,
                 known_names=names, language=current_language(),
                 runner=self._ask_runner if helper_id else None, helper_id=helper_id or None,
-                progress=progress, cancel=cancel)
+                progress=progress, cancel=cancel,
+                typed_only=typed_only, include_favorites=share_favorites,
+                locale_countries=locale_countries)
             ans = programme_ai.run_programme_ask(prompt, ctx, interp=interp, pick_key=pick_key,
                                                  pick_entry=pick_entry)
             playable: dict[str, RadioStation | None] = {}
@@ -3651,7 +3718,20 @@ class EarthRadioApp(Gtk.Application):
         self._set_page("schedule" if opened else "explore")
 
     def _on_setting_changed(self, key: str, value: Any) -> None:
-        self.settings_store.set(key, value)
+        if key == "ai_share_favorites":
+            if value is True:
+                active = self._active_ai_helper()
+                active_id = str(active.get("id") or "").strip() if isinstance(active, dict) else ""
+                if active_id:
+                    self.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": active_id})
+                else:
+                    self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
+            else:
+                self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
+        else:
+            self.settings_store.set(key, value)
+        if key == "ai_helper" and not self._ai_helpers_loading:
+            self._reconcile_favorites_consent()
         if key == "language":
             set_language(value)
             # Re-exec cleanly onto the settings page so every label updates immediately
@@ -3678,10 +3758,11 @@ class EarthRadioApp(Gtk.Application):
             self._apply_layout_mode()
         elif key == "start_small_view":
             self._refresh_toggle_buttons()
-        elif key in ("ai_enabled", "ai_helper", "ai_token_hint"):
+        elif key in ("ai_enabled", "ai_helper", "ai_token_hint", "ai_share_favorites", "ai_typed_only"):
             if key == "ai_token_hint" and value is True and self._ask_ai_view is not None:
                 self._ask_ai_view.reset_session_token_hint()
             self._sync_ai_ui()
+            self._sync_ai_context()
 
     def _reexec_for_language(self) -> None:
         signal.signal(signal.SIGUSR1, signal.SIG_IGN)

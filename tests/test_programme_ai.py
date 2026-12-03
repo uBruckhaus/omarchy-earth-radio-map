@@ -484,5 +484,293 @@ class RankingTest(unittest.TestCase):
         self.assertEqual(pai.user_countries(["at", "", "XX1"], {"LANG": "de_DE.UTF-8"}), ["DE", "AT"])
 
 
+class PrivacyAndConsentTest(unittest.TestCase):
+    now = dt.datetime(2026, 12, 2, 14, 10, tzinfo=BERLIN)
+
+    def test_favorites_and_private_nicknames_not_sent_by_default(self):
+        fav_nick = DLF.with_custom_name("Mom's Secret Kitchen Radio")
+        fav_custom = RadioStation.create(
+            uuid="custom-deadbeef01234567",
+            name="Private Office Stream",
+            stream_url="https://example.org/private.mp3",
+            country_code="AU",
+        )
+        # Default (include_favorites=False, typed_only=False): only public locale registry names
+        names_default = pai.prompt_known_names(
+            [fav_nick, fav_custom],
+            REG,
+            locale_countries=["DE"],
+            include_favorites=False,
+            typed_only=False,
+        )
+        self.assertTrue(names_default)
+        joined = "\n".join(names_default)
+        self.assertNotIn("Secret Kitchen", joined)
+        self.assertNotIn("Private Office", joined)
+        # AU favorite country did not leak Australian stations into prompt
+        self.assertNotIn("ABC Classic", joined)
+
+        # Typed-only mode: empty station list and KNOWN STATIONS section omitted from prompt
+        names_typed = pai.prompt_known_names(
+            [fav_nick, fav_custom],
+            REG,
+            locale_countries=["DE"],
+            include_favorites=True,
+            typed_only=True,
+        )
+        self.assertEqual(names_typed, [])
+        prompt_typed = pai.build_intent_prompt("What is on tonight?", self.now, names_typed, "en")
+        self.assertNotIn("KNOWN STATIONS", prompt_typed)
+        self.assertNotIn("Secret Kitchen", prompt_typed)
+        self.assertIn("<user_request>\nWhat is on tonight?\n</user_request>", prompt_typed)
+
+        # Explicit opt-in (include_favorites=True, typed_only=False): favorites included
+        names_optin = pai.prompt_known_names(
+            [fav_nick, fav_custom],
+            REG,
+            locale_countries=["DE"],
+            include_favorites=True,
+            typed_only=False,
+        )
+        self.assertIn("Mom's Secret Kitchen Radio", names_optin)
+        self.assertIn("Private Office Stream", names_optin)
+
+    def test_typed_only_and_no_favorites_enforcement_in_run_programme_ask(self):
+        with tempfile.TemporaryDirectory() as td:
+            clock_val = epoch("2026-12-02T14:30:00Z")
+            fetch = FakeFetch({"ebu410dewdr/20261202_PI.xml": fixture("spi_PI_ard_wdr5_20261202.xml"),
+                               "d210/0/20261202_PI.xml": fixture("spi_PI_dlf_20261202.xml")})
+            service = ProgrammeService(REG, Path(td) / "c.json", fetch, clock=lambda: clock_val, zone=lambda: BERLIN)
+            store = ScheduleStore(Path(td) / "schedules.json", clock=lambda: clock_val, zone=lambda: BERLIN)
+            fav_nick = DLF.with_custom_name("Mom's Secret Kitchen Radio")
+            resolver = pai.StationResolver(REG, [[fav_nick, WDR5]])
+            index = StationIndex(resolver.index_entries([fav_nick]))
+
+            # Even if caller passes known_names, typed_only=True strips them and skips pass-2 ranking
+            runner = FakeRunner([{"intent": "search_programmes", "stations": ["Mom's Secret Kitchen Radio"]}])
+            ctx = pai.AskContext(
+                now=dt.datetime.fromtimestamp(clock_val, BERLIN),
+                index=index,
+                store=store,
+                service=service,
+                station_lookup=resolver.lookup,
+                station_key_of=resolver.key_of,
+                favorites_keys=["dlf"],
+                countries=["DE"],
+                known_names=["Mom's Secret Kitchen Radio"],
+                runner=runner,
+                helper_id="claude",
+                typed_only=True,
+                include_favorites=False,
+                locale_countries=["DE"],
+            )
+            ans = pai.run_programme_ask("What is on Mom's Secret Kitchen Radio tonight?", ctx)
+            self.assertEqual(ans.kind, "search")
+            self.assertEqual(len(runner.calls), 1)
+            self.assertNotIn("KNOWN STATIONS", runner.calls[0][1])
+            # Favorite typed by user was still resolved locally without sending favorites list
+            self.assertEqual(ans.resolved.station_keys, ["dlf"])
+
+    def test_ask_ai_view_asks_before_enabling_favorites_and_supports_typed_only(self):
+        try:
+            import gi
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gtk
+            if not Gtk.init_check():
+                self.skipTest("No display available for GTK4 UI test")
+        except Exception as exc:  # noqa: BLE001
+            self.skipTest(f"GTK4 unavailable: {exc}")
+
+        from ui.ask_ai_view import AskAiView
+        from ui.settings_page import SettingsPage
+
+        typed_events: list[bool] = []
+        fav_events: list[bool] = []
+        view = AskAiView(
+            on_ask=lambda _c, _p: None,
+            on_cancel=lambda: None,
+            on_open_settings=lambda: None,
+            on_select_helper=lambda _h: None,
+            on_refresh_helpers=lambda: None,
+            on_dismiss_token_hint=lambda _f: None,
+            on_copy_answer=lambda _t: None,
+            on_run_topic_search=lambda _a: None,
+            on_apply_station_filter=lambda _a: None,
+            on_set_typed_only=typed_events.append,
+            on_set_share_favorites=fav_events.append,
+        )
+        cloud = {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True}
+        local = {"id": "ollama:llama3.2", "name": "Ollama", "kind": "local", "tokens": "free", "ready": True}
+        view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
+        view.open_with("programme")
+
+        # Default: both off, confirmation hidden
+        self.assertFalse(view._typed_only_chk.get_active())
+        self.assertFalse(view._share_fav_chk.get_active())
+        self.assertFalse(view._fav_confirm_banner.get_visible())
+
+        # Clicking "Include saved favorites" must NOT enable silently; it must ask first
+        view._share_fav_chk.set_active(True)
+        self.assertFalse(view._share_fav_chk.get_active())
+        self.assertTrue(view._fav_confirm_banner.get_visible())
+        self.assertIn("Claude Code", view._fav_confirm_title.get_text())
+        self.assertEqual(fav_events, [])
+
+        # Switching helper dismisses stale confirmation banner
+        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
+        self.assertFalse(view._fav_confirm_banner.get_visible())
+
+        # Ask again and cancel -> remains off
+        view._share_fav_chk.set_active(True)
+        self.assertTrue(view._fav_confirm_banner.get_visible())
+        view._on_fav_confirm_cancel()
+        self.assertFalse(view._fav_confirm_banner.get_visible())
+        self.assertFalse(view._share_fav_chk.get_active())
+        self.assertEqual(fav_events, [])
+
+        # Ask again and accept -> turns on
+        view._share_fav_chk.set_active(True)
+        view._on_fav_confirm_accept()
+        self.assertFalse(view._fav_confirm_banner.get_visible())
+        self.assertTrue(view._share_fav_chk.get_active())
+        self.assertEqual(fav_events, [True])
+
+        # Turning on "Only send what I typed" hides context card and disables favorites checkbox
+        view.set_context({"mode": "live", "station": {"name": "FIP", "country": "France"}, "stream_title": "Jazz"})
+        self.assertTrue(view._context_card.get_visible())
+        view._typed_only_chk.set_active(True)
+        self.assertEqual(typed_events, [True])
+        self.assertFalse(view._context_card.get_visible())
+        self.assertFalse(view._share_fav_chk.get_sensitive())
+
+        # SettingsPage also asks before enabling ai_share_favorites, naming the active helper
+        settings_changes: list[tuple[str, object]] = []
+        sp = SettingsPage(
+            settings={"ai_share_favorites": False, "ai_typed_only": False},
+            on_back=lambda: None,
+            on_change=lambda k, v: settings_changes.append((k, v)),
+            on_refresh_catalog=lambda: None,
+            on_sync_maprisma=lambda: None,
+        )
+        # Without an active helper, enabling is disabled and refused
+        self.assertFalse(sp._ai_share_fav_sw.get_sensitive())
+        self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+        sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
+        self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+        self.assertEqual(settings_changes, [])
+
+        # With cloud helper active, confirmation names the helper and cloud status
+        sp.set_ai_state(
+            helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="",
+            token_hint=True, typed_only=False, share_favorites=False, active_helper=cloud,
+        )
+        self.assertTrue(sp._ai_share_fav_sw.get_sensitive())
+        sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
+        self.assertTrue(sp._ai_fav_confirm_box.get_visible())
+        self.assertIn("Claude Code", sp._ai_fav_confirm_title.get_text())
+        self.assertIn("cloud", sp._ai_fav_confirm_body.get_text().lower())
+        self.assertFalse(sp._ai_share_fav_sw.get_active())
+        self.assertEqual(settings_changes, [])
+
+        # Switching active helper dismisses stale Settings confirmation box
+        sp.set_ai_state(
+            helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="ollama:llama3.2",
+            token_hint=True, typed_only=False, share_favorites=False, active_helper=local,
+        )
+        self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+
+        # Re-open for local helper and accept
+        sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
+        self.assertIn("Ollama", sp._ai_fav_confirm_title.get_text())
+        self.assertIn("local", sp._ai_fav_confirm_body.get_text().lower())
+        sp._accept_ai_share_fav()
+        self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+        self.assertTrue(sp._ai_share_fav_sw.get_active())
+        self.assertEqual(settings_changes, [("ai_share_favorites", True)])
+
+    def test_per_helper_consent_and_removed_favorite_song_scrubbing(self):
+        try:
+            from ui.app import EarthRadioApp
+        except Exception as exc:  # noqa: BLE001
+            self.skipTest(f"GTK4 unavailable: {exc}")
+        from radio.mpv_player import PlaybackSnapshot
+        from radio.stores import SettingsStore, SongLogEntry
+
+        with tempfile.TemporaryDirectory() as td:
+            class _AppStub:
+                _active_ai_helper = EarthRadioApp._active_ai_helper
+                _ready_ai_helpers = EarthRadioApp._ready_ai_helpers
+                _ai_enabled_effective = EarthRadioApp._ai_enabled_effective
+                _effective_share_favorites = EarthRadioApp._effective_share_favorites
+                _reconcile_favorites_consent = EarthRadioApp._reconcile_favorites_consent
+                _on_ai_helpers_loaded = EarthRadioApp._on_ai_helpers_loaded
+                _on_setting_changed = EarthRadioApp._on_setting_changed
+                _sync_ai_ui = EarthRadioApp._sync_ai_ui
+                _sync_ai_context = EarthRadioApp._sync_ai_context
+                _current_ai_context = EarthRadioApp._current_ai_context
+
+            app = _AppStub()
+            app.settings_store = SettingsStore(path=Path(td) / "settings.json")
+            app._ai_helpers = [
+                {"id": "ollama:llama3.2", "name": "Ollama", "kind": "local", "tokens": "free", "ready": True},
+            ]
+            app._ai_helpers_loading = False
+            app._tab_buttons = {}
+            app._now_bar = None
+            app._topic_view = None
+            app._ask_ai_view = None
+            app._settings_page = None
+            app._ask_runner = type("_R", (), {"busy": False})()
+            app._active_view_id = "atlas"
+
+            # Confirm for local Ollama
+            app.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": "ollama:llama3.2"})
+            self.assertTrue(app._effective_share_favorites())
+
+            # Simulate restart where Automatic now picks a cloud helper (prev_helper was None)
+            app._ai_helpers = []
+            self.assertFalse(app._effective_share_favorites())
+            app._on_ai_helpers_loaded([
+                {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True},
+                {"id": "ollama:llama3.2", "name": "Ollama", "kind": "local", "tokens": "free", "ready": True},
+            ])
+            self.assertFalse(app._effective_share_favorites())
+            self.assertIs(app.settings_store.get("ai_share_favorites"), False)
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")
+
+            # Confirm for claude, then switch to grok -> consent cleared
+            app._on_setting_changed("ai_share_favorites", True)
+            self.assertTrue(app._effective_share_favorites())
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "claude")
+            app._ai_helpers.append(
+                {"id": "grok", "name": "Grok", "kind": "agent", "tokens": "plan", "ready": True}
+            )
+            app._on_setting_changed("ai_helper", "grok")
+            self.assertFalse(app._effective_share_favorites())
+            self.assertIs(app.settings_store.get("ai_share_favorites"), False)
+
+            # Removed favorite's private nickname in song_log_store must NOT leak in _current_ai_context()
+            app._all_stations = [DLF]
+            app._remote_hits = []
+            app.favorites_store = type("_F", (), {"items": []})()
+            app.history_store = type("_H", (), {"items": []})()
+            app.song_log_store = type(
+                "_S", (),
+                {"items": [
+                    SongLogEntry(title="Song A", station_name="Removed Private Nickname",
+                                 station_uuid="old-removed-uuid", heard_at=2),
+                    SongLogEntry(title="Song B", station_name="Renamed DLF Nickname",
+                                 station_uuid=DLF.uuid, heard_at=1),
+                ]},
+            )()
+            app._last_snapshot = PlaybackSnapshot(status="stopped")
+            ctx = app._current_ai_context()
+            blob = json.dumps(ctx)
+            self.assertNotIn("Removed Private Nickname", blob)
+            self.assertNotIn("Renamed DLF Nickname", blob)
+            self.assertEqual(ctx["recent_songs"][0]["station"], "")
+            self.assertEqual(ctx["recent_songs"][1]["station"], "Deutschlandfunk")
+
+
 if __name__ == "__main__":
     unittest.main()

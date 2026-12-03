@@ -264,11 +264,21 @@ class TestAppDispatcher(unittest.TestCase):
 
     def test_cold_start_nothing_due_quits_at_once_and_removes_units(self) -> None:
         self.units.mkdir(parents=True)
-        (self.units / schedules.TIMER_UNIT).write_text("old", encoding="utf-8")
+        (self.units / schedules.TIMER_UNIT).write_text(
+            schedules.timer_unit_text(int(time.time()) + 600), encoding="utf-8"
+        )
         self.app._run_scheduled(cold=True)
         self.assertIn(("quit",), self.app.calls)
         self.assertFalse((self.units / schedules.TIMER_UNIT).exists())
         self.assertIn(["disable", "--now", schedules.TIMER_UNIT], self.runner_calls)
+
+    def test_cold_start_foreign_unit_is_never_removed(self) -> None:
+        self.units.mkdir(parents=True)
+        (self.units / schedules.TIMER_UNIT).write_text("old user timer", encoding="utf-8")
+        self.app._run_scheduled(cold=True)
+        self.assertIn(("quit",), self.app.calls)
+        self.assertEqual((self.units / schedules.TIMER_UNIT).read_text(encoding="utf-8"), "old user timer")
+        self.assertEqual(self.runner_calls, [])
 
     def test_cold_fire_arms_stop_and_rearms_timer(self) -> None:
         e = self._due(-60, duration_min=30)

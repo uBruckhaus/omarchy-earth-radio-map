@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .paths import atomic_write_bytes, config_dir, plugin_root, read_json_file
+from .paths import atomic_write_bytes, config_dir, plugin_root, read_json_file, read_regular_nofollow
 from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 
 SCHEMA_VERSION = 1
@@ -992,12 +992,24 @@ def installed_exec_path() -> str | None:
     return text if is_safe_exec_path(text) else None
 
 
+SERVICE_UNIT_MARKER = "# Written by Earth Radio Map (ubruckhaus.earth-radio-map): starts scheduled radio starts.\n"
+TIMER_UNIT_MARKER = (
+    "# Written by Earth Radio Map (ubruckhaus.earth-radio-map): "
+    "the earliest scheduled start (rewritten after every change).\n"
+)
+_LEGACY_TIMER_MARKER = (
+    "# Written by Earth Radio Map: the earliest scheduled start (rewritten after every change).\n"
+)
+_SERVICE_MARKERS = (SERVICE_UNIT_MARKER,)
+_TIMER_MARKERS = (TIMER_UNIT_MARKER, _LEGACY_TIMER_MARKER)
+
+
 def service_unit_text(exec_path: str) -> str:
     if not is_safe_exec_path(exec_path):
         raise ValueError("unsafe ExecStart path")
     return (
-        "# Written by Earth Radio Map (ubruckhaus.earth-radio-map): starts scheduled radio starts.\n"
-        "# Holds no user data; the schedule itself is ~/.config/omarchy/earth-radio-map/schedules.json.\n"
+        SERVICE_UNIT_MARKER
+        + "# Holds no user data; the schedule itself is ~/.config/omarchy/earth-radio-map/schedules.json.\n"
         "[Unit]\n"
         "Description=Earth Radio Map scheduled start\n"
         "Requisite=graphical-session.target\n"
@@ -1016,8 +1028,8 @@ def on_calendar(epoch: int) -> str:
 
 def timer_unit_text(epoch: int) -> str:
     return (
-        "# Written by Earth Radio Map: the earliest scheduled start (rewritten after every change).\n"
-        "[Unit]\n"
+        TIMER_UNIT_MARKER
+        + "[Unit]\n"
         "Description=Earth Radio Map next scheduled start\n"
         "\n"
         "[Timer]\n"
@@ -1050,24 +1062,86 @@ def default_systemctl_runner(args: list[str]) -> int:
 
 
 def _read_small_text(path: Path) -> str | None:
+    raw = read_regular_nofollow(path, max_bytes=16384)
+    return raw.decode("utf-8", "replace") if raw is not None else None
+
+
+def _unit_state(path: Path, markers: tuple[str, ...], required_line: str) -> tuple[str, str | None]:
+    """Classify a systemd unit path as ``("absent", None)``, ``("owned", text)`` or ``("foreign", None)``.
+
+    Only a regular file (never a symlink, directory or FIFO) owned by the current user whose content
+    carries Earth Radio Map's own header marker and expected unit signature is confirmed as owned.
+    """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        linfo = os.lstat(path)
+    except FileNotFoundError:
+        return ("absent", None)
     except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 16384:
-            return None
-        return os.read(fd, 16385).decode("utf-8", "replace")
-    finally:
-        os.close(fd)
+        return ("foreign", None)
+    if not stat.S_ISREG(linfo.st_mode) or linfo.st_uid != os.getuid() or linfo.st_size > 16384:
+        return ("foreign", None)
+    text = _read_small_text(path)
+    if text is None:
+        return ("foreign", None)
+    if text.startswith(markers) and required_line in text.splitlines():
+        return ("owned", text)
+    return ("foreign", None)
+
+
+def _write_new_unit_exclusively(path: Path, data: bytes, mode: int = 0o644) -> bool:
+    """Create ``path`` only if it still does not exist (atomic temp + hardlink, or O_EXCL fallback).
+
+    Returns True if created, False if ``path`` already exists (e.g. a concurrent user unit).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    for _ in range(12):
+        tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}"
+        try:
+            fd = os.open(
+                tmp,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                mode,
+            )
+        except FileExistsError:
+            continue
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(tmp, path)
+                return True
+            except FileExistsError:
+                return False
+            except OSError:
+                try:
+                    dfd = os.open(
+                        path,
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        mode,
+                    )
+                except FileExistsError:
+                    return False
+                with os.fdopen(dfd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                return True
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    raise FileExistsError(f"Could not allocate temp file for {path}")
 
 
 class TimerSync:
     """Keeps ``omarchy-earth-radio-map-schedule.{service,timer}`` in step with the earliest start.
 
     ``runner`` takes the argument list after ``systemctl --user`` and returns the exit code; tests inject a
-    fake (the real ``systemctl`` is never needed to test this). ``exec_path`` None disables the timer."""
+    fake (the real ``systemctl`` is never needed to test this). ``exec_path`` None disables the timer.
+    Ownership of both unit paths is verified before writing, replacing, disabling or removing either file."""
 
     def __init__(
         self,
@@ -1089,34 +1163,53 @@ class TimerSync:
         return self._unit_dir or systemd_user_dir()
 
     def sync(self, earliest_epoch: int) -> str:
-        """Returns "armed", "unchanged", "removed", "absent" or "disabled"."""
+        """Returns "armed", "unchanged", "removed", "absent", "conflict" or "disabled"."""
         if self._exec is None:
             return "disabled"
         with self._lock:
             udir = self.unit_dir()
             svc, tmr = udir / SERVICE_UNIT, udir / TIMER_UNIT
+            svc_state, svc_cur = _unit_state(svc, _SERVICE_MARKERS, "Description=Earth Radio Map scheduled start")
+            tmr_state, tmr_cur = _unit_state(tmr, _TIMER_MARKERS, f"Unit={SERVICE_UNIT}")
+            if svc_state == "foreign" or tmr_state == "foreign":
+                return "conflict"
             if earliest_epoch <= 0:
-                if not os.path.lexists(svc) and not os.path.lexists(tmr):
+                if svc_state == "absent" and tmr_state == "absent":
                     return "absent"
-                self._runner(["disable", "--now", TIMER_UNIT])
-                for p in (tmr, svc):
-                    try:
-                        if p.is_symlink() or p.is_file():
+                if tmr_state == "owned":
+                    self._runner(["disable", "--now", TIMER_UNIT])
+                for p, st in ((tmr, tmr_state), (svc, svc_state)):
+                    if st == "owned":
+                        try:
                             p.unlink()
-                    except OSError:
-                        pass
+                        except OSError:
+                            pass
                 self._runner(["daemon-reload"])
                 return "removed"
             svc_text = service_unit_text(self._exec)
             tmr_text = timer_unit_text(earliest_epoch)
-            if _read_small_text(svc) == svc_text and _read_small_text(tmr) == tmr_text:
+            if svc_cur == svc_text and tmr_cur == tmr_text:
                 return "unchanged"
             udir.mkdir(parents=True, exist_ok=True, mode=0o755)
-            for p in (svc, tmr):
-                if p.is_symlink():
-                    p.unlink()
-            atomic_write_bytes(svc, svc_text.encode("utf-8"), mode=0o644)
-            atomic_write_bytes(tmr, tmr_text.encode("utf-8"), mode=0o644)
+            created_svc = False
+            if svc_cur != svc_text:
+                if svc_state == "absent":
+                    if not _write_new_unit_exclusively(svc, svc_text.encode("utf-8"), mode=0o644):
+                        return "conflict"
+                    created_svc = True
+                else:
+                    atomic_write_bytes(svc, svc_text.encode("utf-8"), mode=0o644)
+            if tmr_cur != tmr_text:
+                if tmr_state == "absent":
+                    if not _write_new_unit_exclusively(tmr, tmr_text.encode("utf-8"), mode=0o644):
+                        if created_svc:
+                            try:
+                                svc.unlink()
+                            except OSError:
+                                pass
+                        return "conflict"
+                else:
+                    atomic_write_bytes(tmr, tmr_text.encode("utf-8"), mode=0o644)
             self._runner(["daemon-reload"])
             self._runner(["enable", TIMER_UNIT])
             self._runner(["restart", TIMER_UNIT])

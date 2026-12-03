@@ -539,5 +539,18 @@
   "Hide map column · Also available in Settings › Window & Interface": "Ocultar columna del mapa · También en Ajustes › Ventana e Interfaz",
   "Show map column · Also available in Settings › Window & Interface": "Mostrar columna del mapa · También en Ajustes › Ventana e Interfaz",
   "Small view · Set as startup default in Settings › Window & Interface": "Vista pequeña · Configurar al inicio en Ajustes › Ventana e Interfaz",
-  "Expand to full view": "Ampliar a vista completa"
+  "Expand to full view": "Ampliar a vista completa",
+  "Only send what I typed": "Enviar solo lo que escribí",
+  "Limit the request to the text you type — no playing station, recent songs, or station list.": "Limitar la solicitud al texto que escribes — sin emisora actual, canciones recientes ni lista de emisoras.",
+  "Include saved favorites": "Incluir favoritos guardados",
+  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.": "Enviar nombres de emisoras favoritas guardadas (incluidos apodos propios) en consultas de IA de Programa y horarios.",
+  "Include favorites": "Incluir favoritos",
+  "Send saved favorites to {0}?": "¿Enviar favoritos guardados a {0}?",
+  "This includes your saved favorite station names (including custom nicknames) in Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites are not sent and are still matched locally.": "Esto incluye los nombres de tus emisoras favoritas guardadas (incluidos apodos propios) en las consultas de Programa y horarios enviadas a {0} (LLM local). Sin esto, tus favoritos no se envían y siguen coincidiendo localmente.",
+  "This sends your saved favorite station names (including custom nicknames) to {0} (cloud helper) with Programme & schedule requests. Without this, saved favorites are never sent and are still matched locally.": "Esto envía los nombres de tus emisoras favoritas guardadas (incluidos apodos propios) a {0} (asistente en la nube) con las solicitudes de Programa y horarios. Sin esto, los favoritos nunca se envían y siguen coincidiendo localmente.",
+  "Include saved favorites in Ask AI?": "¿Incluir favoritos guardados en Preguntar a la IA?",
+  "This sends your saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Without this, saved favorites are never sent and are still matched locally.": "Esto envía los nombres de tus emisoras favoritas guardadas (incluidos apodos propios) en las consultas de IA de Programa y horarios. Sin esto, los favoritos nunca se envían y siguen coincidiendo localmente.",
+  "Limit Ask AI requests to the text you type — no playing station, recent songs, or station list": "Limitar las solicitudes de IA al texto que escribes — sin emisora actual, canciones recientes ni lista de emisoras",
+  "Include saved favorites in Ask AI": "Incluir favoritos guardados en Preguntar a la IA",
+  "Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts": "Enviar nombres de emisoras favoritas guardadas (incluidos apodos propios) en consultas de IA de Programa y horarios"
 }

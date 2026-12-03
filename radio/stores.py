@@ -36,6 +36,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_enabled": None,
     "ai_helper": "",
     "ai_token_hint": True,
+    "ai_share_favorites": False,
+    "ai_share_favorites_helper": "",
+    "ai_typed_only": False,
     # Programme dialog: a "Start at this time" start stops when the programme ends
     "programme_stop_at_end": False,
 }
@@ -73,7 +76,7 @@ class SettingsStore:
                 elif key == "ai_enabled":
                     if isinstance(val, bool):
                         merged[key] = val
-                elif key == "ai_helper":
+                elif key in ("ai_helper", "ai_share_favorites_helper"):
                     if isinstance(val, str):
                         merged[key] = sanitize_text(val, 160)
                 elif isinstance(default, bool):

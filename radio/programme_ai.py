@@ -1,8 +1,9 @@
 """Ask AI category "Programme & schedule" (SPEC §7, §9).
 
 Pass 1 asks the helper for ONE flat intent object (``radio/data/intent_schema.json``) — the prompt
-holds no remote text: local now with weekday, IANA zone + UTC offset, a 14-day calendar table, the
-known station names (favorites + registry, at most 60, numbered) and the user's language. The answer
+holds no remote text: local now with weekday, IANA zone + UTC offset, a 14-day calendar table,
+optional known station names (omitted in typed-only mode; public locale guide stations by default;
+saved favorites only when explicitly opted in, at most 60, numbered) and the user's language. The answer
 is validated strictly; a bad answer is asked again ONCE with the error; then the deterministic rule
 parser (``radio/when_parser.py``) takes over. The AI's ``when_text`` is cross-checked by the rule
 parser and differing fields are marked "assumed".
@@ -94,11 +95,47 @@ def known_station_names(favorites: Iterable[str], registry_names: Iterable[str])
     return out
 
 
+def prompt_known_names(
+    favorites: Iterable[RadioStation],
+    registry: Registry,
+    *,
+    locale_countries: Iterable[str] = (),
+    include_favorites: bool = False,
+    typed_only: bool = False,
+) -> list[str]:
+    """Station names included in the Pass-1 AI prompt.
+
+    - ``typed_only=True``: returns ``[]`` so only the user's typed text is sent.
+    - ``include_favorites=False`` (default): never includes saved favorites, private station
+      nicknames, or favorite-only countries; only public guide-registry names for the OS locale.
+    - ``include_favorites=True`` (explicit user opt-in): includes saved favorites' display names
+      plus public guide-registry names for locale and favorite countries.
+    """
+    if typed_only:
+        return []
+    countries: list[str] = []
+    for c in locale_countries:
+        cc = (c or "").upper()
+        if re.fullmatch(r"[A-Z]{2}", cc) and cc not in countries:
+            countries.append(cc)
+    if include_favorites:
+        fav_list = list(favorites)
+        for st in fav_list:
+            cc = (st.country_code or "").upper()
+            if re.fullmatch(r"[A-Z]{2}", cc) and cc not in countries:
+                countries.append(cc)
+        return known_station_names(
+            [st.display_name for st in fav_list],
+            [n for n, _k in registry.known_names(countries or None)],
+        )
+    return known_station_names((), [n for n, _k in registry.known_names(countries or None)])
+
+
 def build_intent_prompt(question: str, now: _dt.datetime, stations: list[str], language: str) -> str:
     lang = LANGUAGE_NAMES.get(language, "English")
     names = "\n".join(f"  {i}. {_escape_delimiters(n)}" for i, n in enumerate(stations[:MAX_KNOWN_STATIONS], 1))
     clean_q = sanitize_text(question, 2000)
-    return "\n".join([
+    parts = [
         "You turn a radio listener's request into ONE flat JSON object for the app Earth Radio Map.",
         "The app itself finds programmes and creates scheduled starts; you only describe the request.",
         f"The user writes in {lang} (keywords: in the user's language plus English and German equivalents).",
@@ -110,14 +147,20 @@ def build_intent_prompt(question: str, now: _dt.datetime, stations: list[str], l
         "",
         calendar_table(now),
         "",
-        "KNOWN STATIONS (use the matching name when the user means one of them; other station names as said):",
-        names or "  (none)",
-        "",
+    ]
+    if names:
+        parts.extend([
+            "KNOWN STATIONS (use the matching name when the user means one of them; other station names as said):",
+            names,
+            "",
+        ])
+    parts.extend([
         "<user_request>",
         clean_q,
         "</user_request>",
         "Answer with the JSON object only.",
     ])
+    return "\n".join(parts)
 
 
 def build_reask_prompt(first_prompt: str, error: str) -> str:
@@ -659,6 +702,9 @@ class AskContext:
     helper_id: str | None = None
     progress: Callable[[int, int], None] | None = None
     cancel: threading.Event | None = None
+    typed_only: bool = False
+    include_favorites: bool = False
+    locale_countries: list[str] = field(default_factory=list)
 
 
 def _station_label(key: str, index: StationIndex, registry: Registry, *, country: bool = False) -> str:
@@ -673,8 +719,9 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
                       pick_key: str | None = None, pick_entry: str | None = None) -> ProgrammeAnswer:
     """Interpret (unless ``interp`` is given: a chip pick re-runs without a new AI call) and act."""
     if interp is None:
+        prompt_names = [] if ctx.typed_only else ctx.known_names
         interp = interpret(question, ctx.now, ctx.index, runner=ctx.runner, helper_id=ctx.helper_id,
-                           known_names=ctx.known_names, language=ctx.language)
+                           known_names=prompt_names, language=ctx.language)
     res = interp.resolved
     ans = ProgrammeAnswer("unclear", question, interp)
     if res.intent == "unclear":
@@ -704,8 +751,16 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
             return ans
         ans.search = search_programmes(picked, ctx.service, scope, ctx.now, progress=ctx.progress,
                                        cancel=ctx.cancel)
-        if ctx.runner is not None and ctx.helper_id and not interp.used_rules:
-            ans.ranked = rank_hits(ctx.runner, ctx.helper_id, question, ans.search.hits, tz, ctx.language)
+        if ctx.runner is not None and ctx.helper_id and not interp.used_rules and not ctx.typed_only:
+            if ctx.include_favorites or bool(keys):
+                rank_pool = ans.search.hits
+            else:
+                loc_set = {c.upper() for c in ctx.locale_countries if c}
+                rank_pool = [
+                    h for h in ans.search.hits
+                    if (reg_st := registry.by_key(h.station_key)) is not None and reg_st.country in loc_set
+                ]
+            ans.ranked = rank_hits(ctx.runner, ctx.helper_id, question, rank_pool, tz, ctx.language)
         ans.kind = "search"
         return ans
 
