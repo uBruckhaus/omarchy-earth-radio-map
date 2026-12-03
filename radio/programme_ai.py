@@ -10,8 +10,9 @@ parser and differing fields are marked "assumed".
 
 Code resolves everything else (``when_parser.resolve``) and acts:
 
-- ``search_programmes``: guides of the named stations, the favorites and the registry stations of the
-  user's countries for the date range (bounded parallel, at most ``MAX_FILES_PER_ASK`` files, cached),
+- ``search_programmes``: guides of the named stations, else the registry stations of the user's
+  country (favorites and their countries only when they are shared with a local model server, see
+  ``ask_station_inputs``) for the date range (bounded parallel, at most ``MAX_FILES_PER_ASK`` files, cached),
   filtered by time window, keywords (accent-folded, stemmed-lite) and genres; at most 200 hits.
   Optional pass 2 only with more than 30 hits: the helper sees at most 40 candidates inside
   ``<epg_data>`` (marked untrusted) and returns only ids (+ short reasons); unknown ids are dropped,
