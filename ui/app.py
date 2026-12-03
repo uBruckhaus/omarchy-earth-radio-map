@@ -2873,7 +2873,7 @@ class EarthRadioApp(Gtk.Application):
         if not hid:
             return ""
         local = is_local_helper(helper)
-        if live and hid in ("pi", "hermes"):
+        if live and local:
             local = bool(self._live_helper_is_local(hid))
         return f"{hid}|{'local' if local else 'cloud'}"
 
@@ -2901,11 +2901,11 @@ class EarthRadioApp(Gtk.Application):
         return False
 
     def _check_helper_drifted_to_cloud(self, helper: dict[str, Any] | None) -> bool:
-        """If a cached local pi/hermes helper switched to cloud on disk, abort the send, revoke consent, and refresh."""
+        """If a cached local helper is no longer a verified local target, abort, revoke consent, and refresh."""
         if not isinstance(helper, dict):
             return False
         hid = str(helper.get("id") or "").strip()
-        if hid not in ("pi", "hermes"):
+        if not hid:
             return False
         if is_local_helper(helper) and not self._live_helper_is_local(hid):
             self._on_helper_locality_drifted()
@@ -3025,7 +3025,7 @@ class EarthRadioApp(Gtk.Application):
                 self._ask_ai_view.set_error(_("Scanning installed AI agents and local LLMs…"))
                 return
             preferred = str(self.settings_store.get("ai_helper") or "").strip()
-            if preferred and is_local_helper(preferred):
+            if preferred and (is_local_helper(preferred) or preferred.startswith("pi:")):
                 self._ask_ai_view.set_error(
                     _("Selected local LLM is offline. Start it or choose another helper above."),
                     show_settings_link=True,

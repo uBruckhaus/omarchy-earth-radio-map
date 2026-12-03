@@ -830,7 +830,9 @@ class AskAiView(Gtk.Box):
             return
 
         if helper is None:
-            if self._selected_helper_id and is_local_helper(self._selected_helper_id):
+            if self._selected_helper_id and (
+                is_local_helper(self._selected_helper_id) or self._selected_helper_id.startswith("pi:")
+            ):
                 self._helper_pill.set_text(f"⚠ {_('Local LLM offline')}")
                 self._helper_pill.add_css_class("warn")
                 self._token_banner.set_visible(False)

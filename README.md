@@ -238,7 +238,7 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   and 500 entries, every URL validated), Maprisma Radio's `~/.config/maprisma-radio/favorites.json` only on
   **Import favorites from Maprisma Radio** (Settings or the Favorites ⋮ menu), Hyprland's rounding (`hyprctl getoption decoration:rounding -j`, else the Lua
   config read-only, own regular file, 256 KiB cap) and Omarchy's theme colours. For Ask AI's helper list
-  (`plugin_ai.py` → `helpers()`): `~/.pi/agent/models.json` and `settings.json`, `~/.hermes/config.yaml` (model
+  (`plugin_ai.py` → `helpers()`): `~/.pi/agent/settings.json` and `~/.hermes/config.yaml` (default model
   names only, own regular files), `/proc/net/tcp` and `tcp6` (who listens on the local LLM ports), and whether
   an agent's sign-in file exists (never its contents).
 - **Outbound hosts** (every request through `radio/net.py` → `fetch()`, see *Network & attribution*; nothing

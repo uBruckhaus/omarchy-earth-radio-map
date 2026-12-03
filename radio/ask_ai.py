@@ -179,12 +179,11 @@ def selectable_helpers(states: list[dict[str, Any]] | None) -> list[dict[str, An
 
 
 def helper_for(helper_id: str) -> Helper | None:
-    """Catalog facts of an agent id (``pi:<provider>/<model>`` -> pi), None for direct local models."""
-    base = "pi" if helper_id.startswith("pi:") else helper_id
-    facts = plugin_ai.HELPERS.get(base)
+    """Catalog facts of an agent id, None for direct local models."""
+    facts = plugin_ai.HELPERS.get(helper_id)
     if facts is None:
         return None
-    return Helper(helper_id, facts.name, facts.login, facts.note, bool(facts.web) and base == helper_id)
+    return Helper(helper_id, facts.name, facts.login, facts.note, bool(facts.web))
 
 
 def can_search_web(helper_id: str) -> bool:
@@ -227,6 +226,10 @@ def choose_helper(preferred: str = "", states: list[dict[str, Any]] | None = Non
         if isinstance(s, dict) and isinstance(s.get("id"), str)
     ]
     if pref:
+        # Legacy persisted pi:<provider>/<model> entries were local-only in <= 0.7.7:
+        # fail closed rather than silently falling back to a cloud agent on upgrade.
+        if pref.startswith("pi:"):
+            return None
         matched_state = next((s for s in states if isinstance(s, dict) and s.get("id") == pref), None)
         pref_is_local = is_local_helper(matched_state) if matched_state is not None else is_local_helper(pref)
         if pref_is_local:

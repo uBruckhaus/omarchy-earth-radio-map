@@ -64,7 +64,6 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
             {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "local", "tokens": "free", "ready": True},
             {"id": "llama:qwen2.5", "name": "Local LLM · qwen2.5", "kind": "local", "tokens": "free", "ready": True},
             {"id": "lmstudio:mistral", "name": "LM Studio · mistral", "kind": "local", "tokens": "free", "ready": True},
-            {"id": "pi:local/gemma", "name": "pi · gemma", "kind": "local", "tokens": "free", "ready": True},
         ]
         # Automatic prefers first ready agent
         self.assertEqual(choose_helper("", states), "claude")
@@ -72,7 +71,6 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertEqual(choose_helper("ollama:llama3.2", states), "ollama:llama3.2")
         self.assertEqual(choose_helper("llama:qwen2.5", states), "llama:qwen2.5")
         self.assertEqual(choose_helper("lmstudio:mistral", states), "lmstudio:mistral")
-        self.assertEqual(choose_helper("pi:local/gemma", states), "pi:local/gemma")
         # Preferred not ready cloud agent falls back to first ready agent
         self.assertEqual(choose_helper("codex", states), "claude")
         # CRITICAL privacy/cost rule: preferred offline local LLM MUST NOT fall back to cloud agent
@@ -83,7 +81,9 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertIsNone(choose_helper("ollama:llama3.2", offline_local_states))
         self.assertIsNone(choose_helper("llama:missing-model", offline_local_states))
         self.assertIsNone(choose_helper("lmstudio:missing-model", offline_local_states))
+        # Persisted legacy pi:<provider>/<model> (local-only in <= 0.7.7) must also fail closed, never fall back to cloud
         self.assertIsNone(choose_helper("pi:local/offline", offline_local_states))
+        self.assertIsNone(choose_helper("pi:local/qwen2.5", states))
         # When no agent is ready, falls back to first ready local LLM
         only_local = [s for s in states if s["kind"] == "local"] + [states[1]]
         self.assertEqual(choose_helper("", only_local), "ollama:llama3.2")
@@ -107,11 +107,13 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertTrue(is_local_helper({"id": "ollama:llama3.2", "kind": "local", "tokens": "free"}))
         self.assertTrue(is_local_helper({"id": "llama:qwen2.5", "kind": "local", "tokens": "free"}))
         self.assertTrue(is_local_helper({"id": "lmstudio:mistral", "kind": "local", "tokens": "free"}))
-        self.assertTrue(is_local_helper({"id": "pi:local/gemma", "kind": "local", "tokens": "free"}))
         self.assertTrue(is_local_helper("ollama:llama3.2"))
         self.assertTrue(is_local_helper("llama:qwen2.5"))
         self.assertTrue(is_local_helper("lmstudio:mistral"))
-        self.assertTrue(is_local_helper("pi:local/gemma"))
+        # External CLI agents (including pi and hermes) are NEVER classified as strictly local
+        self.assertFalse(is_local_helper("pi"))
+        self.assertFalse(is_local_helper("pi:local/gemma"))
+        self.assertFalse(is_local_helper("hermes"))
         self.assertFalse(is_local_helper({"id": "claude", "kind": "agent", "tokens": "plan"}))
         self.assertFalse(is_local_helper("claude"))
         self.assertFalse(is_local_helper(None))

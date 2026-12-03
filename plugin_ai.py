@@ -17,8 +17,8 @@ What a plugin can do with it:
     (it asks before each step itself); record_task() notes that it was started;
 - API 2, Ask AI with every helper on this PC (the Maprisma helper catalog and local models):
   - helpers(): every installed agent (claude, codex, agy, cursor-agent, copilot, grok, hermes, omp,
-    openclaw, pi) and every local model (pi's local providers, llama-server :8080, Ollama :11434,
-    LM Studio :1234), each with ready/note, kind ("agent"/"local") and tokens ("plan"/"free");
+    openclaw, pi) and every local loopback model (llama-server :8080, Ollama :11434, LM Studio :1234),
+    each with ready/note, kind ("agent"/"local") and tokens ("plan"/"free");
   - choose_helper(preferred) / is_local(helper_id);
   - ask(helper_id, prompt, schema=, plugin=, task=): one answer without tools (web=True: web search
     for the agents that can), cancellable; local models over loopback HTTP only, after checking that
@@ -579,7 +579,7 @@ HELPERS = {
 @dataclass(frozen=True)
 class Helper:
     """One helper Ask AI can use on this PC (helpers())."""
-    id: str                  # "claude", "pi", "pi:<provider>/<model>", "llama:<model>", "ollama:<model>" …
+    id: str                  # "claude", "pi", "llama:<model>", "ollama:<model>", "lmstudio:<model>" …
     name: str
     kind: str                # "agent" | "local"
     tokens: str              # "plan": the agent's tokens or plan limits; "free": a model on this PC
@@ -679,64 +679,37 @@ def _local_url(value) -> tuple[str, int] | None:
 
 
 def pi_models(home=None) -> tuple[list[LocalModel], str | None, str | None]:
-    """(pi's models on loopback servers from ~/.pi/agent/models.json, its default provider, model)."""
+    """([], pi's default provider, pi's default model) from ~/.pi/agent/settings.json.
+
+    ``models.json`` is intentionally not read because pi is always classified as an external
+    agent rather than a strictly-local loopback helper."""
     home = str(home or Path.home())
-
-    def read(name):
-        data = _read_own(os.path.join(home, ".pi/agent", name))
-        try:
-            value = json.loads(data.decode("utf-8", "replace")) if data is not None else None
-        except (ValueError, RecursionError):
-            return None
-        return value if isinstance(value, dict) else None
-
-    local = []
-    providers = (read("models.json") or {}).get("providers")
-    for provider, conf in (providers.items() if isinstance(providers, dict) else ()):
-        provider = str(provider)
-        if not isinstance(conf, dict) or not _NAME.match(provider):
-            continue
-        where = _local_url(conf.get("baseUrl"))
-        if where is None:
-            continue
-        seen = set()
-        models = conf.get("models")
-        for m in models if isinstance(models, list) else ():
-            model = str((m.get("id") or "") if isinstance(m, dict) else m)
-            if not _NAME.match(model) or _NOT_CHAT.search(model) or model in seen:
-                continue
-            seen.add(model)
-            local.append(LocalModel(provider, model, where[0], where[1]))
-    settings = read("settings.json") or {}
+    data = _read_own(os.path.join(home, ".pi/agent/settings.json"))
+    try:
+        raw = json.loads(data.decode("utf-8", "replace")) if data is not None else None
+    except (ValueError, RecursionError):
+        raw = None
+    settings = raw if isinstance(raw, dict) else {}
     provider, model = settings.get("defaultProvider"), settings.get("defaultModel")
-    return (local[:MAX_LOCAL_MODELS], provider if isinstance(provider, str) and _NAME.match(provider) else None,
+    return ([], provider if isinstance(provider, str) and _NAME.match(provider) else None,
             model if isinstance(model, str) and _NAME.match(model) else None)
 
 
 def hermes_model(home=None) -> tuple[str | None, LocalModel | None]:
-    """(Hermes' default model, that model when its provider is a loopback server) from
-    ~/.hermes/config.yaml (model.default, model.provider, providers.<name>.api).
-    Configs with fallback_model or fallback_providers are treated as non-local."""
+    """(Hermes' default model, None) from ~/.hermes/config.yaml.
+
+    Hermes' CLI has no ``--offline`` or endpoint-pinning flag, so it is never classified as a
+    strictly local loopback helper (the second element is always ``None``)."""
     data = _read_own(os.path.join(str(home or Path.home()), ".hermes/config.yaml"))
     if data is None:
         return None, None
-    model = provider = None
-    apis, path = {}, []
-    has_fallback = False
-    fallback_indent: int | None = None
+    model = None
+    path = []
     for raw in data.decode("utf-8", "replace").split("\n"):
         line = raw.replace("\t", "        ")
         stripped = line.lstrip()
         if not stripped or stripped.startswith("#"):
             continue
-        indent = len(line) - len(stripped)
-        if fallback_indent is not None:
-            if indent > fallback_indent or (
-                indent == fallback_indent and (stripped == "-" or stripped.startswith("- "))
-            ):
-                has_fallback = True
-                continue
-            fallback_indent = None
         match = re.match(r"""^(\s*)["']?([A-Za-z0-9_.-]+)["']?:\s*(.*?)\s*$""", line)
         if not match:
             continue
@@ -746,28 +719,15 @@ def hermes_model(home=None) -> tuple[str | None, LocalModel | None]:
             value = value[1:close] if close > 0 else value[1:]
         elif " #" in value:
             value = value[:value.index(" #")].rstrip()
-        if key in ("fallback_model", "fallback_providers"):
-            if value and value.lower() not in ("null", "none", "~", "[]", "{}"):
-                has_fallback = True
-            elif not value:
-                fallback_indent = indent
         while path and path[-1][0] >= indent:
             path.pop()
         parents = [k for _, k in path]
-        if parents == ["model"]:
-            if key == "default":
-                model = value
-            elif key == "provider":
-                provider = value
-        elif len(parents) == 2 and parents[0] == "providers" and key == "api":
-            apis[parents[1]] = value
+        if parents == ["model"] and key == "default":
+            model = value
         path.append((indent, key))
     if not model or not _NAME.match(model):
         return None, None
-    if has_fallback:
-        return model, None
-    where = _local_url(apis.get(provider)) if provider and _NAME.match(provider) else None
-    return model, (LocalModel(provider, model, where[0], where[1]) if where else None)
+    return model, None
 
 
 def _signed_in(facts: HelperFacts, home: str, env: dict) -> bool:
@@ -966,64 +926,33 @@ def _unit_file(unit: str, home: str, env: dict) -> bool:
 # --- every helper on this PC ---------------------------------------------------------------------
 
 def helpers(*, home=None, env=None, probe_local=True) -> list[Helper]:
-    """Every installed helper in a stable order: the agents in the catalog's order, then the local
-    models (pi's local providers, llama-server, Ollama, LM Studio). probe_local: also ask the local
+    """Every installed helper in a stable order: the agents in the catalog's order, then the direct
+    local loopback servers (llama-server, Ollama, LM Studio). probe_local: also ask the local
     servers on loopback which models they have (short timeouts; nothing else is contacted).
     A server that is installed but not running is listed as "<kind>:" with ready=False."""
     home, env = _home_env(home, env)
     found = {c: find_command(c, home=home, env=env) for c in {f.argv[0] for f in HELPERS.values()}}
-    pi = pi_models(home) if found.get("pi") else ([], None, None)
+    pi_model = pi_models(home)[2] if found.get("pi") else None
     hermes = hermes_model(home) if found.get("hermes") else (None, None)
-    pi_local, pi_provider, pi_model = pi
-    pi_default = next((m for m in pi_local if m.provider == pi_provider and m.model == pi_model), None)
-    states = {}
-
-    def server(port: int) -> tuple[bool, str]:
-        """(ready, note) for a local model on `port` (an ask can start llama-server/Ollama)."""
-        if port not in states:
-            kind = _kind_of_port(port)
-            trusted = port_is_trusted(port) if probe_local else True
-            name = LOCAL_NAMES.get(kind, f"The server on port {port}")
-            unit = LOCAL_UNITS.get(kind) if kind else None
-            if trusted is True:
-                states[port] = (True, "")
-            elif trusted is False:
-                states[port] = (False, f"Port {port} belongs to another user's program: not used.")
-            elif unit and _unit_file(unit, home, env):
-                states[port] = (True, f" Starts {unit} when asked.")
-            else:
-                states[port] = (False, f"{name} is not running.")
-        return states[port]
 
     out = []
     for hid, facts in HELPERS.items():
         if not found.get(facts.argv[0]):
             continue
-        name, local = facts.name, None
+        name = facts.name
         if hid == "pi" and pi_model:
-            name, local = f"pi · {pi_model}", pi_default
+            name = f"pi · {pi_model}"
         elif hid == "hermes" and hermes[0]:
-            name, local = f"Hermes · {hermes[0]}", hermes[1]
+            name = f"Hermes · {hermes[0]}"
         signed = _signed_in(facts, home, env)
-        ready, note = signed or local is not None, facts.note
-        if local is not None:
-            up, extra = server(local.port)
-            ready = up                  # it asks its local default model (--offline for pi)
-            note = f"{note} Its model runs on this PC.{extra if up else ' ' + extra}".strip()
-        elif not signed:
+        ready, note = signed, facts.note
+        if not signed:
             note = f"Not signed in: run `{facts.login}` in a terminal." if facts.login else "Not signed in."
         if not facts.verified and ready:
             note = f"{note} Not tried with Ask AI yet."
-        out.append(Helper(hid, name, "agent", "free" if local is not None else "plan", ready, note.strip(),
+        out.append(Helper(hid, name, "agent", "plan", ready, note.strip(),
                           bool(facts.web), facts.login, facts.verified))
     seen = set()
-    for m in pi_local:
-        seen.add((m.port, m.model))
-        if m is pi_default:
-            continue
-        up, extra = server(m.port)
-        note = (f"Local model ({m.provider}) through pi.{extra}" if up else extra).strip()
-        out.append(Helper(f"pi:{m.provider}/{m.model}", f"pi · {m.model}", "local", "free", up, note))
     if probe_local:
         for kind, port in LOCAL_PORTS.items():
             trusted, name = port_is_trusted(port), LOCAL_NAMES[kind]
@@ -1066,16 +995,8 @@ def _local_id(helper_id: str) -> tuple[str | None, str]:
 
 
 def is_local(helper_id: str, *, home=None) -> bool:
-    """Whether the helper's model runs on this PC (no tokens): a local server's model, one of pi's
-    local models, or pi/Hermes when their default model is local."""
-    if _local_id(helper_id)[0] or (helper_id.startswith("pi:") and len(helper_id) > 3):
-        return True
-    if helper_id == "pi":
-        local, provider, model = pi_models(home)
-        return any(m.provider == provider and m.model == model for m in local)
-    if helper_id == "hermes":
-        return hermes_model(home)[1] is not None
-    return False
+    """Whether the helper runs strictly over a verified loopback socket (ollama/llama/lmstudio)."""
+    return _local_id(helper_id)[0] is not None
 
 
 # --- local models an ask loaded itself -----------------------------------------------------------
@@ -1335,61 +1256,29 @@ def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False, sc
 LOCAL_DRIFT_ERROR = "helper is no longer configured for local execution"
 
 
-def _resolve_agent_local(base: str, helper_id: str, home: str) -> tuple[LocalModel | None, list[str]]:
-    """Resolve an agent's verified loopback target and CLI pinning flags from live disk config."""
-    if base == "pi":
-        models, provider, model = pi_models(home)
-        if helper_id == "pi":
-            local = next((m for m in models if m.provider == provider and m.model == model), None)
-        else:
-            local = next((m for m in models if f"pi:{m.provider}/{m.model}" == helper_id), None)
-        if local is not None:
-            return local, ["--offline", "--provider", local.provider, "--model", local.model]
-        return None, []
-    if base == "hermes":
-        local = hermes_model(home)[1]
-        if local is not None:
-            return local, ["--provider", local.provider, "--model", local.model]
-        return None, []
-    return None, []
-
-
 def _ask_agent(helper_id, prompt, schema, timeout, web, stopped, home, env, require_local=False) -> tuple[str, Usage | None]:
+    if require_local:
+        raise AskError(LOCAL_DRIFT_ERROR)
     base = "pi" if helper_id.startswith("pi:") else helper_id
     facts = HELPERS.get(base)
-    if facts is None:
-        raise AskError("unknown helper")
-    local, extra = _resolve_agent_local(base, helper_id, home)
-    if require_local and local is None:
-        raise AskError(LOCAL_DRIFT_ERROR)
-    if base == "pi" and helper_id != "pi" and local is None:
+    if facts is None or (base == "pi" and helper_id != "pi"):
         raise AskError("unknown helper")
     program = find_command(facts.argv[0], home=home, env=env)
     if program is None:
         raise AskError("not installed")
     text = f"{prompt}\n\n{_schema_hint(schema)}" if schema is not None else prompt
-    before = _prepare_local(local, env, stopped) if local is not None else None
-    try:
-        if require_local:
-            now_local, extra = _resolve_agent_local(base, helper_id, home)
-            if now_local is None or now_local != local:
-                raise AskError(LOCAL_DRIFT_ERROR)
-        with tempfile.TemporaryDirectory(prefix="plugin-ai-ask-", ignore_cleanup_errors=True) as work:
-            schema_file = None
-            if schema is not None and facts.schema:
-                schema_file = os.path.join(work, "schema.json")
-                with open(schema_file, "w", encoding="utf-8") as handle:
-                    json.dump(schema, handle)
-            argv, data = ask_argv(base, program, text, web=web and bool(facts.web), schema_file=schema_file,
-                                  extra=extra)
-            prlimit = shutil.which("prlimit", path=env.get("PATH") or os.defpath)
-            if prlimit:
-                argv = [prlimit, f"--fsize={AGENT_FILE_MAX}:{AGENT_FILE_MAX}", "--"] + argv
-            child_env = _helper_env(facts, env, home, include_keys=(not require_local and local is None))
-            out, err, code = _run_helper(argv, data, env=child_env, cwd=work, timeout=timeout, stopped=stopped)
-    finally:
-        if local is not None:
-            _remember(local, before)
+    with tempfile.TemporaryDirectory(prefix="plugin-ai-ask-", ignore_cleanup_errors=True) as work:
+        schema_file = None
+        if schema is not None and facts.schema:
+            schema_file = os.path.join(work, "schema.json")
+            with open(schema_file, "w", encoding="utf-8") as handle:
+                json.dump(schema, handle)
+        argv, data = ask_argv(base, program, text, web=web and bool(facts.web), schema_file=schema_file)
+        prlimit = shutil.which("prlimit", path=env.get("PATH") or os.defpath)
+        if prlimit:
+            argv = [prlimit, f"--fsize={AGENT_FILE_MAX}:{AGENT_FILE_MAX}", "--"] + argv
+        child_env = _helper_env(facts, env, home, include_keys=True)
+        out, err, code = _run_helper(argv, data, env=child_env, cwd=work, timeout=timeout, stopped=stopped)
     if stopped():
         raise AskError("cancelled")
     raw = out.decode("utf-8", "replace")
