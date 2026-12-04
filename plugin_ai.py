@@ -177,7 +177,7 @@ def parse_output(kind: str, text: str) -> tuple[str, Usage | None]:
             cached=_int(used.get("cache_read_input_tokens")), output=_int(used.get("output_tokens")),
             cost=_cost(cost))
     if kind == "agy-stream-json":
-        for line in text.splitlines()[::-1]:
+        for line in text.split("\n")[::-1]:         # NDJSON: LF only (U+0085/U+2028 may sit inside a string)
             try:
                 event = json.loads(line)
             except (ValueError, RecursionError):
@@ -189,7 +189,8 @@ def parse_output(kind: str, text: str) -> tuple[str, Usage | None]:
                 raise RuntimeError(str(result.get("error") or result.get("status") or "failed")[:200])
             used = result.get("usage") if isinstance(result.get("usage"), dict) else {}
             cached = _int(used.get("cache_read_tokens"))
-            return str(result.get("response") or ""), Usage(
+            response = result.get("response")
+            return response if isinstance(response, str) else "", Usage(
                 input=max(0, _int(used.get("input_tokens")) - cached), cached=cached,
                 output=_int(used.get("output_tokens")))     # (its thinking tokens are counted in there)
         raise ValueError("no answer")
@@ -1362,18 +1363,23 @@ def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False,
         parts = parts[:-1] + schema + parts[-1:] if parts and parts[-1] == "-" else parts + schema
     if any("{prompt}" in a for a in parts):
         raise AskError("helper must read prompt from stdin")
-    clean = prompt.replace("\x00", "")
-    return [program] + parts, stdin_bytes(facts.stdin_format, clean)
+    return [program] + parts, stdin_bytes(facts.stdin_format, _clean_text(prompt))
+
+
+def _clean_text(text: str) -> str:
+    """text without NULs and lone surrogates (e.g. a non-UTF-8 file name decoded with surrogateescape),
+    so it always encodes as UTF-8 (each surrogate becomes "?")."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
 def stdin_bytes(fmt: str, prompt: str) -> bytes:
     """The prompt as a helper reads it on stdin: plain text, or agy's one NDJSON user message."""
     if fmt == "agy-stream-json":
         message = {"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
-        return (json.dumps(message, ensure_ascii=False) + "\n").encode()
+        return (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8", "replace")
     if fmt != "text":
         raise AskError("unknown stdin format")
-    return prompt.encode()
+    return prompt.encode("utf-8", "replace")
 
 
 # ask(approved=…) to a helper id that is not in it: the user did not approve that helper for this data.
@@ -1524,7 +1530,7 @@ def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str,
     try:
         if not isinstance(prompt, str) or not prompt.strip():
             raise AskError("empty question")
-        prompt = prompt.replace("\x00", "")
+        prompt = _clean_text(prompt)
         if len(prompt.encode()) > MAX_PROMPT:
             raise AskError("the question is too long")
         if stopped():

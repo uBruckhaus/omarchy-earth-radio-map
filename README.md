@@ -207,7 +207,7 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
 *Service management*); it removes both again when none is left.
 
 `plugin_ai.py` at the plugin root is an unchanged copy of the shared library `omarchy-plugin-ai`
-(its `vendor.py`, shared commit d4d39b8, API 3), imported through `radio/ask_ai.py`. The library's
+(its `vendor.py`, shared commit 1494f0a, API 3), imported through `radio/ask_ai.py`. The library's
 `plugin_costs.py` is not shipped: Earth Radio Map never uses it.
 
 - **Files it writes** (all private files are written atomically: a 0600 temp file made with
