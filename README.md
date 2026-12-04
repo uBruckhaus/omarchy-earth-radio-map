@@ -206,9 +206,9 @@ never asks for root or administrator rights, installs no packages or autostart e
 binaries. While at least one scheduled start is waiting it keeps one systemd **user** timer and its service (see
 *Service management*); it removes both again when none is left.
 
-`plugin_ai.py` and `plugin_costs.py` at the plugin root are unchanged copies of the shared library
-`omarchy-plugin-ai` (its `vendor.py`, shared commit 1ec3e68); Earth Radio Map imports only `plugin_ai.py`
-(through `radio/ask_ai.py`), `plugin_costs.py` is never imported here.
+`plugin_ai.py` at the plugin root is an unchanged copy of the shared library `omarchy-plugin-ai`
+(its `vendor.py`, shared commit 1ec3e68), imported through `radio/ask_ai.py`. The library's
+`plugin_costs.py` is not shipped: Earth Radio Map never uses it.
 
 - **Files it writes** (all private files are written atomically: a 0600 temp file made with
   `O_EXCL|O_NOFOLLOW` in the same folder, then renamed; reads use `O_NOFOLLOW`, regular files only, size-capped):
