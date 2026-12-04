@@ -262,6 +262,14 @@ class ActionsTest(unittest.TestCase):
     def ask(self, text, **kw):
         return pai.run_programme_ask(text, self.ctx, **kw)
 
+    def do(self, text, **kw):
+        """Ask, check that the proposal saved nothing, then click Confirm."""
+        before = self.store.path.read_bytes() if self.store.path.exists() else None
+        ans = self.ask(text, **kw)
+        self.assertEqual(ans.kind, "confirm", ans.kind)
+        self.assertEqual(self.store.path.read_bytes() if self.store.path.exists() else None, before)
+        return pai.confirm_answer(self.store, ans)
+
     def test_search_tonight(self):
         progress = []
         self.ctx.progress = lambda d, t: progress.append((d, t))
@@ -282,7 +290,7 @@ class ActionsTest(unittest.TestCase):
         self.assertGreater(ans.search.skipped, 0)                     # 90 DE stations x 2 files > 60
 
     def test_schedule_start_and_undo(self):
-        ans = self.ask("Start WDR 5 tomorrow at 7 for an hour")
+        ans = self.do("Start WDR 5 tomorrow at 7 for an hour")
         self.assertEqual(ans.kind, "scheduled")
         e = ans.entry
         self.assertEqual((e.source, e.duration_min, e.station.uuid), ("ai", 60, "uuid-wdr5"))
@@ -291,7 +299,7 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(self.store.entries(), [])
 
     def test_repeating_start(self):
-        ans = self.ask("Jeden Werktag um halb sieben Deutschlandfunk")
+        ans = self.do("Jeden Werktag um halb sieben Deutschlandfunk")
         self.assertEqual(ans.kind, "scheduled")
         self.assertEqual((ans.entry.recurrence.kind, ans.entry.recurrence.local_time), ("weekdays", "06:30"))
         self.assertEqual(ans.entry.next_fire_epoch, epoch("2026-12-03T05:30:00Z"))
@@ -309,22 +317,22 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual((past.kind, past.message), ("need_editor", "past"))
 
     def test_list_delete_modify_with_undo(self):
-        a = self.ask("Starte morgen um 7 Uhr WDR 5").entry
-        b = self.ask("Um 8 Uhr Deutschlandfunk einschalten").entry
+        a = self.do("Starte morgen um 7 Uhr WDR 5").entry
+        b = self.do("Um 8 Uhr Deutschlandfunk einschalten").entry
         self.assertEqual([e.id for e in self.ask("Show my scheduled starts").entries], [a.id, b.id])
         self.assertEqual([e.id for e in self.ask("What's scheduled for tomorrow?").entries], [a.id, b.id])
-        mod = self.ask("Verschiebe den Deutschlandfunk-Start auf 9 Uhr")
+        mod = self.do("Verschiebe den Deutschlandfunk-Start auf 9 Uhr")
         self.assertEqual(mod.kind, "modified")
         self.assertEqual(mod.entry.next_fire_epoch, epoch("2026-12-03T08:00:00Z"))
         self.assertTrue(pai.undo_answer(self.store, mod))
         self.assertEqual(self.store.get(b.id).next_fire_epoch, epoch("2026-12-03T07:00:00Z"))
         pick = self.ask("Lösche den Start morgen")
         self.assertEqual(pick.kind, "pick_entry")
-        gone = self.ask(pick.question, interp=pick.interp, pick_entry=a.id)
+        gone = self.do(pick.question, interp=pick.interp, pick_entry=a.id)
         self.assertEqual((gone.kind, [e.id for e in gone.entries]), ("deleted", [a.id]))
         self.assertTrue(pai.undo_answer(self.store, gone))
         self.assertIsNotNone(self.store.get(a.id))
-        everything = self.ask("Lösche alle Starts morgen")
+        everything = self.do("Lösche alle Starts morgen")
         self.assertEqual((everything.kind, len(everything.entries)), ("deleted", 2))
         self.assertEqual(self.ask("Delete the WDR 5 start").kind, "nothing")
 
@@ -414,7 +422,7 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(self.store.path.read_bytes(), before)
 
     def test_unknown_station_or_reference_never_touches_other_starts(self):
-        dlf = self.ask("Starte morgen um 7 Uhr Deutschlandfunk").entry
+        dlf = self.do("Starte morgen um 7 Uhr Deutschlandfunk").entry
         for text in ("Move the Radio Paradiso start to 9", "Delete Radio Paradiso tomorrow",
                      "Verschiebe den Morning-News-Start auf 9 Uhr", "Lösche den Radio Paradiso Start morgen um 7"):
             with self.subTest(text=text):
@@ -431,7 +439,67 @@ class ActionsTest(unittest.TestCase):
                 self.assertEqual(self.ask("…").kind, "nothing")
                 self.assertEqual(self.store.get(dlf.id).next_fire_epoch, epoch("2026-12-03T06:00:00Z"))
         self.ctx.runner = self.ctx.helper_id = None
-        self.assertEqual(self.ask("Lösche den Start morgen um 7").kind, "deleted")
+        self.assertEqual(self.do("Lösche den Start morgen um 7").kind, "deleted")
+
+    def test_ai_schedule_change_is_only_saved_after_confirm(self):
+        """HANCORE #16741: an AI-classified create / change / delete writes nothing until Confirm;
+        the proposal names the action and the affected starts; Cancel (never confirming) saves nothing."""
+        base = {k: None for k in FIELDS}
+        create = base | {"intent": "schedule_start", "stations": ["WDR 5"], "day_from": "2026-12-03",
+                         "day_to": "2026-12-03", "time_from": "07:00", "duration_min": 60}
+        self.ctx.runner, self.ctx.helper_id = FakeRunner([create]), "fake"
+        prop = self.ask("Was läuft morgen?")                  # a programme question the AI calls a start
+        self.assertEqual((prop.kind, prop.action), ("confirm", "create"))
+        self.assertFalse(self.store.path.exists())            # nothing written, not even an empty file
+        self.assertEqual((prop.entry.station.uuid, prop.entry.duration_min, prop.entry.next_fire_epoch),
+                         ("uuid-wdr5", 60, epoch("2026-12-03T06:00:00Z")))
+        self.assertFalse(pai.undo_answer(self.store, prop))   # nothing to undo either
+        made = pai.confirm_answer(self.store, prop)
+        self.assertEqual(made.kind, "scheduled")
+        self.assertEqual([e.id for e in self.store.entries()], [made.entry.id])
+        with self.assertRaises(ValueError):                   # a proposal is applied once
+            pai.confirm_answer(self.store, prop)
+        self.assertEqual(len(self.store.entries()), 1)
+
+        snapshot = self.store.path.read_bytes()
+        for obj, action in ((base | {"intent": "modify_schedule", "stations": ["WDR 5"], "time_from": "09:00"},
+                             "modify"),
+                            (base | {"intent": "delete_schedule", "stations": ["WDR 5"]}, "delete")):
+            with self.subTest(action=action):
+                self.ctx.runner = FakeRunner([obj])
+                prop = self.ask("What's on WDR 5?")
+                self.assertEqual((prop.kind, prop.action), ("confirm", action))
+                self.assertEqual(self.store.path.read_bytes(), snapshot)        # Cancel = never confirmed
+                if action == "modify":
+                    self.assertEqual(prop.before.next_fire_epoch, epoch("2026-12-03T06:00:00Z"))
+                    self.assertEqual(prop.after.next_fire_epoch, epoch("2026-12-03T08:00:00Z"))
+                else:
+                    self.assertEqual([e.id for e in prop.entries], [made.entry.id])
+        self.assertEqual(self.store.get(made.entry.id).next_fire_epoch, epoch("2026-12-03T06:00:00Z"))
+
+        # confirmed: changed, with Undo
+        self.ctx.runner = FakeRunner([base | {"intent": "modify_schedule", "stations": ["WDR 5"], "time_from": "09:00"}])
+        mod = pai.confirm_answer(self.store, self.ask("…"))
+        self.assertEqual((mod.kind, mod.entry.next_fire_epoch), ("modified", epoch("2026-12-03T08:00:00Z")))
+        self.assertTrue(pai.undo_answer(self.store, mod))
+        self.assertEqual(self.store.get(made.entry.id).next_fire_epoch, epoch("2026-12-03T06:00:00Z"))
+
+    def test_confirm_leaves_a_start_changed_meanwhile_alone(self):
+        made = self.do("Starte morgen um 7 Uhr WDR 5").entry
+        mod = self.ask("Verschiebe den WDR-5-Start auf 9 Uhr")
+        gone = self.ask("Lösche den WDR-5-Start")
+        self.assertEqual((mod.kind, gone.kind), ("confirm", "confirm"))
+        self.store.update_entry(made.id, duration_min=30)                     # edited on the Schedule page
+        snapshot = self.store.path.read_bytes()
+        self.assertEqual(pai.confirm_answer(self.store, mod).kind, "stale")
+        self.assertEqual(pai.confirm_answer(self.store, gone).kind, "stale")
+        self.assertEqual(self.store.path.read_bytes(), snapshot)
+        # a create proposal whose time went by before Confirm is not saved
+        late = self.ask("Start WDR 5 in 2 minutes")
+        self.assertEqual(late.kind, "confirm")
+        self.clock[0] += 600
+        self.assertEqual((pai.confirm_answer(self.store, late).kind), "need_editor")
+        self.assertEqual(self.store.path.read_bytes(), snapshot)
 
     def test_unclear(self):
         self.assertEqual(self.ask("Tell me a joke").kind, "unclear")

@@ -690,6 +690,10 @@ class ScheduleStore:
         if recurrence.kind == "once" and recurrence.start_at <= now:
             raise ScheduleError("past", "start time is in the past")
 
+    def check_new(self, station: RadioStation | None, recurrence: Recurrence, now: int | None = None) -> None:
+        """Raises ScheduleError when this start could not be saved now (writes nothing)."""
+        self._validate_new(station, recurrence, self.now() if now is None else now)
+
     def create_entry(
         self,
         *,

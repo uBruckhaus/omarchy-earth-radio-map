@@ -551,5 +551,14 @@
   "This sends your saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Without this, saved favorites are never sent.": "Cela envoie les noms de vos stations favorites enregistrées (y compris vos surnoms) avec les requêtes IA Programme et horaires. Sans cela, les favoris ne sont jamais envoyés.",
   "Limit Ask AI requests to the text you type — no playing station, recent songs, or station list": "Limiter les requêtes IA au texte saisi — sans station en cours, titres récents ni liste de stations",
   "Include saved favorites in Ask AI": "Inclure les favoris enregistrés dans Demander à l'IA",
-  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Les favoris enregistrés ne sont envoyés qu'à un serveur de modèles local sur ce PC (llama-server, Ollama, LM Studio), jamais à des agents IA."
+  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Les favoris enregistrés ne sont envoyés qu'à un serveur de modèles local sur ce PC (llama-server, Ollama, LM Studio), jamais à des agents IA.",
+  "Create this scheduled start?": "Créer ce démarrage programmé ?",
+  "Change this scheduled start?": "Modifier ce démarrage programmé ?",
+  "Delete these scheduled starts?": "Supprimer ces démarrages programmés ?",
+  "Now: {0}": "Actuel : {0}",
+  "New: {0}": "Nouveau : {0}",
+  "Nothing is saved until you click Confirm.": "Rien n’est enregistré avant de cliquer sur Confirmer.",
+  "Confirm": "Confirmer",
+  "Cancelled. Nothing was saved.": "Annulé. Rien n’a été enregistré.",
+  "This scheduled start was changed in the meantime. Nothing was saved; please ask again.": "Ce démarrage programmé a été modifié entre-temps. Rien n’a été enregistré ; veuillez redemander."
 }

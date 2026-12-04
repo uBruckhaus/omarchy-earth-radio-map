@@ -229,6 +229,58 @@ class AgyRound1UiTest(unittest.TestCase):
         self.assertNotIn("property int schedNextEpoch", qml)
 
 
+@unittest.skipIf(ProgrammeModel is None, "GTK 4 not available")
+class ProposalConfirmUiTest(unittest.TestCase):
+    """HANCORE #16741: the card shows what an AI schedule change would do; only Confirm saves it."""
+
+    def setUp(self) -> None:
+        set_language("en")
+
+    def test_confirm_saves_and_shows_the_result_cancel_saves_nothing(self):
+        from types import SimpleNamespace
+        from ui.programme_answer import _cancel_clicked, _confirm_clicked
+        saved, shown, cancelled = [], [], []
+        buttons = (_Widget(), _Widget())
+        result = object()
+        actions = SimpleNamespace(confirm=lambda a: saved.append(a) or result)
+        _cancel_clicked(buttons, lambda: cancelled.append(True))
+        self.assertEqual((saved, cancelled), ([], [True]))
+        self.assertFalse(any(b.sensitive for b in buttons))
+        proposal = object()
+        _confirm_clicked(proposal, actions, buttons, shown.append)
+        self.assertEqual((saved, shown), ([proposal], [result]))
+        failed = (_Widget(), _Widget())                     # not saved (toast shown): buttons come back
+        _confirm_clicked(proposal, SimpleNamespace(confirm=lambda a: None), failed, shown.append)
+        self.assertTrue(all(b.sensitive for b in failed))
+        self.assertEqual(len(shown), 1)
+
+    def test_proposal_lists_every_affected_start(self):
+        from types import SimpleNamespace
+        from radio.schedules import Recurrence, ScheduleEntry
+        from ui.programme_answer import PROPOSAL_TITLES, proposal_lines
+        st = wdr5()
+        a = ScheduleEntry(id="a", station=st, recurrence=Recurrence.once(epoch("2026-12-03T06:00:00Z"), BERLIN),
+                          duration_min=60, next_fire_epoch=epoch("2026-12-03T06:00:00Z"))
+        b = ScheduleEntry(id="b", station=st, recurrence=Recurrence.repeating("weekdays", "06:30", (), BERLIN),
+                          next_fire_epoch=epoch("2026-12-03T05:30:00Z"))
+        self.assertEqual(set(PROPOSAL_TITLES), {"create", "modify", "delete"})
+        create = proposal_lines(SimpleNamespace(action="create", entry=a), BERLIN)
+        self.assertEqual(create, ["Thu 3 Dec, 07:00–08:00 · WDR 5 · Once"])
+        delete = proposal_lines(SimpleNamespace(action="delete", entries=[a, b]), BERLIN)
+        self.assertEqual(len(delete), 2)
+        self.assertIn("WDR 5", delete[1])
+        modify = proposal_lines(SimpleNamespace(action="modify", before=a, after=b), BERLIN)
+        self.assertTrue(modify[0].startswith("Now: ") and modify[1].startswith("New: "))
+
+    def test_app_writes_only_through_the_confirm_click(self):
+        src = (ROOT / "ui" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("guarded(programme_ai.confirm_answer, store, a)", src)
+        pai_src = (ROOT / "radio" / "programme_ai.py").read_text(encoding="utf-8")
+        body = pai_src[pai_src.index("def run_programme_ask("):pai_src.index("def proposed_start(")]
+        for write in ("create_start(", "delete_entry(", "update_entry(", "create_entry(", "schedule_programme("):
+            self.assertNotIn(write, body)
+
+
 class ClockToggleStyleTest(unittest.TestCase):
     def test_a_switched_on_clock_toggle_is_visibly_on(self):
         css = (ROOT / "ui" / "theme.py").read_text(encoding="utf-8")

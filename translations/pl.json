@@ -551,5 +551,14 @@
   "This sends your saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Without this, saved favorites are never sent.": "Powoduje to wysyłanie nazw zapisanych ulubionych stacji (w tym własnych pseudonimów) w zapytaniach AI Program i harmonogram. Bez tego ulubione nigdy nie są wysyłane.",
   "Limit Ask AI requests to the text you type — no playing station, recent songs, or station list": "Ogranicz zapytania AI do wpisanego tekstu — bez aktualnej stacji, ostatnich utworów i listy stacji",
   "Include saved favorites in Ask AI": "Uwzględnij zapisane ulubione w Zapytaj AI",
-  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Zapisane ulubione trafiają tylko do lokalnego serwera modeli na tym komputerze (llama-server, Ollama, LM Studio), nigdy do agentów AI."
+  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Zapisane ulubione trafiają tylko do lokalnego serwera modeli na tym komputerze (llama-server, Ollama, LM Studio), nigdy do agentów AI.",
+  "Create this scheduled start?": "Utworzyć to zaplanowane uruchomienie?",
+  "Change this scheduled start?": "Zmienić to zaplanowane uruchomienie?",
+  "Delete these scheduled starts?": "Usunąć te zaplanowane uruchomienia?",
+  "Now: {0}": "Teraz: {0}",
+  "New: {0}": "Nowe: {0}",
+  "Nothing is saved until you click Confirm.": "Nic nie zostanie zapisane, dopóki nie klikniesz Potwierdź.",
+  "Confirm": "Potwierdź",
+  "Cancelled. Nothing was saved.": "Anulowano. Nic nie zostało zapisane.",
+  "This scheduled start was changed in the meantime. Nothing was saved; please ask again.": "To zaplanowane uruchomienie zostało w międzyczasie zmienione. Nic nie zapisano; zapytaj ponownie."
 }

@@ -17,8 +17,12 @@ Code resolves everything else (``when_parser.resolve``) and acts:
   Optional pass 2 only with more than 30 hits: the helper sees at most 40 candidates inside
   ``<epg_data>`` (marked untrusted) and returns only ids (+ short reasons); unknown ids are dropped,
   titles and times always come from the guide data.
-- ``schedule_start``: creates the entry at once (source "ai"); the card offers Undo / Edit.
-- ``list_schedules`` / ``delete_schedule`` / ``modify_schedule``: on the schedule store, with Undo.
+- ``schedule_start`` / ``delete_schedule`` / ``modify_schedule``: NEVER written by the Ask itself.
+  ``run_programme_ask`` only returns a proposal (kind "confirm": the action and the affected starts with
+  station, time, days and stop time); the card shows it with Confirm / Cancel and only
+  ``confirm_answer`` (the Confirm click) writes the schedule store (source "ai"), then offers Undo.
+  A start that changed between the proposal and the click is left alone (kind "stale").
+- ``list_schedules``: read only.
 - ``unclear``: the caller shows a plain text answer as in the other categories.
 
 Tokens are spent only on the user's Ask click (pass 1, at most one re-ask, optional pass 2). No URL
@@ -675,8 +679,12 @@ def zone_label(tz: _dt.tzinfo) -> str:
 
 @dataclass
 class ProgrammeAnswer:
-    """What the answer card shows. ``kind``: search | scheduled | list | deleted | modified |
-    pick_station | pick_entry | no_station | no_guide | need_editor | nothing | unclear."""
+    """What the answer card shows. ``kind``: search | confirm | scheduled | list | deleted | modified |
+    pick_station | pick_entry | no_station | no_guide | need_editor | nothing | stale | unclear.
+
+    ``confirm`` is a proposal that changed nothing yet: ``action`` (create | modify | delete) with the
+    affected starts (``entry`` = the start to create, ``before``/``after`` = the start and its change,
+    ``entries`` = the starts to delete). Only ``confirm_answer`` writes it."""
     kind: str
     question: str
     interp: Interpretation
@@ -691,6 +699,9 @@ class ProgrammeAnswer:
     candidates: list[tuple[str, str]] = field(default_factory=list)
     message: str = ""
     local_drifted: bool = False
+    action: str = ""                     # confirm: create | modify | delete
+    after: ScheduleEntry | None = None   # confirm/modify: the start as it would be
+    applied: bool = False                # a proposal is confirmed at most once
 
     @property
     def resolved(self) -> Resolved:
@@ -813,11 +824,13 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
             ans.message = names.get(keys[0], keys[0]) if keys else ""
             return ans
         try:
-            ans.entry = create_start(ctx.store, station, ans.plan)
+            ctx.store.check_new(station, ans.plan.recurrence, int(ctx.now.timestamp()))
         except ScheduleError as err:
             ans.kind, ans.message = "need_editor", err.code
             return ans
-        ans.kind = "scheduled"
+        # a proposal only: nothing is saved before the user confirms it (confirm_answer)
+        ans.kind, ans.action = "confirm", "create"
+        ans.entry = proposed_start(station, ans.plan)
         return ans
 
     picked_res = replace(res, station_keys=keys) if pick_key else res
@@ -834,12 +847,7 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
         if len(matches) > 1 and not wants_all(question):
             ans.kind, ans.entries = "pick_entry", matches[:12]
             return ans
-        for e in matches:
-            token = ctx.store.delete_entry(e.id)
-            if token is not None:
-                ans.undo_tokens.append(token)
-                ans.entries.append(token.entry)
-        ans.kind = "deleted"
+        ans.kind, ans.action, ans.entries = "confirm", "delete", [replace(e) for e in matches]
         return ans
     # modify_schedule
     if len(matches) > 1:
@@ -848,16 +856,79 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
     entry = matches[0]
     try:
         rec, duration = modified_recurrence(entry, res, ctx.now)
-        ans.before = replace(entry)
-        ans.entry = ctx.store.update_entry(entry.id, recurrence=rec, duration_min=duration,
-                                           programme=None if rec != entry.recurrence else True)
+        ctx.store.check_new(entry.station, rec, int(ctx.now.timestamp()))
     except (ScheduleError, ValueError) as err:
         ans.kind = "need_editor"
         ans.message = getattr(err, "code", "time")
         ans.entry = entry
         return ans
-    ans.kind = "modified"
+    ans.kind, ans.action = "confirm", "modify"
+    ans.before = replace(entry)
+    ans.after = replace(entry, recurrence=rec, duration_min=duration,
+                        next_fire_epoch=ctx.store.preview_fire(rec, int(ctx.now.timestamp())))
     return ans
+
+
+def proposed_start(station: RadioStation, plan: StartPlan) -> ScheduleEntry:
+    """The start a "create" proposal shows (not stored; no id)."""
+    return ScheduleEntry(id="", station=station, recurrence=plan.recurrence, source="ai",
+                         duration_min=max(0, min(MAX_DURATION_MIN, plan.duration_min)),
+                         next_fire_epoch=plan.first_fire)
+
+
+def _unchanged(current: ScheduleEntry | None, shown: ScheduleEntry) -> bool:
+    """The start is still what the proposal showed (station, time, days, stop time, on/off, label)."""
+    return current is not None and (
+        current.station.uuid, current.station.stream_url, current.recurrence, current.duration_min,
+        current.enabled, current.label, current.programme,
+    ) == (shown.station.uuid, shown.station.stream_url, shown.recurrence, shown.duration_min, shown.enabled,
+          shown.label, shown.programme)
+
+
+def confirm_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> ProgrammeAnswer:
+    """The user's Confirm click on a proposal: the ONLY place an Ask writes the schedule store.
+
+    Returns a new answer (scheduled | modified | deleted, with Undo; need_editor when the start can no
+    longer be saved, e.g. its time went by; stale when a start changed since it was shown, which then
+    stays untouched). A proposal is applied at most once (a failed write, e.g. a lock timeout, may be
+    confirmed again)."""
+    if ans.kind != "confirm" or ans.applied or ans.action not in ("create", "modify", "delete"):
+        raise ValueError("not a pending proposal")
+    out = replace(ans, entries=[], undo_tokens=[], applied=True)
+    try:
+        if ans.action == "create":
+            if ans.station is None or ans.plan is None:
+                raise ValueError("incomplete proposal")
+            out.entry = create_start(store, ans.station, ans.plan)
+            out.kind = "scheduled"
+        elif ans.action == "delete":
+            current = {e.id: e for e in store.entries()}
+            if not ans.entries or any(not _unchanged(current.get(e.id), e) for e in ans.entries):
+                out.kind, out.entries = "stale", list(ans.entries)
+            else:
+                for e in ans.entries:
+                    token = store.delete_entry(e.id)
+                    if token is not None:
+                        out.undo_tokens.append(token)
+                        out.entries.append(token.entry)
+                out.kind = "deleted"
+        else:
+            before, after = ans.before, ans.after
+            if before is None or after is None:
+                raise ValueError("incomplete proposal")
+            if not _unchanged(store.get(before.id), before):
+                out.kind, out.entry = "stale", before
+            else:
+                out.entry = store.update_entry(
+                    before.id, recurrence=after.recurrence, duration_min=after.duration_min,
+                    programme=None if after.recurrence != before.recurrence else True)
+                out.kind = "modified"
+    except ScheduleError as err:
+        out.kind, out.message = "need_editor", err.code
+        if ans.action == "modify":
+            out.entry = ans.before
+    ans.applied = True
+    return out
 
 
 def undo_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> bool:

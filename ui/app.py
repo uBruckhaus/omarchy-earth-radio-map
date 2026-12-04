@@ -3171,6 +3171,12 @@ class EarthRadioApp(Gtk.Application):
             self._open_schedule_editor(a.station, start_at=plan.first_fire if plan else None,
                                        duration_min=plan.duration_min if plan else 0)
 
+        def confirm(a):
+            # the only schedule write of a programme Ask: the user's Confirm click on the shown proposal
+            if a.kind != "confirm" or a.applied:
+                return None
+            return guarded(programme_ai.confirm_answer, store, a)
+
         actions = ProgrammeCardActions(
             schedule_hit=schedule_hit,
             undo_hit=lambda result: bool(guarded(programme_ai.undo_hit_schedule, store, result)),
@@ -3183,6 +3189,7 @@ class EarthRadioApp(Gtk.Application):
             pick_station=lambda a, key: self._on_programme_ask(a.question, interp=a.interp, pick_key=key),
             pick_entry=lambda a, eid: self._on_programme_ask(a.question, interp=a.interp, pick_entry=eid),
             schedule_manual=schedule_manual,
+            confirm=confirm,
         )
         view.set_widget_answer(prompt, build_programme_card(ans, tz, actions))
         return False

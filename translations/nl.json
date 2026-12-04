@@ -551,5 +551,14 @@
   "This sends your saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Without this, saved favorites are never sent.": "Dit verzendt je opgeslagen favoriete zendernamen (inclusief eigen bijnamen) bij Programma & planning-AI-verzoeken. Zonder dit worden favorieten nooit verzonden.",
   "Limit Ask AI requests to the text you type — no playing station, recent songs, or station list": "Beperk AI-verzoeken tot de getypte tekst — geen spelende zender, recente nummers of zenderlijst",
   "Include saved favorites in Ask AI": "Opgeslagen favorieten meezenden in Vraag AI",
-  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Opgeslagen favorieten gaan alleen naar een lokale modelserver op deze pc (llama-server, Ollama, LM Studio), nooit naar AI-agents."
+  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Opgeslagen favorieten gaan alleen naar een lokale modelserver op deze pc (llama-server, Ollama, LM Studio), nooit naar AI-agents.",
+  "Create this scheduled start?": "Deze geplande start aanmaken?",
+  "Change this scheduled start?": "Deze geplande start wijzigen?",
+  "Delete these scheduled starts?": "Deze geplande starts verwijderen?",
+  "Now: {0}": "Nu: {0}",
+  "New: {0}": "Nieuw: {0}",
+  "Nothing is saved until you click Confirm.": "Er wordt niets opgeslagen totdat je op Bevestigen klikt.",
+  "Confirm": "Bevestigen",
+  "Cancelled. Nothing was saved.": "Geannuleerd. Er is niets opgeslagen.",
+  "This scheduled start was changed in the meantime. Nothing was saved; please ask again.": "Deze geplande start is intussen gewijzigd. Er is niets opgeslagen; vraag het opnieuw."
 }

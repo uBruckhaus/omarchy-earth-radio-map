@@ -2,8 +2,11 @@
 
 Search results are grouped by day (time, station, title, description snippet) with "Schedule"
 (creates the start at once; the row then offers Undo), "Programme…" and "Play now" (while on air).
-Starts, lists, deletions and changes show what was done with Undo / Edit / "Open schedule"; fields the
-code had to guess carry an "assumed" mark. All remote text is set with ``set_text`` (never markup).
+A start, change or deletion the Ask understood is only a proposal: the card shows the action and every
+affected start (time, days, stop time, station, repeat) with Confirm / Cancel, and only Confirm saves it
+(``actions.confirm`` → ``programme_ai.confirm_answer``); Cancel saves nothing. After Confirm the card shows
+what was done with Undo / Edit / "Open schedule"; fields the code had to guess carry an "assumed" mark.
+All remote text is set with ``set_text`` (never markup).
 """
 
 from __future__ import annotations
@@ -50,6 +53,8 @@ class ProgrammeCardActions:
     pick_station: Callable[[ProgrammeAnswer, str], None]
     pick_entry: Callable[[ProgrammeAnswer, str], None]
     schedule_manual: Callable[[ProgrammeAnswer], None]
+    # Confirm on a proposal: saves it and returns the result answer (None: not saved, error shown)
+    confirm: Callable[[ProgrammeAnswer], ProgrammeAnswer | None]
 
 
 def _label(text: str, *classes: str, wrap: bool = True, lines: int = 0) -> Gtk.Label:
@@ -90,6 +95,19 @@ def entry_line(entry: ScheduleEntry, tz: _dt.tzinfo) -> str:
 def build_card(ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActions,
                now: Callable[[], float] = time.time) -> Gtk.Widget:
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    _fill(box, ans, tz, actions, now)
+    return box
+
+
+def _clear(box: Gtk.Box) -> None:
+    child = box.get_first_child()
+    while child is not None:
+        box.remove(child)
+        child = box.get_first_child()
+
+
+def _fill(box: Gtk.Box, ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActions,
+          now: Callable[[], float]) -> None:
     interp = ans.interp
     if interp.used_rules:
         note = _("Understood without AI.")
@@ -101,6 +119,12 @@ def build_card(ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActio
     kind = ans.kind
     if kind == "search":
         _search(box, ans, tz, actions, now)
+    elif kind == "confirm":
+        _proposal(box, ans, tz, actions, now)
+    elif kind == "stale":
+        box.append(_label(_("This scheduled start was changed in the meantime. Nothing was saved; please ask again."),
+                          "erm-station-name"))
+        box.append(_button(_("Open schedule"), actions.open_schedule))
     elif kind in ("scheduled", "modified"):
         title = _("Scheduled: {0}") if kind == "scheduled" else _("Changed: {0}")
         box.append(_label(title.format(entry_line(ans.entry, tz)), "erm-station-name"))
@@ -155,7 +179,69 @@ def build_card(ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActio
     else:
         box.append(_label(_("This does not look like a question about programmes or scheduled starts."),
                           "erm-station-name"))
-    return box
+
+
+PROPOSAL_TITLES = {
+    "create": N_("Create this scheduled start?"),
+    "modify": N_("Change this scheduled start?"),
+    "delete": N_("Delete these scheduled starts?"),
+}
+
+
+def proposal_lines(ans: ProgrammeAnswer, tz: _dt.tzinfo) -> list[str]:
+    """Every start a proposal touches: time (–stop), station and repeat/days."""
+    if ans.action == "create" and ans.entry is not None:
+        return [entry_line(ans.entry, tz)]
+    if ans.action == "modify" and ans.before is not None and ans.after is not None:
+        return [_("Now: {0}").format(entry_line(ans.before, tz)), _("New: {0}").format(entry_line(ans.after, tz))]
+    if ans.action == "delete":
+        return [entry_line(e, tz) for e in ans.entries]
+    return []
+
+
+def _proposal(box: Gtk.Box, ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: ProgrammeCardActions,
+              now: Callable[[], float]) -> None:
+    """A start, change or deletion the Ask understood: shown, saved only by Confirm."""
+    box.append(_label(_(PROPOSAL_TITLES.get(ans.action, PROPOSAL_TITLES["create"])), "erm-station-name"))
+    for line in proposal_lines(ans, tz):
+        box.append(_label(line, "erm-row"))
+    _assumed(box, ans)
+    box.append(_label(_("Nothing is saved until you click Confirm."), "erm-station-meta"))
+    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    confirm = _button(_("Confirm"), lambda: None, accent=True)
+    cancel = _button(_("Cancel"), lambda: None)
+    buttons = (confirm, cancel)
+
+    def show(result: ProgrammeAnswer) -> None:
+        _clear(box)
+        _fill(box, result, tz, actions, now)
+
+    def cancelled() -> None:
+        row.set_visible(False)
+        box.append(_label(_("Cancelled. Nothing was saved."), "erm-station-meta"))
+
+    confirm.connect("clicked", lambda _b: _confirm_clicked(ans, actions, buttons, show))
+    cancel.connect("clicked", lambda _b: _cancel_clicked(buttons, cancelled))
+    row.append(confirm)
+    row.append(cancel)
+    box.append(row)
+
+
+def _confirm_clicked(ans: ProgrammeAnswer, actions: ProgrammeCardActions, buttons, show) -> None:
+    for b in buttons:
+        b.set_sensitive(False)
+    result = actions.confirm(ans)
+    if result is None:                   # not saved (the error is shown): try again or cancel
+        for b in buttons:
+            b.set_sensitive(True)
+        return
+    show(result)
+
+
+def _cancel_clicked(buttons, cancelled) -> None:
+    for b in buttons:
+        b.set_sensitive(False)
+    cancelled()
 
 
 def _undo_clicked(btn: Gtk.Button, ans: ProgrammeAnswer, actions: ProgrammeCardActions, *,
