@@ -78,7 +78,9 @@ class SettingsStore:
                         merged[key] = val
                 elif key in ("ai_helper", "ai_share_favorites_helper"):
                     if isinstance(val, str):
-                        merged[key] = sanitize_text(val, 160)
+                        # 200: a consent key <id>|127.0.0.1:<port>|approved with a 128-character model
+                        # name must survive a reload whole (cut, it would never match again)
+                        merged[key] = sanitize_text(val, 200)
                 elif isinstance(default, bool):
                     if isinstance(val, bool):
                         merged[key] = val

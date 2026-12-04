@@ -307,9 +307,10 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     server, its address, with the forwarding warning above; nothing is sent before you accept. There is no
     locality test: an agent, Ollama, llama-server and LM Studio are all asked the same way, because the app
     cannot check where any of them passes the data on. The approval is stored for that one helper
-    (`ai_share_favorites_helper` = `<id>|approved`), choosing another helper clears it, and switching the option off
-    takes it back. An approval saved by 0.7.10 or earlier (`<id>|local`, given because the helper counted as
-    local) no longer counts: you are asked again. Requests with favorites carry `approved=(<id>,)`, and
+    (`ai_share_favorites_helper` = `<id>|<endpoint>|approved`: the endpoint is `127.0.0.1:<port>` for a model
+    server, the address the approval dialog named and the only one requests go to, or `agent`), choosing another
+    helper clears it, and switching the option off takes it back. An approval saved by 0.7.13 or earlier
+    (`<id>|approved` or `<id>|local`, not bound to an endpoint) no longer counts: you are asked again. Requests with favorites carry `approved=(<id>,)`, and
     `radio/ask_ai.py` → `AskRunner.run()` refuses any other helper before anything is sent
     (`radio/programme_ai.py` → `run_programme_ask()` sets an empty approval whenever favorites are included
     without one; the built-in rules answer instead).
@@ -335,10 +336,10 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   episode and quit. Its upstream requests follow the
   policy described under “Audio streams” above.
 - **Model servers** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when Settings opens
-  and on the Ask AI page's ↻ button, the plugin asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and 1234
+  and on the Ask AI page's ↻ button, the plugin asks `127.0.0.1` (only IPv4 loopback, never `::1`) on ports 8080 (llama-server), 11434 (Ollama) and 1234
   (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only when
   every socket listening on it belongs to you or to a system service; plain loopback HTTP on its own socket to
-  `127.0.0.1` / `::1` (no proxy variables, no redirects followed: any 3xx is an error), one deadline per request
+  `127.0.0.1:<port>`, the one endpoint the Ask AI page and the favorites approval name (no IPv6 fallback; no proxy variables, no redirects followed: any 3xx is an error), one deadline per request
   and a 1 MiB reply cap. Each question is exactly one request (`_ask_server()`): a 503 (“still loading”), a refused
   answer schema or any other failure is an error, never a second or weaker request. The ownership check is no
   promise where a question ends up: the server (or a proxy listening on its port) may pass it on, which is why the

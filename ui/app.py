@@ -21,6 +21,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 import pidfile
 import screenshots
 from radio.ask_ai import (
+    helper_endpoint,
     AskError,
     AskRunner,
     NOT_APPROVED_ERROR,
@@ -2861,12 +2862,14 @@ class EarthRadioApp(Gtk.Application):
         run_in_background(worker, done)
 
     def _helper_consent_key(self, helper: dict[str, Any] | None) -> str:
-        """The saved-favorites consent key of a helper: its id plus "|approved", stored when the user
-        approved exactly this helper in a dialog that named its destination and the forwarding warning.
-        Any helper can be approved (no locality test); a "<id>|local" consent of 0.7.10 and before was
-        given because the helper counted as local and never matches (asked again)."""
+        """The saved-favorites consent key of a helper: its id, the one endpoint its sends reach
+        (helper_endpoint: "127.0.0.1:8080" for a model server, the address the consent dialog named;
+        "agent" for an AI agent) and "|approved", stored when the user approved exactly this helper in
+        a dialog that named its destination and the forwarding warning. Any helper can be approved (no
+        locality test). Older keys ("<id>|local" of 0.7.10 and before, "<id>|approved" of 0.7.11 to
+        0.7.13, not bound to an endpoint) never match: asked again."""
         hid = str(helper.get("id") or "").strip() if isinstance(helper, dict) else ""
-        return f"{hid}|approved" if hid else ""
+        return f"{hid}|{helper_endpoint(helper)}|approved" if hid else ""
 
     def _effective_share_favorites(self, active_helper: dict[str, Any] | None = None) -> bool:
         """Favorites sharing is only active when the user approved exactly the active helper for it."""

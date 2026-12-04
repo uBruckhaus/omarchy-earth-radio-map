@@ -38,6 +38,7 @@ from .station import sanitize_text  # noqa: E402
 from .topic_search import BROADCASTER_OPTIONS, LANGUAGE_OPTIONS  # noqa: E402
 
 __all__ = [
+    "helper_endpoint",
     "AGENT_TOKEN_HINT",
     "ASK_CATEGORIES",
     "ASK_TIMEOUT",
@@ -207,6 +208,18 @@ def destination(helper: dict[str, Any] | str | None, *, address: bool = True) ->
     address=False: the name only."""
     return plugin_ai.destination(helper if helper is not None else "", address=address,
                                  at=_("{name} at {address}"))
+
+
+def helper_endpoint(helper: dict[str, Any] | str | None) -> str:
+    """The one endpoint a send to this helper reaches: for a model server its loopback address
+    ("127.0.0.1:8080", the address destination() names and every request uses; no IPv6 fallback),
+    for an AI agent "agent" (it talks to its own provider). '' without a helper id."""
+    hid = helper.get("id") if isinstance(helper, dict) else helper
+    hid = hid.strip() if isinstance(hid, str) else ""
+    if not hid:
+        return ""
+    port = plugin_ai.LOCAL_PORTS.get(hid.split(":", 1)[0]) if ":" in hid else None
+    return f"{plugin_ai.LOCAL_HOST}:{port}" if port else "agent"
 
 
 def forwarding_warning(helper: dict[str, Any] | str | None) -> str:

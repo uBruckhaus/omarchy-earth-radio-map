@@ -989,7 +989,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
 
             # Approval for this helper (bound to its id; no locality test)
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "llama:qwen2.5|approved")
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "llama:qwen2.5|127.0.0.1:8080|approved")
             self.assertTrue(app._effective_share_favorites())
 
             # Restart where that server is down and Automatic picks an agent: the approval is cleared
@@ -1005,7 +1005,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
 
             # Any helper can be approved explicitly (an agent, Ollama), each by its own id
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "claude|approved")
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "claude|agent|approved")
             self.assertTrue(app._effective_share_favorites())
             app._ai_helpers = [
                 {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "ollama", "tokens": "plan", "ready": True},
@@ -1013,7 +1013,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
             app.settings_store.update({"ai_helper": "ollama:llama3.2"})
             self.assertFalse(app._effective_share_favorites())        # claude's approval is not Ollama's
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "ollama:llama3.2|approved")
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "ollama:llama3.2|127.0.0.1:11434|approved")
             self.assertTrue(app._effective_share_favorites())
             app._on_setting_changed("ai_share_favorites", False)       # revocable
             self.assertFalse(app._effective_share_favorites())
