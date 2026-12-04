@@ -1,11 +1,16 @@
 """Ask AI runner and safe response parser for Earth Radio Map.
 
-Built on top of the vendored ``plugin_ai.py`` (API 2) using Python standard library only.
-Discovers installed AI coding agents and the loopback model servers (llama-server, LM Studio, Ollama;
-only llama-server and LM Studio count as local: Ollama can forward a question to a cloud model),
-lists them in one "local first" order (llama-server / LM Studio, then Ollama, AI agents last),
-runs one cancellable tool-free prompt at a time, and parses optional structured action intents
-strictly against allowlists (zero URLs are ever accepted from AI output).
+Built on top of the vendored ``plugin_ai.py`` using Python standard library only.
+Discovers installed AI coding agents and the loopback model servers (llama-server, LM Studio, Ollama),
+lists them in one "model servers first" order (llama-server / LM Studio, then Ollama, AI agents last:
+an order only), runs one cancellable tool-free prompt at a time, and parses optional structured action
+intents strictly against allowlists (zero URLs are ever accepted from AI output).
+
+No promise where a question ends up: every helper, a model server on a loopback port included, may pass
+it on (an agent to its provider, a server or a proxy behind its port to a cloud model), and the app
+cannot check that. So every send names its destination (``destination()``) and shows
+``FORWARDING_WARNING`` before the user sends, always; saved favorites go only to a helper the user
+approved for them by id (``AskRunner.run(approved=...)`` refuses any other before anything is sent).
 """
 
 from __future__ import annotations
@@ -37,14 +42,14 @@ __all__ = [
     "ASK_CATEGORIES",
     "ASK_TIMEOUT",
     "CANCEL_GRACE",
-    "FAVORITES_LOCAL_ONLY",
-    "LOCAL_DRIFT_ERROR",
+    "FAVORITES_CONSENT_HINT",
+    "FORWARDING_WARNING",
+    "NOT_APPROVED_ERROR",
     "MAX_ANSWER_BYTES",
     "MAX_ANSWER_CHARS",
     "MAX_PROMPT_CHARS",
     "MAX_STATION_FILTERS",
     "MAX_TOPIC_SEARCHES",
-    "OLLAMA_HINT",
     "PLUGIN",
     "AskError",
     "AskRunner",
@@ -58,10 +63,14 @@ __all__ = [
     "build_radio_context",
     "can_search_web",
     "choose_helper",
+    "destination",
+    "favorites_consent_text",
     "format_context_summary",
+    "forwarding_warning",
     "helper_for",
     "helper_states",
     "helper_tag",
+    "is_agent_helper",
     "is_local_helper",
     "is_ollama_helper",
     "offline_choice_text",
@@ -71,7 +80,8 @@ __all__ = [
 ]
 
 PLUGIN = "earth-radio-map"
-LOCAL_DRIFT_ERROR = plugin_ai.LOCAL_DRIFT_ERROR
+# AskRunner.run(approved=...) to a helper the user did not approve for this (private) data
+NOT_APPROVED_ERROR = "this helper is not approved for this data"
 ASK_TIMEOUT = 240.0
 MAX_ANSWER_BYTES = plugin_ai.MAX_ANSWER
 MAX_ANSWER_CHARS = 20_000
@@ -154,64 +164,108 @@ def ai_effective(setting: Any, ready_helpers: Any) -> bool:
 
 
 def is_local_helper(helper: dict[str, Any] | str | None) -> bool:
-    """Whether the helper (a helper_states() dict or an id) is a local model server that the
-    plugin itself talks to over loopback: llama-server or LM Studio only.
-
-    Decided by the id alone (``plugin_ai.is_local``), never by a dict's kind/tokens/local
-    fields. Ollama is not local (its chat request names the model only and Ollama can forward
-    it to a cloud model), AI agents (pi, Hermes, Claude …) never are, whatever model they use,
-    so saved favorites can never reach either."""
+    """Whether the helper (a dict or an id) is a llama-server or LM Studio model (by id,
+    ``plugin_ai.is_local``): tier 0 of the "model servers first" order. An ordering fact only,
+    never a promise where a question goes: no text and no consent depends on it."""
     hid = helper.get("id") if isinstance(helper, dict) else helper
     return isinstance(hid, str) and plugin_ai.is_local(hid)
 
 
 def is_ollama_helper(helper: dict[str, Any] | str | None) -> bool:
-    """Whether the helper (a dict or an id) is an Ollama model (``ollama:…``, by id): not local,
-    not an agent; its own wording ("Not running", "may forward to a cloud model")."""
+    """Whether the helper (a dict or an id) is an Ollama model (``ollama:…``, by id)."""
     hid = helper.get("id") if isinstance(helper, dict) else helper
     return isinstance(hid, str) and plugin_ai.helper_tier(hid) == 1
 
 
-# Ask AI texts (0.7.11): only llama-server and LM Studio run on this PC (is_local_helper);
-# Ollama can forward a question to a cloud model, so it never gets "free"/"local".
+def is_agent_helper(helper: dict[str, Any] | str | None) -> bool:
+    """Whether the helper (a dict or an id) is an AI agent (anything that is not a server model)."""
+    hid = helper.get("id") if isinstance(helper, dict) else helper
+    return isinstance(hid, str) and bool(hid) and plugin_ai.helper_tier(hid) == 2
+
+
+# Ask AI texts (0.7.11): no locality promise anywhere. Every send names its destination and shows
+# the forwarding warning, always; saved favorites need the user's approval of that very helper.
 AGENT_TOKEN_HINT = N_(
     "Each question counts against this agent's plan limits or API tokens. "
-    "A local LLM (llama-server, LM Studio) answers for free — choose it in Settings › AI."
+    "llama-server and LM Studio use no API tokens of an online service — choose one in Settings › AI."
 )
-OLLAMA_HINT = N_(
-    "Ollama can forward a question to a cloud model, so Earth Radio Map does not promise that it stays "
-    "on this PC. For questions that never leave this computer, choose llama-server or LM Studio in Settings › AI."
+FORWARDING_WARNING = N_(
+    "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this."
 )
-FAVORITES_LOCAL_ONLY = N_(
-    "Saved favorites are only sent to a local model server on this PC (llama-server, LM Studio), "
-    "never to Ollama or AI agents."
+FAVORITES_CONSENT_HINT = N_(
+    "Saved favorites (names and nicknames) are only sent to a helper you approve for them; "
+    "the approval names where they go and holds for that helper only."
 )
+APP_NAME = "Earth Radio Map"
+_SERVER_PORTS = {"llama": 8080, "lmstudio": 1234, "ollama": 11434}
+_SERVER_NAMES = {"llama": "llama-server", "lmstudio": "LM Studio", "ollama": "Ollama"}
+
+
+def _helper_name(helper: dict[str, Any] | str | None) -> str:
+    hid = helper.get("id") if isinstance(helper, dict) else helper
+    hid = hid.strip() if isinstance(hid, str) else ""
+    kind, sep, model = hid.partition(":")
+    if sep and kind in _SERVER_NAMES:
+        return f"{_SERVER_NAMES[kind]} · {model}" if model else _SERVER_NAMES[kind]
+    name = helper.get("name") if isinstance(helper, dict) else None
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    facts = plugin_ai.HELPERS.get(hid)
+    return facts.name if facts is not None else (hid or "AI")
+
+
+def destination(helper: dict[str, Any] | str | None, *, address: bool = True) -> str:
+    """Where a send to this helper goes, named for the user before the send: the helper's name
+    ("Claude Code", "pi · qwen3"), and for a model server the server, the model and its loopback
+    address ("llama-server · gemma at 127.0.0.1:8080"). address=False: the name only."""
+    name = _helper_name(helper)
+    hid = helper.get("id") if isinstance(helper, dict) else helper
+    kind = hid.partition(":")[0] if isinstance(hid, str) and ":" in hid else ""
+    if not address or kind not in _SERVER_PORTS:
+        return name
+    return _("{name} at {address}").format(name=name, address=f"127.0.0.1:{_SERVER_PORTS[kind]}")
+
+
+def forwarding_warning(helper: dict[str, Any] | str | None) -> str:
+    """FORWARDING_WARNING for this helper, translated: shown, always, wherever a send to it starts."""
+    return _(FORWARDING_WARNING).format(helper=destination(helper, address=False), app=APP_NAME)
+
+
+def favorites_consent_text(helper: dict[str, Any]) -> str:
+    """The saved-favorites consent body: names the destination and carries the forwarding warning
+    (shown by the Ask AI view and Settings › AI before the user approves this one helper)."""
+    return " ".join((
+        _("This includes your saved favorite station names (including custom nicknames) in Programme & "
+          "schedule prompts sent to {0}.").format(destination(helper)),
+        forwarding_warning(helper),
+        _("The approval holds for this helper only; without it, saved favorites are not sent."),
+    ))
 
 
 def helper_tag(helper: dict[str, Any]) -> str:
-    """The short state tag of a helper in the drop-downs (Ask AI header and Settings › AI): a local
-    model server "Local · Free"/"Local · Offline", Ollama "Ready"/"Not running" (never "Local" or
-    "Free"), an agent "Ready"/"Not signed in"."""
+    """The short state tag of a helper in the drop-downs (Ask AI header and Settings › AI): a model
+    server "Ready"/"Not running", an agent "Ready"/"Not signed in" (no locality tag for anyone)."""
     ready = helper.get("ready", helper.get("signed_in")) is True
-    if is_local_helper(helper):
-        return _("Local · Free") if ready else _("Local · Offline")
-    if is_ollama_helper(helper):
-        return _("Ready") if ready else _("Not running")
-    return _("Ready") if ready else _("Not signed in")
+    if ready:
+        return _("Ready")
+    return _("Not signed in") if is_agent_helper(helper) else _("Not running")
 
 
-def offline_choice_text(selected_id: str) -> str | None:
-    """Why a chosen helper that is not ready answers nothing (no other helper is used instead):
-    None for an agent (the generic "no helper ready" text applies)."""
-    if is_ollama_helper(selected_id):
-        return _("Ollama is not running. Start it or choose another helper above.")
-    if is_local_helper(selected_id) or selected_id.startswith("pi:"):
-        return _("Selected local LLM is offline. Start it or choose another helper above.")
-    return None
+def offline_choice_text(selected_id: str, states: list[dict[str, Any]] | None = None) -> str | None:
+    """Why a chosen helper that is not ready answers nothing (no other helper is used instead),
+    naming the helper: a model server "… is not running", an agent "… is not signed in"."""
+    hid = (selected_id or "").strip()
+    if not hid:
+        return None
+    found = next((h for h in states or () if isinstance(h, dict) and h.get("id") == hid), None)
+    name = destination(found if found is not None else hid, address=False)
+    if is_agent_helper(hid) and not hid.startswith("pi:"):
+        return _("{0} is not signed in. Sign in or choose another helper above.").format(name)
+    return _("{0} is not running. Start it or choose another helper above.").format(name)
 
 
 def selectable_helpers(states: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """Filter helper_states() to concrete selectable agents and local LLMs (omits empty server stubs like 'ollama:')."""
+    """Filter helper_states() to concrete selectable agents and server models (omits empty server stubs like 'ollama:')."""
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for h in states or ():
@@ -226,7 +280,7 @@ def selectable_helpers(states: list[dict[str, Any]] | None) -> list[dict[str, An
 
 
 def helper_for(helper_id: str) -> Helper | None:
-    """Catalog facts of an agent id, None for direct local models."""
+    """Catalog facts of an agent id, None for server models."""
     facts = plugin_ai.HELPERS.get(helper_id)
     if facts is None:
         return None
@@ -244,9 +298,9 @@ def helper_states(
     env: dict[str, str] | None = None,
     probe_local: bool = True,
 ) -> list[dict[str, Any]]:
-    """Every installed agent and loopback model server model on this PC, in the one order the list,
+    """Every installed agent and loopback model server model, in the one order the list,
     Automatic and the sender share (``plugin_ai.automatic_order``): llama-server / LM Studio,
-    then Ollama, AI agents last. ``local`` is ``is_local_helper`` (by id: never Ollama)."""
+    then Ollama, AI agents last. ``local`` is ``is_local_helper`` (an ordering tier, no promise)."""
     out: list[dict[str, Any]] = []
     for h in plugin_ai.automatic_order(plugin_ai.helpers(home=home, env=env, probe_local=probe_local,
                                                          app="Earth Radio Map")):
@@ -260,17 +314,17 @@ def choose_helper(preferred: str = "", states: list[dict[str, Any]] | None = Non
     """The id of the helper Ask AI uses (the UI shows it, the sender asks it).
 
     A chosen helper is used only when it is ready: one that is not (an agent not signed in,
-    Ollama not running, a local model offline, a legacy ``pi:<provider>/<model>`` choice) gives
-    ``None``, never another helper (``plugin_ai.choose_helper``). Automatic (no choice): the first
-    ready helper in the "local first" order (``plugin_ai.automatic_helper``: llama-server /
-    LM Studio, then Ollama, AI agents last), the order helper_states() lists them in.
+    a model server not running, a legacy ``pi:<provider>/<model>`` choice) gives ``None``, never
+    another helper (``plugin_ai.choose_helper``). Automatic (no choice): the first ready helper in
+    the "model servers first" order (``plugin_ai.automatic_helper``: llama-server / LM Studio, then
+    Ollama, AI agents last), the order helper_states() lists them in.
     """
     states = helper_states() if states is None else states
     pref = (preferred or "").strip()
     found = [s for s in states if isinstance(s, dict) and isinstance(s.get("id"), str)]
     if pref:
-        # Legacy persisted pi:<provider>/<model> entries were local-only in <= 0.7.7: no such
-        # helper exists any more, so this is None as well (never another helper).
+        # Legacy persisted pi:<provider>/<model> entries (<= 0.7.7): no such helper exists any
+        # more, so this is None as well (never another helper).
         return plugin_ai.choose_helper(pref, found=found)
     best = plugin_ai.automatic_helper(found)
     return best.get("id") if best is not None else None
@@ -312,7 +366,7 @@ class AskRunner:
                 self._cancelled_idle_at = self._clock()
 
     def release(self, keep: str | None = None) -> list[str]:
-        """Unload local models an Ask loaded itself."""
+        """Unload server models an Ask loaded itself."""
         return [] if self._busy else plugin_ai.release_local(keep)
 
     @contextlib.contextmanager
@@ -345,9 +399,15 @@ class AskRunner:
         task: str,
         web: bool = False,
         result_of: Callable[[str], object] | None = None,
-        require_local: bool = False,
+        approved: tuple[str, ...] | list[str] | None = None,
     ) -> str:
-        """Run one Ask and return raw answer text (raises AskError on failure/cancel)."""
+        """Run one Ask and return raw answer text (raises AskError on failure/cancel).
+
+        approved: for private data (saved favorites), the helper ids the user explicitly approved for
+        it; any other helper raises AskError(NOT_APPROVED_ERROR) before anything is sent. None: no such
+        limit (the question the user typed, sent with a click that names the destination)."""
+        if approved is not None and helper_id not in set(approved):
+            raise AskError(NOT_APPROVED_ERROR)
         with self.session() as cancel:
             if cancel.is_set():
                 raise AskError("cancelled")
@@ -371,7 +431,6 @@ class AskRunner:
                     web=web and can_search_web(helper_id),
                     cancel=cancel,
                     result_of=checked,
-                    require_local=bool(require_local),
                 )
             except AskError:
                 raise
@@ -895,7 +954,7 @@ def ask_radio_ai(
     catalog_hint: list[str] | None = None,
     web: bool = False,
     typed_only: bool = False,
-    require_local: bool = False,
+    approved: tuple[str, ...] | None = None,
 ) -> RadioAiAnswer:
     """Build prompt, execute through ``AskRunner``, and parse into a safe ``RadioAiAnswer``."""
     cat = category if category in ASK_CATEGORIES else "topics"
@@ -913,6 +972,6 @@ def ask_radio_ai(
         None,
         task=f"ask-{cat}",
         web=web,
-        require_local=require_local,
+        approved=approved,
     )
     return parse_ai_response(raw)

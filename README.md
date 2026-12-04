@@ -22,12 +22,12 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - **Programme…** shows the station's programme guide where one is known (205 stations of ten providers on six continents, see *Programme guides* below, plus AzuraCast stations that publish a schedule): day chips (today and up to a week ahead), a **Now** card with progress, earlier programmes on request, and every upcoming programme with a two-line description (click for all) and a clock button that schedules a start at its beginning (click again to remove it). **Stop when the programme ends** (off by default) gives such a start the programme's length as its stop time. **Refresh** loads the guide again; stations without a guide keep **Schedule a start…** and **Open website**. The source line (“Programme data: ARD (WDR)”) is always shown.
   - **Settings › Programme guides & stations**: one row per continent with its station count, how many have a programme guide, when it was updated (or “Update available” after **Check for updates**), a switch for that continent's guides and **Update** (progress and Cancel), plus **Update all**. An update downloads the developer-signed guide list of that continent and reloads its stations from Radio Browser (see *Guide list updates* below). The maintainer tools are in `tools/guides/` (`mkguides.py` splits the registry by continent, `sign-guides.sh` signs the index).
 - **Ask AI (`Ctrl+0`)**:
-  - Built on the shared `plugin_ai.py` runner (vendored) supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and the loopback model servers **llama-server** and **LM Studio** (free, local) and **Ollama** (not counted as local: Ollama can forward a question to a cloud model, so Earth Radio Map does not promise that it stays on this PC).
+  - Built on the shared `plugin_ai.py` runner (vendored) supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and the loopback model servers **llama-server**, **LM Studio** and **Ollama**. Earth Radio Map makes no promise where a question ends up: every helper may pass it on (an agent to its provider, a model server or anything behind its port to a cloud model), and the app cannot check that. So before you send, the Ask AI page always shows where the question goes (the helper, and for a model server its address, e.g. “llama-server · gemma at 127.0.0.1:8080”) and the warning “<helper> may pass your question on to other services (for example a cloud model); Earth Radio Map cannot check this.” This notice cannot be dismissed and does not depend on the token usage hint (`radio/ask_ai.py` → `destination()`, `forwarding_warning()`; **Settings › AI** shows the same under the helper).
   - Five modes: **Topics scout**, **Station finder**, **Now playing** (automatically attaches sanitized active station, ICY song, or on-demand episode context), **Listening briefing** and **Programme & schedule**.
   - **Programme & schedule** answers “What's on Deutschlandfunk tomorrow evening?”, “Science programmes this week”, “Start WDR 5 tomorrow at 7 for an hour”, “Jeden Werktag um halb sieben Deutschlandfunk”, “Show my scheduled starts”, “Move the Deutschlandfunk start to 9” or “Delete tomorrow's start” (German and English, other languages through the AI). The AI only turns the request into a small checked form (station names, days copied from a 14-day calendar it is given, times, repeat, keywords); the app finds the programmes in the guides itself. A start, change or deletion is never saved by the answer: the card first shows the action and every affected start (time, stop time, days, station) with **Confirm** and **Cancel**, and only **Confirm** writes the schedule (`radio/programme_ai.py` → `confirm_answer()`), then offers **Undo**; **Cancel** saves nothing, and a start changed in the meantime is left alone: Confirm re-reads the schedule, compares every shown start and writes in one locked step (`ScheduleStore.update_if_unchanged()` / `delete_if_unchanged()`), so a deletion of several starts is applied completely or not at all. Values it had to assume are marked (e.g. “today at 7” said at 14:00 → 19:00). Without an AI helper (the Ask AI tab then shows only with **Settings › AI › Ask AI: Always on**; on **Automatic** it appears once a helper is ready), or when the helper's answer is unusable after one retry, built-in German and English rules understand the request. Search results are grouped by day with **Schedule** (with Undo), **Programme…** and, while on air, **Play now**. With more than 30 hits the AI may rank at most 40 of them (it sees only ids, times, titles and short descriptions marked as untrusted data, and returns ids).
   - Strictly plain-text answers with clickable **Topic Search** and **Station Filter** action chips validated against allowlists — zero URLs are ever accepted from AI output.
-  - Switch directly between **Automatic**, local LLMs, Ollama models and installed CLI agents right in the Ask AI header (synced with **Settings › AI**), with quick entry points from the bottom transport bar (`✨` when playing) and Topic Search (`✨ Ask AI`), plus a closable token usage hint (hidden automatically for llama-server and LM Studio; Ollama gets a hint that it may forward a question to a cloud model).
-  - One order everywhere, local first (`radio/ask_ai.py` → `helper_states()` / `choose_helper()`, `plugin_ai.py` → `automatic_order()`): llama-server and LM Studio, then Ollama, AI agents last. The drop-downs list helpers in that order, and **Automatic** (shown and asked alike) is the first ready one. A helper you chose that is not ready (an agent not signed in, Ollama not running, a local model offline) is an error, never replaced by another helper.
+  - Switch directly between **Automatic**, model server models (llama-server, LM Studio, Ollama) and installed CLI agents right in the Ask AI header (synced with **Settings › AI**), with quick entry points from the bottom transport bar (`✨` when playing) and Topic Search (`✨ Ask AI`) (both only open the page; nothing is sent before you click Ask), plus a closable token usage hint for AI agents (their plan limits or API tokens; llama-server and LM Studio use no API tokens of an online service).
+  - One order everywhere, model servers first (`radio/ask_ai.py` → `helper_states()` / `choose_helper()`, `plugin_ai.py` → `automatic_order()`): llama-server and LM Studio, then Ollama, AI agents last — an order only, no promise. The drop-downs list helpers in that order, and **Automatic** (shown and asked alike) is the first ready one. A helper you chose that is not ready (an agent not signed in, a model server not running) is never replaced by another helper: the other Ask AI modes show it as an error naming that helper, and **Programme & schedule** understands the request with the built-in rules instead (nothing is sent).
 - **Maprisma Radio Core**:
   - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
   - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`), plus station sorting (**Popular**, **Bitrate**, **A–Z**, **Nearest**) and **HD** (≥128 kbps) / exact **GPS** filters.
@@ -244,7 +244,7 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   **Import favorites from Maprisma Radio** (Settings or the Favorites ⋮ menu), Hyprland's rounding (`hyprctl getoption decoration:rounding -j`, else the Lua
   config read-only, own regular file, 256 KiB cap) and Omarchy's theme colours. For Ask AI's helper list
   (`plugin_ai.py` → `helpers()`): `~/.pi/agent/settings.json` and `~/.hermes/config.yaml` (only the default
-  model name, for the helper's label; own regular files), `/proc/net/tcp` and `tcp6` (who listens on the local LLM ports), and whether
+  model name, for the helper's label; own regular files), `/proc/net/tcp` and `tcp6` (who listens on the model server ports), and whether
   an agent's sign-in file exists (never its contents).
 - **Outbound hosts** (every request through `radio/net.py` → `fetch()`, see *Network & attribution*; nothing
   runs in the background): Radio Browser mirrors, the Topic Search providers and the map tile servers as before,
@@ -294,23 +294,24 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     calendar, up to 60 public guide-registry station names for your system locale (saved favorites and custom nicknames
     are off by default; see *Saved favorites and AI* below) and, only to rank more than
     30 hits, up to 40 programme lines from the guides (marked as untrusted data; limited to named or locale-country
-    stations unless favorites sharing is on); never files or paths. Unless saved favorites are shared with a local
-    model server, a request names stations through the public guide registry alone (a nickname, typed or as part of
+    stations unless favorites sharing is on); never files or paths. Unless you approved the asked helper for saved
+    favorites, a request names stations through the public guide registry alone (a nickname, typed or as part of
     a word, names no station) and a search without a named station covers your locale's country only, not your
-    favorites or their countries (`radio/programme_ai.py` → `ask_station_inputs()`). Local LLM servers get the answer form as a JSON
+    favorites or their countries (`radio/programme_ai.py` → `ask_station_inputs()`). Model servers get the answer form as a JSON
     schema (`response_format` for llama-server and LM Studio, `format` for Ollama, temperature 0). The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
-  - **Saved favorites and AI** (one rule): saved favorite names and custom nicknames only ever go to a **local
-    model server** that the plugin itself talks to over loopback HTTP (llama-server or LM Studio; see *Local
-    LLMs* below), and only after you confirm **Include saved favorites** for that server. Ollama and AI agents
-    (Claude Code, Codex, Hermes, pi and every other one) never get them, whatever model they are set up with: the
-    plugin cannot pin an agent's final endpoint, and Ollama's chat request names the model only while Ollama can
-    forward it to a cloud model, so neither counts as local (`plugin_ai.py` → `is_local()`: `llama:` and
-    `lmstudio:` ids only) and the option is greyed out with a short explanation while one is chosen (a consent saved
-    for Ollama by 0.7.10 or earlier no longer counts). Requests with favorites are sent with `require_local=True`,
-    which `plugin_ai.py` → `ask()` refuses for every agent and Ollama id before anything runs
-    (`radio/programme_ai.py` → `run_programme_ask()` forces it whenever favorites are included); switching to another
-    helper clears the consent.
+  - **Saved favorites and AI** (one rule): saved favorite names and custom nicknames only go to a helper you
+    approved for them, by its id: **Include saved favorites** (Ask AI composer in Programme & schedule, or
+    **Settings › AI**) first asks “Send saved favorites to <destination>?”, naming the helper and, for a model
+    server, its address, with the forwarding warning above; nothing is sent before you accept. There is no
+    locality test: an agent, Ollama, llama-server and LM Studio are all asked the same way, because the app
+    cannot check where any of them passes the data on. The approval is stored for that one helper
+    (`ai_share_favorites_helper` = `<id>|approved`), choosing another helper clears it, and switching the option off
+    takes it back. An approval saved by 0.7.10 or earlier (`<id>|local`, given because the helper counted as
+    local) no longer counts: you are asked again. Requests with favorites carry `approved=(<id>,)`, and
+    `radio/ask_ai.py` → `AskRunner.run()` refuses any other helper before anything is sent
+    (`radio/programme_ai.py` → `run_programme_ask()` sets an empty approval whenever favorites are included
+    without one; the built-in rules answer instead).
   - `ssh-keygen -Y verify` (`radio/guides.py` → `verify_signature()`), only after you click Check / Update in
     *Programme guides & stations*: fixed argv (no shell), the index on stdin, the signature and a one-line
     allowed-signers file in a private temporary folder, `PATH=/usr/bin:/bin`, 10 s; its output is not read,
@@ -332,22 +333,21 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   one 3 s deadline and is closed with every open connection on Stop, next station, error, reconnect, the end of an
   episode and quit. Its upstream requests follow the
   policy described under “Audio streams” above.
-- **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when Settings opens
+- **Model servers** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when Settings opens
   and on the Ask AI page's ↻ button, the plugin asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and 1234
   (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only when
   every socket listening on it belongs to you or to a system service; plain loopback HTTP on its own socket to
   `127.0.0.1` / `::1` (no proxy variables, no redirects followed: any 3xx is an error), one deadline per request
   and a 1 MiB reply cap. Each question is exactly one request (`_ask_server()`): a 503 (“still loading”), a refused
-  answer schema or any other failure is an error, never a second or weaker request. Only llama-server and LM Studio
-  count as local. Ollama does not: its chat request names the model only, and Ollama can forward a question to a
-  cloud model, so Earth Radio Map does not promise that a question to Ollama stays on this PC. As a best-effort
-  extra, Ollama's known cloud models (`…-cloud` / `:cloud`, or listed with `remote_host`) are not listed, and an
+  answer schema or any other failure is an error, never a second or weaker request. The ownership check is no
+  promise where a question ends up: the server (or a proxy listening on its port) may pass it on, which is why the
+  Ask AI page always names the destination and shows the forwarding warning. As a best-effort extra, Ollama's known cloud models (`…-cloud` / `:cloud`, or listed with `remote_host`) are not listed, and an
   ask to one is refused (`_ask_server()` checks the model list first). When the app quits (Ctrl+Q, `--quit`, MPRIS Quit, a
   stop signal; hiding the window keeps it), a model that one of its own questions loaded is unloaded again (llama-server `POST /models/unload`, Ollama `keep_alive: 0`), never another one.
 - **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a llama-server model whose server is
   not running, `systemctl --user start --no-block llama-server.service` (port 8080), only when that user unit
-  exists. `ollama.service` is never started for a question (Ollama that is down is the error “Ollama is not
-  running”). Nothing else is started, and a unit is never stopped.
+  exists. `ollama.service` is never started for a question (a chosen Ollama model that is down is an error naming
+  it). Nothing else is started, and a unit is never stopped.
 - **Service management for scheduled starts** (`radio/schedules.py` → `TimerSync`, units in
   `$XDG_CONFIG_HOME/systemd/user/`, written atomically, 0644): before writing, replacing, disabling or removing
   either file, `TimerSync.sync()` verifies ownership of both paths (regular file owned by the current user, never a

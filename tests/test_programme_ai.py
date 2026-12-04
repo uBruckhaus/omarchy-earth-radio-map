@@ -82,11 +82,11 @@ class FakeRunner:
     def __init__(self, answers):
         self.answers = list(answers)
         self.calls = []
-        self.require_locals = []
+        self.approvals = []
 
-    def run(self, helper_id, prompt, schema=None, *, task, web=False, result_of=None, require_local=False):
+    def run(self, helper_id, prompt, schema=None, *, task, web=False, result_of=None, approved=None):
         self.calls.append((helper_id, prompt, schema, task))
-        self.require_locals.append(bool(require_local))
+        self.approvals.append(approved)
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
@@ -780,12 +780,8 @@ class PrivacyAndConsentTest(unittest.TestCase):
             on_set_share_favorites=fav_events.append,
         )
         cloud = {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True}
-        local = {"id": "llama:qwen2.5", "name": "Local LLM · qwen2.5", "kind": "local", "tokens": "free", "ready": True}
-        # A stale/forged dict that claims an agent is local is still an agent (decided by id only)
-        pi_claims_local = {"id": "pi", "name": "pi", "kind": "local", "tokens": "free", "local": True, "ready": True}
-        # Ollama is never local (0.7.11: it can forward a question to a cloud model), whatever its dict says
-        ollama_claims_local = {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "local",
-                               "tokens": "free", "local": True, "ready": True}
+        local = {"id": "llama:qwen2.5", "name": "llama-server · qwen2.5", "kind": "local", "tokens": "free", "ready": True}
+        ollama = {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "ollama", "tokens": "plan", "ready": True}
         view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
         view.open_with("programme")
 
@@ -794,32 +790,34 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertFalse(view._share_fav_chk.get_active())
         self.assertFalse(view._fav_confirm_banner.get_visible())
 
-        # With an AI agent active, "Include saved favorites" is greyed out with the explanation and refused
-        for agent in (cloud, pi_claims_local, ollama_claims_local):
-            view.set_helper_state(agent, helpers=[agent, local], token_hint_enabled=True)
-            self.assertTrue(view._share_fav_chk.get_visible())
-            self.assertFalse(view._share_fav_chk.get_sensitive())
-            self.assertIn("never to Ollama or AI agents", view._share_fav_chk.get_tooltip_text())
+        # Every helper: the destination and the forwarding warning are always shown (token hint on or off);
+        # "Include saved favorites" can be approved for any helper, only after a confirmation naming it
+        for helper, where in ((cloud, "Claude Code"), (local, "llama-server · qwen2.5 at 127.0.0.1:8080"),
+                              (ollama, "Ollama · llama3.2 at 127.0.0.1:11434")):
+            for hint in (True, False):
+                view.set_helper_state(helper, helpers=[cloud, local, ollama], token_hint_enabled=hint)
+                self.assertTrue(view._dest_card.get_visible())
+                self.assertIn(where, view._dest_lbl.get_text())
+                self.assertIn("may pass your question on to other services", view._forward_lbl.get_text())
+                self.assertNotIn("Local", view._helper_pill.get_text())
+            view._close_token_hint(forever=False)
+            self.assertTrue(view._dest_card.get_visible())            # dismissing the token hint keeps it
+            view.reset_session_token_hint()
+            self.assertTrue(view._share_fav_chk.get_sensitive())
             view._share_fav_chk.set_active(True)
             self.assertFalse(view._share_fav_chk.get_active())
-            self.assertFalse(view._fav_confirm_banner.get_visible())
-            view._on_fav_confirm_accept()
-            self.assertFalse(view._share_fav_chk.get_active())
+            self.assertTrue(view._fav_confirm_banner.get_visible())
+            self.assertIn(where, view._fav_confirm_title.get_text())
+            self.assertIn("may pass your question on to other services", view._fav_confirm_body.get_text())
+            view._on_fav_confirm_cancel()
         self.assertEqual(fav_events, [])
 
-        # A local model server: it must ask first, naming the server
+        # Switching helpers dismisses a stale confirmation banner
         view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
-        self.assertTrue(view._share_fav_chk.get_sensitive())
         view._share_fav_chk.set_active(True)
-        self.assertFalse(view._share_fav_chk.get_active())
         self.assertTrue(view._fav_confirm_banner.get_visible())
-        self.assertIn("qwen2.5", view._fav_confirm_title.get_text())
-        self.assertEqual(fav_events, [])
-
-        # Switching to an agent dismisses the stale confirmation banner
         view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
         self.assertFalse(view._fav_confirm_banner.get_visible())
-        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
 
         # Ask again and cancel -> remains off
         view._share_fav_chk.set_active(True)
@@ -829,17 +827,10 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertFalse(view._share_fav_chk.get_active())
         self.assertEqual(fav_events, [])
 
-        # Ask again and accept -> turns on
+        # Ask again and accept -> turns on (for this agent: approval, not locality)
         view._share_fav_chk.set_active(True)
         view._on_fav_confirm_accept()
         self.assertFalse(view._fav_confirm_banner.get_visible())
-        self.assertTrue(view._share_fav_chk.get_active())
-        self.assertEqual(fav_events, [True])
-
-        # A bare helper switch to an agent never shows the box ticked (masked with "local")
-        view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
-        self.assertFalse(view._share_fav_chk.get_active())
-        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
         self.assertTrue(view._share_fav_chk.get_active())
         self.assertEqual(fav_events, [True])
 
@@ -851,7 +842,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertFalse(view._context_card.get_visible())
         self.assertFalse(view._share_fav_chk.get_sensitive())
 
-        # SettingsPage: only a local model server can get saved favorites, after confirming
+        # SettingsPage: any helper can be approved, after a confirmation naming the destination + warning
         settings_changes: list[tuple[str, object]] = []
         sp = SettingsPage(
             settings={"ai_share_favorites": False, "ai_typed_only": False},
@@ -867,28 +858,23 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertFalse(sp._ai_fav_confirm_box.get_visible())
         self.assertEqual(settings_changes, [])
 
-        # An AI agent active (even a dict claiming to be local): greyed out, never offered, consent stays off
-        for agent in (cloud, pi_claims_local, ollama_claims_local):
+        for helper in (cloud, ollama, local):
             sp.set_ai_state(
-                helpers=[agent, local], loading=False, ai_enabled=None, current_helper=agent["id"],
-                token_hint=True, typed_only=False, share_favorites=True, active_helper=agent,
+                helpers=[cloud, local, ollama], loading=False, ai_enabled=None, current_helper=helper["id"],
+                token_hint=False, typed_only=False, share_favorites=False, active_helper=helper,
             )
-            self.assertFalse(sp._ai_share_fav_sw.get_sensitive())
-            self.assertFalse(sp._ai_share_fav_sw.get_active())
+            self.assertTrue(sp._ai_dest_lbl.get_visible())
+            self.assertIn("may pass your question on to other services", sp._ai_dest_lbl.get_text())
+            self.assertTrue(sp._ai_share_fav_sw.get_sensitive())
             sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
-            self.assertFalse(sp._ai_fav_confirm_box.get_visible())
-            sp._accept_ai_share_fav()
-            self.assertFalse(sp._ai_share_fav_sw.get_active())
+            self.assertTrue(sp._ai_fav_confirm_box.get_visible())
+            self.assertIn("may pass your question on to other services", sp._ai_fav_confirm_body.get_text())
+            sp._cancel_ai_share_fav()
         self.assertEqual(settings_changes, [])
 
-        # Local model server: confirmation names it, then switching to an agent dismisses the stale box
-        sp.set_ai_state(
-            helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="llama:qwen2.5",
-            token_hint=True, typed_only=False, share_favorites=False, active_helper=local,
-        )
-        self.assertTrue(sp._ai_share_fav_sw.get_sensitive())
+        # The confirmation names the server and its address; switching helpers dismisses a stale box
         sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
-        self.assertTrue(sp._ai_fav_confirm_box.get_visible())
+        self.assertIn("llama-server · qwen2.5 at 127.0.0.1:8080", sp._ai_fav_confirm_title.get_text())
         sp.set_ai_state(
             helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="claude",
             token_hint=True, typed_only=False, share_favorites=False, active_helper=cloud,
@@ -898,11 +884,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
             helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="llama:qwen2.5",
             token_hint=True, typed_only=False, share_favorites=False, active_helper=local,
         )
-
-        # Re-open for local helper and accept
         sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
-        self.assertIn("qwen2.5", sp._ai_fav_confirm_title.get_text())
-        self.assertIn("local", sp._ai_fav_confirm_body.get_text().lower())
         sp._accept_ai_share_fav()
         self.assertFalse(sp._ai_fav_confirm_box.get_visible())
         self.assertTrue(sp._ai_share_fav_sw.get_active())
@@ -945,60 +927,51 @@ class PrivacyAndConsentTest(unittest.TestCase):
             app._ask_runner = type("_R", (), {"busy": False})()
             app._active_view_id = "atlas"
 
-            # Confirm for a local llama-server model (bound to its ID)
+            # Approval for this helper (bound to its id; no locality test)
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "llama:qwen2.5|local")
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "llama:qwen2.5|approved")
             self.assertTrue(app._effective_share_favorites())
 
-            # Simulate restart where the local server is offline and Automatic picks a cloud agent: consent cleared
+            # Restart where that server is down and Automatic picks an agent: the approval is cleared
             app._ai_helpers = []
             self.assertFalse(app._effective_share_favorites())
             app._on_ai_helpers_loaded([
                 {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True},
-                {"id": "llama:qwen2.5", "name": "Local LLM · qwen2.5", "kind": "local", "tokens": "free", "ready": False},
+                {"id": "llama:qwen2.5", "name": "llama-server · qwen2.5", "kind": "local", "tokens": "free", "ready": False},
             ])
             self.assertFalse(app._effective_share_favorites())
             self.assertIs(app.settings_store.get("ai_share_favorites"), False)
             self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")
 
-            # Agents can never be given consent: claude, and pi even when a stale dict claims it is local
+            # Any helper can be approved explicitly (an agent, Ollama), each by its own id
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertIs(app.settings_store.get("ai_share_favorites"), False)
-            self.assertFalse(app._effective_share_favorites())
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "claude|approved")
+            self.assertTrue(app._effective_share_favorites())
             app._ai_helpers = [
-                {"id": "pi", "name": "pi", "kind": "local", "tokens": "free", "local": True, "ready": True},
-            ]
-            app.settings_store.update({"ai_helper": "pi"})
-            app._on_setting_changed("ai_share_favorites", True)
-            self.assertIs(app.settings_store.get("ai_share_favorites"), False)
-            self.assertEqual(app._helper_consent_key(app._ai_helpers[0]), "")
-
-            # Ollama is never local (0.7.11), even when the only helper and a stale dict claims it: no consent
-            app._ai_helpers = [
-                {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "local", "tokens": "free",
-                 "local": True, "ready": True},
+                {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "ollama", "tokens": "plan", "ready": True},
             ]
             app.settings_store.update({"ai_helper": "ollama:llama3.2"})
+            self.assertFalse(app._effective_share_favorites())        # claude's approval is not Ollama's
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertIs(app.settings_store.get("ai_share_favorites"), False)
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "ollama:llama3.2|approved")
+            self.assertTrue(app._effective_share_favorites())
+            app._on_setting_changed("ai_share_favorites", False)       # revocable
             self.assertFalse(app._effective_share_favorites())
-            self.assertEqual(app._helper_consent_key(app._ai_helpers[0]), "")
-            app.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": "ollama:llama3.2|local"})
-            self.assertFalse(app._effective_share_favorites())      # a consent saved by <= 0.7.10 for Ollama
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")
 
-            # A consent saved by <= 0.7.7 for a cloud agent or pi is ignored and cleared
-            for legacy in ("claude|cloud", "pi|local", "hermes|local"):
+            # Consents saved by <= 0.7.10 (given because a helper counted as "local") never carry over
+            app._ai_helpers = [
+                {"id": "llama:qwen2.5", "name": "llama-server · qwen2.5", "kind": "local", "tokens": "free", "ready": True},
+            ]
+            app.settings_store.update({"ai_helper": "llama:qwen2.5"})
+            for legacy in ("llama:qwen2.5|local", "ollama:llama3.2|local", "claude|cloud", "pi|local", "llama:qwen2.5"):
                 app.settings_store.update({"ai_share_favorites": True, "ai_share_favorites_helper": legacy})
-                self.assertFalse(app._effective_share_favorites())
+                self.assertFalse(app._effective_share_favorites(), legacy)
                 app._reconcile_favorites_consent()
                 self.assertIs(app.settings_store.get("ai_share_favorites"), False)
 
-            # Switching from the confirmed local server to an agent clears consent
-            app._ai_helpers = [
-                {"id": "llama:qwen2.5", "name": "Local LLM · qwen2.5", "kind": "local", "tokens": "free", "ready": True},
-                {"id": "grok", "name": "Grok", "kind": "agent", "tokens": "plan", "ready": True},
-            ]
-            app.settings_store.update({"ai_helper": "llama:qwen2.5"})
+            # Switching from the approved helper to another one clears the approval
+            app._ai_helpers.append({"id": "grok", "name": "Grok", "kind": "agent", "tokens": "plan", "ready": True})
             app._on_setting_changed("ai_share_favorites", True)
             self.assertTrue(app._effective_share_favorites())
             app._on_setting_changed("ai_helper", "grok")
@@ -1059,84 +1032,26 @@ class PrivacyAndConsentTest(unittest.TestCase):
             self.assertEqual(ctx_pub["station"]["name"], "Deutschlandfunk")
             self.assertNotIn("Kitchen DLF", json.dumps(ctx_pub))
 
-    def test_require_local_enforces_direct_loopback_servers_only(self):
-        """Only direct loopback llama-server / LM Studio models are local; Ollama (it can forward a question to a
-        cloud model) and all CLI agents (pi, hermes, claude) fail closed under require_local=True."""
+    def test_favorites_go_only_to_the_approved_helper(self):
+        """No locality test: with saved favorites included, pass 1 (+ its re-ask) and pass-2 ranking send only
+        to the helper id the user approved (any kind of helper); any other helper is refused before anything
+        is sent and the rules answer; favorites included without an approval reach nobody."""
         from unittest import mock
         import plugin_ai
-        from radio.ask_ai import AskError, AskRunner, LOCAL_DRIFT_ERROR
+        from radio.ask_ai import NOT_APPROVED_ERROR, AskRunner
 
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
-            pi_dir = home / ".pi" / "agent"
-            pi_dir.mkdir(parents=True)
-            (pi_dir / "models.json").write_text(json.dumps({
-                "providers": {
-                    "local": {
-                        "baseUrl": "http://127.0.0.1:11434/v1",
-                        "models": [{"id": "qwen2.5"}],
-                    },
-                },
-            }), encoding="utf-8")
-            (pi_dir / "settings.json").write_text(json.dumps({
-                "defaultProvider": "local",
-                "defaultModel": "qwen2.5",
-            }), encoding="utf-8")
-            hermes_dir = home / ".hermes"
-            hermes_dir.mkdir(parents=True)
-            (hermes_dir / "config.yaml").write_text(
-                "model:\n  default: qwen2.5\n  provider: ollama\nproviders:\n  ollama:\n    api: http://127.0.0.1:11434/v1\n",
-                encoding="utf-8",
-            )
+            sent: list[tuple[str, str]] = []
 
-            # Even with loopback configs on disk, neither pi nor hermes is classified as local
-            self.assertFalse(plugin_ai.is_local("pi", home=str(home)))
-            self.assertFalse(plugin_ai.is_local("pi:local/qwen2.5", home=str(home)))
-            self.assertFalse(plugin_ai.is_local("hermes", home=str(home)))
-            self.assertFalse(plugin_ai.is_local("ollama:qwen2.5", home=str(home)))
-            self.assertTrue(plugin_ai.is_local("llama:qwen2.5", home=str(home)))
-            self.assertTrue(plugin_ai.is_local("lmstudio:qwen2.5", home=str(home)))
+            def fake_ask(helper_id, prompt, **kw):
+                sent.append((helper_id, prompt))
+                if len(sent) == 1:
+                    return "not valid json"
+                return json.dumps({"intent": "search_programmes", "stations": ["Deutschlandfunk"],
+                                   "day_from": "2026-12-02", "day_to": "2026-12-02"})
 
-            def fake_find(cmd, **_kw):
-                return f"/usr/bin/{cmd}" if cmd in ("pi", "hermes") else None
-
-            with mock.patch.object(plugin_ai, "find_command", side_effect=fake_find):
-                found = plugin_ai.helpers(home=str(home), env={"PATH": "/usr/bin"}, probe_local=False)
-            self.assertEqual(sorted(h.id for h in found), ["hermes", "pi"])
-            self.assertTrue(all(h.tokens == "plan" for h in found))
-
-            def ask_in_home(helper_id, prompt, **kw):
-                return plugin_ai.ask(helper_id, prompt, home=str(home), **kw)
-
-            runner = AskRunner(ask=ask_in_home)
-
-            # Every CLI agent (pi, pi:*, hermes, claude) unconditionally aborts under require_local=True without spawning
-            with (
-                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/fake"),
-                mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("must never spawn CLI agent under require_local")),
-            ):
-                for hid in ("pi", "pi:local/qwen2.5", "hermes", "claude"):
-                    with self.assertRaises(plugin_ai.AskError) as direct_err:
-                        plugin_ai.ask(hid, "hello", plugin="test", task="t", home=str(home), require_local=True)
-                    self.assertEqual(str(direct_err.exception), LOCAL_DRIFT_ERROR, msg=hid)
-                    with self.assertRaises(AskError) as runner_err:
-                        runner.run(hid, "hello", None, task="ask-topics", require_local=True)
-                    self.assertEqual(str(runner_err.exception), LOCAL_DRIFT_ERROR, msg=hid)
-
-            # Ollama is refused under require_local=True before anything is sent (no model list, no chat)
-            with (
-                mock.patch.object(plugin_ai, "local_http", side_effect=AssertionError("must never contact Ollama")),
-                mock.patch.object(plugin_ai, "_ask_server", side_effect=AssertionError("must never ask Ollama")),
-            ):
-                with self.assertRaises(plugin_ai.AskError) as ollama_err:
-                    plugin_ai.ask("ollama:qwen2.5", "hello", plugin="test", task="t", home=str(home),
-                                  require_local=True)
-                self.assertEqual(str(ollama_err.exception), LOCAL_DRIFT_ERROR)
-                with self.assertRaises(AskError) as ollama_runner_err:
-                    runner.run("ollama:qwen2.5", "hello", None, task="ask-topics", require_local=True)
-                self.assertEqual(str(ollama_runner_err.exception), LOCAL_DRIFT_ERROR)
-
-            # Programme Pass-1 + Pass-2 ranking both enforce require_local=True across retries and fall back cleanly
+            runner = AskRunner(ask=fake_ask)
             clock_val = epoch("2026-12-02T14:30:00Z")
             fetch = FakeFetch({"d210/0/20261202_PI.xml": fixture("spi_PI_dlf_20261202.xml")})
             service = ProgrammeService(REG, home / "c.json", fetch, clock=lambda: clock_val, zone=lambda: BERLIN)
@@ -1144,34 +1059,22 @@ class PrivacyAndConsentTest(unittest.TestCase):
             fav_nick = DLF.with_custom_name("Mom's Secret Kitchen Radio")
             resolver = pai.StationResolver(REG, [[fav_nick, WDR5]])
             index = StationIndex(resolver.index_entries([fav_nick]))
+            ctx = pai.AskContext(
+                now=dt.datetime.fromtimestamp(clock_val, BERLIN), index=index, store=store, service=service,
+                station_lookup=resolver.lookup, station_key_of=resolver.key_of, favorites_keys=["dlf"],
+                countries=["DE"], known_names=["Mom's Secret Kitchen Radio"], runner=runner, helper_id="pi",
+                typed_only=False, include_favorites=True, locale_countries=["DE"], approved=("llama:qwen2.5",))
 
-            with (
-                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/pi"),
-                mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("must never spawn CLI agent")),
-            ):
-                ctx = pai.AskContext(
-                    now=dt.datetime.fromtimestamp(clock_val, BERLIN),
-                    index=index,
-                    store=store,
-                    service=service,
-                    station_lookup=resolver.lookup,
-                    station_key_of=resolver.key_of,
-                    favorites_keys=["dlf"],
-                    countries=["DE"],
-                    known_names=["Mom's Secret Kitchen Radio"],
-                    runner=runner,
-                    helper_id="pi",
-                    typed_only=False,
-                    include_favorites=True,
-                    locale_countries=["DE"],
-                    require_local=True,
-                )
-                ans = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?", ctx)
-                self.assertTrue(ans.interp.used_rules)
-                self.assertEqual(ans.interp.ai_note, LOCAL_DRIFT_ERROR)
-                self.assertTrue(ans.local_drifted)
+            with mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("must never spawn")):
+                # approved for another helper, or no approval at all: nothing is sent
+                for approved in (("llama:qwen2.5",), (), None):
+                    ans = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?", replace(ctx, approved=approved))
+                    self.assertTrue(ans.interp.used_rules)
+                    self.assertEqual(ans.interp.ai_note, NOT_APPROVED_ERROR)
+                    self.assertTrue(ans.not_approved)
+                self.assertEqual(sent, [])
 
-                drift_hits: list[bool] = []
+                refused: list[bool] = []
                 hits = [
                     pai.ProgrammeHit(
                         ProgrammeItem(f"id{i}", "", 1796238000 + i * 60, 1796238000 + i * 60 + 1800,
@@ -1180,64 +1083,20 @@ class PrivacyAndConsentTest(unittest.TestCase):
                     )
                     for i in range(40)
                 ]
-                ranked = pai.rank_hits(
-                    runner, "pi", "jazz", hits, BERLIN, "en",
-                    require_local=True, on_local_drift=lambda: drift_hits.append(True),
-                )
-                self.assertEqual(ranked, 0)
-                self.assertEqual(drift_hits, [True])
+                self.assertEqual(pai.rank_hits(runner, "pi", "jazz", hits, BERLIN, "en", approved=("claude",),
+                                               on_not_approved=lambda: refused.append(True)), 0)
+                self.assertEqual(refused, [True])
+                self.assertEqual(sent, [])
 
-            # Direct loopback server (llama:qwen2.5) runs strictly via _ask_server; an unusable (invalid JSON)
-            # answer gets one re-ask, a new question (a server failure would be an error, no retry)
-            server_calls: list[tuple[str, str]] = []
-
-            def fake_ask_server(kind, model, prompt, schema, timeout, stopped, env):
-                server_calls.append((kind, model))
-                if len(server_calls) == 1:
-                    return "not valid json", None
-                return json.dumps({
-                    "intent": "search_programmes",
-                    "stations": ["Deutschlandfunk"],
-                    "day_from": "2026-12-02",
-                    "day_to": "2026-12-02",
-                }), None
-
-            with (
-                mock.patch.object(plugin_ai, "_ask_server", side_effect=fake_ask_server),
-                mock.patch.object(plugin_ai, "_run_helper", side_effect=AssertionError("server call must not spawn agent")),
-            ):
-                ctx_local = pai.AskContext(
-                    now=dt.datetime.fromtimestamp(clock_val, BERLIN),
-                    index=index,
-                    store=store,
-                    service=service,
-                    station_lookup=resolver.lookup,
-                    station_key_of=resolver.key_of,
-                    favorites_keys=["dlf"],
-                    countries=["DE"],
-                    known_names=["Mom's Secret Kitchen Radio"],
-                    runner=runner,
-                    helper_id="llama:qwen2.5",
-                    typed_only=False,
-                    include_favorites=True,
-                    locale_countries=["DE"],
-                    require_local=True,
-                )
-                ans_local = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?", ctx_local)
-            self.assertEqual(server_calls, [("llama", "qwen2.5"), ("llama", "qwen2.5")])
-            self.assertFalse(ans_local.interp.used_rules)
-            self.assertFalse(ans_local.local_drifted)
-
-            # Backstop: favorites included for an agent (caller forgot require_local) never reach it
-            with (
-                mock.patch.object(plugin_ai, "find_command", return_value="/usr/bin/claude"),
-                mock.patch.object(plugin_ai, "_run_helper",
-                                  side_effect=AssertionError("favorites must never reach an agent")),
-            ):
-                ctx_agent = replace(ctx_local, helper_id="claude", require_local=False)
-                ans_agent = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?", ctx_agent)
-            self.assertTrue(ans_agent.interp.used_rules)
-            self.assertEqual(ans_agent.interp.ai_note, LOCAL_DRIFT_ERROR)
+            # the approved helper (an agent here: approval, not locality, decides) gets pass 1 and its re-ask
+            for hid in ("claude", "ollama:qwen2.5", "llama:qwen2.5"):
+                sent.clear()
+                ans = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?",
+                                            replace(ctx, helper_id=hid, approved=(hid,)))
+                self.assertEqual([h for h, _p in sent], [hid, hid], hid)
+                self.assertIn("Mom's Secret Kitchen Radio", sent[0][1])
+                self.assertFalse(ans.interp.used_rules)
+                self.assertFalse(ans.not_approved)
 
     def test_local_server_dispatch_one_request_loopback_only(self):
         """Ollama cloud models are neither listed nor asked (best effort only: Ollama is never local, so

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+import re
 import unittest
 from pathlib import Path
 
@@ -34,9 +35,13 @@ from radio.ask_ai import (
     build_radio_context,
     can_search_web,
     AGENT_TOKEN_HINT,
-    FAVORITES_LOCAL_ONLY,
-    OLLAMA_HINT,
+    FAVORITES_CONSENT_HINT,
+    FORWARDING_WARNING,
+    NOT_APPROVED_ERROR,
     choose_helper,
+    destination,
+    favorites_consent_text,
+    forwarding_warning,
     format_context_summary,
     helper_states,
     helper_tag,
@@ -133,28 +138,81 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertEqual([s["id"] for s in selectable_helpers(states)], [s["id"] for s in states])
         self.assertEqual(choose_helper("", states), "llama:qwen2.5")
 
-    def test_helper_tags_never_call_ollama_local_or_free(self) -> None:
+    def test_no_locality_promise_tags_destination_and_warning(self) -> None:
+        """No-local-promise rules: no "Local"/"Free" tag for anyone; every send names its destination (a
+        model server with its address) and the forwarding warning holds for every helper."""
         from radio import i18n
 
         i18n.set_language("en")
         self.addCleanup(i18n.set_language, None)
         ready = {"ready": True}
-        self.assertEqual(helper_tag({"id": "llama:qwen2.5", **ready}), "Local · Free")
-        self.assertEqual(helper_tag({"id": "lmstudio:m", "ready": False}), "Local · Offline")
-        # Ollama: "Ready" / "Not running", whatever a stale dict claims
-        self.assertEqual(helper_tag({"id": "ollama:llama3.2", "kind": "local", "tokens": "free", "local": True,
-                                     **ready}), "Ready")
-        self.assertEqual(helper_tag({"id": "ollama:llama3.2", "ready": False}), "Not running")
+        for hid in ("llama:qwen2.5", "lmstudio:m", "ollama:llama3.2"):
+            self.assertEqual(helper_tag({"id": hid, "kind": "local", "tokens": "free", "local": True, **ready}),
+                             "Ready")
+            self.assertEqual(helper_tag({"id": hid, "ready": False}), "Not running")
         self.assertEqual(helper_tag({"id": "claude", "ready": False}), "Not signed in")
         self.assertEqual(helper_tag({"id": "claude", "signed_in": True}), "Ready")
-        self.assertIn("Ollama is not running", offline_choice_text("ollama:llama3.2"))
-        self.assertIn("local LLM is offline", offline_choice_text("llama:qwen2.5"))
-        self.assertIn("local LLM is offline", offline_choice_text("pi:local/qwen2.5"))
-        self.assertIsNone(offline_choice_text("codex"))
-        # No "free"/"local" promise for Ollama in the hint texts
-        self.assertNotIn("Ollama", AGENT_TOKEN_HINT)
-        self.assertIn("never to Ollama", FAVORITES_LOCAL_ONLY)
-        self.assertIn("does not promise that it stays on this PC", OLLAMA_HINT)
+        # destinations: the helper, and a model server's loopback address
+        self.assertEqual(destination("llama:gemma"), "llama-server · gemma at 127.0.0.1:8080")
+        self.assertEqual(destination({"id": "lmstudio:m", "name": "My private model"}), "LM Studio · m at 127.0.0.1:1234")
+        self.assertEqual(destination("ollama:qwen3:8b"), "Ollama · qwen3:8b at 127.0.0.1:11434")
+        self.assertEqual(destination("ollama:qwen3:8b", address=False), "Ollama · qwen3:8b")
+        self.assertEqual(destination("claude"), "Claude Code")
+        self.assertEqual(destination({"id": "pi", "name": "pi · qwen3"}), "pi · qwen3")
+        for hid, name in (("llama:gemma", "llama-server · gemma"), ("lmstudio:m", "LM Studio · m"),
+                          ("ollama:q", "Ollama · q"), ("claude", "Claude Code"), ("codex", "Codex")):
+            self.assertEqual(forwarding_warning(hid),
+                             f"{name} may pass your question on to other services (for example a cloud model); "
+                             "Earth Radio Map cannot check this.")
+            consent = favorites_consent_text({"id": hid})
+            self.assertIn(destination(hid), consent)
+            self.assertIn(forwarding_warning(hid), consent)
+        # a chosen helper that is not ready: an error naming it (agents too)
+        self.assertEqual(offline_choice_text("ollama:llama3.2"),
+                         "Ollama · llama3.2 is not running. Start it or choose another helper above.")
+        self.assertIn("llama-server · qwen2.5 is not running", offline_choice_text("llama:qwen2.5"))
+        self.assertIn("is not running", offline_choice_text("pi:local/qwen2.5"))
+        self.assertEqual(offline_choice_text("codex"), "Codex is not signed in. Sign in or choose another helper above.")
+        self.assertIsNone(offline_choice_text(""))
+        # no locality claim in any Ask AI text (English source and all 8 catalogs)
+        banned = ("local", "on this pc", "this computer", "never leave", "nothing leaves", "stays on", "offline",
+                  "private")
+        texts = (AGENT_TOKEN_HINT, FORWARDING_WARNING, FAVORITES_CONSENT_HINT)
+        for text in texts:
+            for word in banned:
+                self.assertNotIn(word, text.lower(), text)
+        import json
+        from pathlib import Path as _P
+        old_claims = ("Local · Free", "Local · Offline", "Runs locally with {0} · Never fabricates audio URLs.",
+                      "Selected local LLM is offline. Start it or choose another helper above.")
+        for cat in sorted((_P(__file__).resolve().parent.parent / "translations").glob("*.json")):
+            data = json.loads(cat.read_text(encoding="utf-8"))
+            for key in old_claims:
+                self.assertNotIn(key, data, cat.name)
+            for key in texts:
+                self.assertIn(key, data, cat.name)
+            self.assertEqual(sorted(re.findall(r"\{\w+\}", data[FORWARDING_WARNING])), ["{app}", "{helper}"], cat.name)
+
+    def test_runner_refuses_an_unapproved_helper_before_sending(self) -> None:
+        """Saved favorites: AskRunner.run(approved=...) sends only to an approved helper id; anything else
+        (an agent, Ollama, llama-server alike: no locality test) fails before plugin_ai.ask is called."""
+        calls = []
+
+        def fake_ask(helper_id, prompt, **kw):
+            calls.append(helper_id)
+            return "ok"
+        runner = AskRunner(ask=fake_ask)
+        for hid in ("claude", "ollama:q", "llama:q", "lmstudio:q"):
+            with self.assertRaises(AskError) as err:
+                runner.run(hid, "hi", None, task="t", approved=())
+            self.assertEqual(str(err.exception), NOT_APPROVED_ERROR)
+            with self.assertRaises(AskError):
+                runner.run(hid, "hi", None, task="t", approved=("other",))
+        self.assertEqual(calls, [])
+        for hid in ("claude", "ollama:q", "llama:q"):
+            self.assertEqual(runner.run(hid, "hi", None, task="t", approved=(hid,)), "ok")
+        self.assertEqual(runner.run("codex", "hi", None, task="t"), "ok")    # no private data: no approval needed
+        self.assertEqual(calls, ["claude", "ollama:q", "llama:q", "codex"])
 
     def test_selectable_helpers_filters_empty_server_stubs(self) -> None:
         raw = [

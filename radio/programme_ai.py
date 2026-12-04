@@ -11,7 +11,7 @@ parser and differing fields are marked "assumed".
 Code resolves everything else (``when_parser.resolve``) and acts:
 
 - ``search_programmes``: guides of the named stations, else the registry stations of the user's
-  country (favorites and their countries only when they are shared with a local model server, see
+  country (favorites and their countries only when the user approved the asked helper for them, see
   ``ask_station_inputs``) for the date range (bounded parallel, at most ``MAX_FILES_PER_ASK`` files, cached),
   filtered by time window, keywords (accent-folded, stemmed-lite) and genres; at most 200 hits.
   Optional pass 2 only with more than 30 hits: the helper sees at most 40 candidates inside
@@ -41,7 +41,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from .ask_ai import AskError, AskRunner, LOCAL_DRIFT_ERROR, _contains_url, _escape_delimiters
+from .ask_ai import NOT_APPROVED_ERROR, AskError, AskRunner, _contains_url, _escape_delimiters
 from .i18n import LANGUAGE_NAMES
 from .programme import (
     MAX_FILES_PER_ASK, GuideSource, ProgrammeItem, ProgrammeService, Registry, fold, load_registry, normalize_name,
@@ -281,7 +281,7 @@ class Interpretation:
 
 def interpret(question: str, now: _dt.datetime, index: StationIndex, *, runner: AskRunner | None = None,
               helper_id: str | None = None, known_names: list[str] | None = None,
-              language: str = "en", require_local: bool = False) -> Interpretation:
+              language: str = "en", approved: tuple[str, ...] | None = None) -> Interpretation:
     """Pass 1 (+ one re-ask), else the rule parser; resolved against ``now`` and ``index``."""
     rule_obj, rule_facts = parse_request(question, now, index)
     obj: dict[str, Any] | None = None
@@ -296,7 +296,7 @@ def interpret(question: str, now: _dt.datetime, index: StationIndex, *, runner: 
                     prompt if attempt == 0 else build_reask_prompt(prompt, error),
                     intent_schema(),
                     task="ask-programme",
-                    require_local=require_local,
+                    approved=approved,
                 )
             except AskError as err:
                 if str(err) == "cancelled":
@@ -535,8 +535,8 @@ def apply_ranking(answer: str, ids: dict[str, ProgrammeHit]) -> int:
 
 
 def rank_hits(runner: AskRunner, helper_id: str, question: str, hits: list[ProgrammeHit], tz: _dt.tzinfo,
-              language: str, *, require_local: bool = False,
-              on_local_drift: Callable[[], None] | None = None) -> int:
+              language: str, *, approved: tuple[str, ...] | None = None,
+              on_not_approved: Callable[[], None] | None = None) -> int:
     if len(hits) <= RANK_THRESHOLD or not helper_id:
         return 0
     prompt, ids = build_rank_prompt(question, hits, tz, language)
@@ -546,13 +546,13 @@ def rank_hits(runner: AskRunner, helper_id: str, question: str, hits: list[Progr
             prompt,
             RANK_SCHEMA,
             task="ask-programme-rank",
-            require_local=require_local,
+            approved=approved,
         )
     except AskError as err:
         if str(err) == "cancelled":
             raise
-        if str(err) == LOCAL_DRIFT_ERROR and on_local_drift is not None:
-            on_local_drift()
+        if str(err) == NOT_APPROVED_ERROR and on_not_approved is not None:
+            on_not_approved()
         return 0
     return apply_ranking(answer, ids)
 
@@ -696,7 +696,7 @@ class ProgrammeAnswer:
     station: RadioStation | None = None
     candidates: list[tuple[str, str]] = field(default_factory=list)
     message: str = ""
-    local_drifted: bool = False
+    not_approved: bool = False     # the helper was not approved for the favorites this Ask carried
     action: str = ""                     # confirm: create | modify | delete
     after: ScheduleEntry | None = None   # confirm/modify: the start as it would be
     applied: bool = False                # a proposal is confirmed at most once
@@ -730,7 +730,7 @@ class AskContext:
     typed_only: bool = False
     include_favorites: bool = False
     locale_countries: list[str] = field(default_factory=list)
-    require_local: bool = False
+    approved: tuple[str, ...] | None = None     # helper ids the user approved for saved favorites
 
 
 def _station_label(key: str, index: StationIndex, registry: Registry, *, country: bool = False) -> str:
@@ -744,17 +744,18 @@ def _station_label(key: str, index: StationIndex, registry: Registry, *, country
 def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation | None = None,
                       pick_key: str | None = None, pick_entry: str | None = None) -> ProgrammeAnswer:
     """Interpret (unless ``interp`` is given: a chip pick re-runs without a new AI call) and act."""
-    if ctx.include_favorites and not ctx.require_local:
-        # Saved favorites only ever go to a local model server: plugin_ai.ask(require_local=True)
-        # refuses every agent id before it runs (the rules answer instead).
-        ctx = replace(ctx, require_local=True)
+    if ctx.include_favorites:
+        # Saved favorites only ever go to a helper the user approved for them (by id, after a consent
+        # that named the destination): AskRunner.run(approved=...) refuses any other helper before
+        # anything is sent (the rules answer instead). No approval given = nobody is approved.
+        ctx = replace(ctx, approved=tuple(ctx.approved or ()))
     if interp is None:
         prompt_names = [] if ctx.typed_only else ctx.known_names
         interp = interpret(question, ctx.now, ctx.index, runner=ctx.runner, helper_id=ctx.helper_id,
                            known_names=prompt_names, language=ctx.language,
-                           require_local=ctx.require_local)
+                           approved=ctx.approved)
     res = interp.resolved
-    ans = ProgrammeAnswer("unclear", question, interp, local_drifted=(interp.ai_note == LOCAL_DRIFT_ERROR))
+    ans = ProgrammeAnswer("unclear", question, interp, not_approved=(interp.ai_note == NOT_APPROVED_ERROR))
     if res.intent == "unclear":
         return ans
     tz = ctx.now.tzinfo
@@ -791,8 +792,8 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
                     h for h in ans.search.hits
                     if (reg_st := registry.by_key(h.station_key)) is not None and reg_st.country in loc_set
                 ]
-            def _mark_drift() -> None:
-                ans.local_drifted = True
+            def _mark_not_approved() -> None:
+                ans.not_approved = True
 
             ans.ranked = rank_hits(
                 ctx.runner,
@@ -801,8 +802,8 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
                 rank_pool,
                 tz,
                 ctx.language,
-                require_local=ctx.require_local,
-                on_local_drift=_mark_drift,
+                approved=ctx.approved,
+                on_not_approved=_mark_not_approved,
             )
         ans.kind = "search"
         return ans
@@ -1019,8 +1020,8 @@ def ask_station_inputs(resolver: StationResolver, favorites: Iterable[RadioStati
                        env: dict[str, str] | None = None) -> tuple[StationIndex, list[str], list[str]]:
     """Station index, favorite registry keys and search countries for one programme Ask.
 
-    Saved favorites (names, nicknames, their stations and countries) only take part when they are shared
-    with a local model server. Otherwise (always for an agent, in typed-only mode and without a helper)
+    Saved favorites (names, nicknames, their stations and countries) only take part when the user approved
+    the asked helper for them. Otherwise (no approval for that helper, typed-only mode, no helper)
     stations resolve through the public guide registry alone, so a nickname (typed, or matched as part of
     a word the AI returns) names no station, and a search without a named station covers the locale's
     country only: nothing an AI call carries (pass 1 or pass-2 ranking) is derived from favorites."""

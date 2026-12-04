@@ -9,7 +9,14 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from radio.ask_ai import FAVORITES_LOCAL_ONLY, helper_tag, is_local_helper, selectable_helpers
+from radio.ask_ai import (
+    FAVORITES_CONSENT_HINT,
+    destination,
+    favorites_consent_text,
+    forwarding_warning,
+    helper_tag,
+    selectable_helpers,
+)
 from radio.i18n import SUPPORTED_LANGUAGES, _, language_name, system_language
 from radio.map_skins import MAP_SKINS
 
@@ -238,7 +245,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             self._row(
                 _("Ask AI"),
                 self._ai_mode_dd,
-                _("Automatic turns Ask AI on whenever a signed-in AI agent or local LLM is ready"),
+                _("Automatic turns Ask AI on whenever a signed-in AI agent or a model server is ready"),
             )
         )
 
@@ -251,7 +258,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._ai_refresh_btn = Gtk.Button(label="↻")
         self._ai_refresh_btn.add_css_class("erm-icon-btn")
         self._ai_refresh_btn.set_focus_on_click(False)
-        self._ai_refresh_btn.set_tooltip_text(_("Rescan installed AI agents and local LLMs"))
+        self._ai_refresh_btn.set_tooltip_text(_("Rescan installed AI agents and model servers"))
         self._ai_refresh_btn.connect(
             "clicked",
             lambda _b: self._on_refresh_ai_helpers() if self._on_refresh_ai_helpers is not None else None,
@@ -261,16 +268,25 @@ class SettingsPage(Gtk.ScrolledWindow):
             self._row(
                 _("AI helper"),
                 helper_ctrl,
-                _("Installed AI coding agent or local LLM used for Ask AI"),
+                _("Installed AI coding agent or model server used for Ask AI"),
             )
         )
+
+        # Where Ask AI sends questions + the forwarding warning: always shown while a helper is active
+        self._ai_dest_lbl = Gtk.Label(label="")
+        self._ai_dest_lbl.set_use_markup(False)
+        self._ai_dest_lbl.add_css_class("erm-station-meta")
+        self._ai_dest_lbl.set_wrap(True)
+        self._ai_dest_lbl.set_xalign(0.0)
+        self._ai_dest_lbl.set_visible(False)
+        card_ai.append(self._ai_dest_lbl)
 
         self._ai_token_hint_sw = self._switch(settings.get("ai_token_hint") is not False, "ai_token_hint")
         card_ai.append(
             self._row(
                 _("Show token usage hint"),
                 self._ai_token_hint_sw,
-                _("Show a reminder in Ask AI when using a cloud agent's tokens or plan limits"),
+                _("Show a reminder in Ask AI when an AI agent's tokens or plan limits are used (where a question goes is always shown)"),
             )
         )
 
@@ -292,7 +308,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             self._row(
                 _("Include saved favorites in Ask AI"),
                 self._ai_share_fav_sw,
-                _(FAVORITES_LOCAL_ONLY),
+                _(FAVORITES_CONSENT_HINT),
             )
         )
 
@@ -309,7 +325,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._ai_fav_confirm_body = Gtk.Label(
             label=_(
                 "This sends your saved favorite station names (including custom nicknames) with "
-                "Programme & schedule AI prompts. Without this, saved favorites are never sent."
+                "Programme & schedule AI prompts. Without this, saved favorites are not sent."
             )
         )
         self._ai_fav_confirm_body.set_use_markup(False)
@@ -365,18 +381,11 @@ class SettingsPage(Gtk.ScrolledWindow):
             finally:
                 self._ready = True
             helper = self._active_helper
-            if helper is None or not is_local_helper(helper):     # never to an agent: nothing to confirm
+            if helper is None:                 # no helper: nobody to approve
                 self._ai_fav_confirm_box.set_visible(False)
                 return True
-            hname = str(helper.get("name") or helper.get("id") or "AI")
-            self._ai_fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(hname))
-            self._ai_fav_confirm_body.set_text(
-                _(
-                    "This includes your saved favorite station names (including custom nicknames) in "
-                    "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
-                    "are not sent."
-                ).format(hname)
-            )
+            self._ai_fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(destination(helper)))
+            self._ai_fav_confirm_body.set_text(favorites_consent_text(helper))
             self._ai_fav_confirm_box.set_visible(True)
             return True
         self._ai_fav_confirm_box.set_visible(False)
@@ -388,7 +397,7 @@ class SettingsPage(Gtk.ScrolledWindow):
 
     def _accept_ai_share_fav(self) -> None:
         self._ai_fav_confirm_box.set_visible(False)
-        if not is_local_helper(self._active_helper):
+        if self._active_helper is None:
             return
         self._ready = False
         try:
@@ -416,17 +425,9 @@ class SettingsPage(Gtk.ScrolledWindow):
     ) -> None:
         self._ready = False
         try:
-            prev_sig = (
-                (self._active_helper.get("id"), is_local_helper(self._active_helper))
-                if isinstance(self._active_helper, dict)
-                else None
-            )
+            prev_sig = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
             self._active_helper = dict(active_helper) if isinstance(active_helper, dict) else None
-            new_sig = (
-                (self._active_helper.get("id"), is_local_helper(self._active_helper))
-                if isinstance(self._active_helper, dict)
-                else None
-            )
+            new_sig = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
             if prev_sig != new_sig:
                 self._ai_fav_confirm_box.set_visible(False)
             mode = _ai_mode_from_setting(ai_enabled)
@@ -463,17 +464,24 @@ class SettingsPage(Gtk.ScrolledWindow):
                 self._ai_helper_dd.set_selected(target_idx)
             self._ai_token_hint_sw.set_active(bool(token_hint))
             self._ai_typed_only_sw.set_active(bool(typed_only))
-            local = is_local_helper(self._active_helper)     # favorites only ever go to a local model server
-            eff_fav = bool(share_favorites) and local
+            # favorites only ever go to the helper the user approved for them (any helper, by consent)
+            has_helper = self._active_helper is not None
+            eff_fav = bool(share_favorites) and has_helper
             self._ai_share_fav_sw.set_active(eff_fav)
             self._ai_share_fav_sw.set_state(eff_fav)
-            self._ai_share_fav_sw.set_sensitive(not bool(typed_only) and local)
-            if eff_fav or typed_only or not local:
+            self._ai_share_fav_sw.set_sensitive(not bool(typed_only) and has_helper)
+            if eff_fav or typed_only or not has_helper:
                 self._ai_fav_confirm_box.set_visible(False)
+            if has_helper:
+                self._ai_dest_lbl.set_text(" ".join((
+                    _("Ask AI sends your questions to {0}.").format(destination(self._active_helper)),
+                    forwarding_warning(self._active_helper),
+                )))
+            self._ai_dest_lbl.set_visible(has_helper)
             self._ai_refresh_btn.set_sensitive(not loading)
 
             if loading:
-                self._ai_status_lbl.set_text(_("Scanning installed AI agents and local LLMs…"))
+                self._ai_status_lbl.set_text(_("Scanning installed AI agents and model servers…"))
             elif ready_count > 0:
                 self._ai_status_lbl.set_text(
                     _("{0} AI helper(s) ready. Ask AI runs without tools and never invents stream URLs.").format(
@@ -482,7 +490,7 @@ class SettingsPage(Gtk.ScrolledWindow):
                 )
             else:
                 self._ai_status_lbl.set_text(
-                    _("No ready AI agent or local LLM detected. Sign in to an agent or start Ollama, llama-server, or LM Studio.")
+                    _("No ready AI helper detected. Sign in to an agent, or start llama-server, LM Studio or Ollama.")
                 )
         finally:
             self._ready = True

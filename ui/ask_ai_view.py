@@ -12,17 +12,18 @@ from gi.repository import GLib, Gtk, Pango
 from radio.ask_ai import (
     AGENT_TOKEN_HINT,
     ASK_CATEGORIES,
-    FAVORITES_LOCAL_ONLY,
+    FAVORITES_CONSENT_HINT,
     MAX_ANSWER_CHARS,
     MAX_PROMPT_CHARS,
-    OLLAMA_HINT,
     RadioAiAnswer,
     StationFilterAction,
     TopicSearchAction,
+    destination,
+    favorites_consent_text,
     format_context_summary,
+    forwarding_warning,
     helper_tag,
-    is_local_helper,
-    is_ollama_helper,
+    is_agent_helper,
     offline_choice_text,
     selectable_helpers,
 )
@@ -205,7 +206,7 @@ class AskAiView(Gtk.Box):
         scroller.set_child(body)
         self.append(scroller)
 
-        # Header strip: Title + Status pill + AI agent / Local LLM selector + Refresh + Settings › AI
+        # Header strip: Title + Status pill + AI agent / model server selector + Refresh + Settings › AI
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         title_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         title_box.set_hexpand(True)
@@ -224,14 +225,14 @@ class AskAiView(Gtk.Box):
 
         self._helper_dd = Gtk.DropDown.new_from_strings([_("Automatic")])
         self._helper_dd.set_selected(0)
-        self._helper_dd.set_tooltip_text(_("Choose AI agent or local LLM"))
+        self._helper_dd.set_tooltip_text(_("Choose an AI agent or model server"))
         self._helper_dd.connect("notify::selected", self._on_helper_dd_selected)
         hdr.append(self._helper_dd)
 
         self._refresh_helpers_btn = Gtk.Button(label="↻")
         self._refresh_helpers_btn.add_css_class("erm-icon-btn")
         self._refresh_helpers_btn.set_focus_on_click(False)
-        self._refresh_helpers_btn.set_tooltip_text(_("Rescan installed AI agents and local LLMs"))
+        self._refresh_helpers_btn.set_tooltip_text(_("Rescan installed AI agents and model servers"))
         self._refresh_helpers_btn.connect("clicked", lambda _b: self._on_refresh_helpers())
         hdr.append(self._refresh_helpers_btn)
 
@@ -242,7 +243,26 @@ class AskAiView(Gtk.Box):
         hdr.append(settings_btn)
         body.append(hdr)
 
-        # 3. Closable Token Hint banner (hidden when ai_token_hint == False or active helper is local/free)
+        # 3a. Where every send goes: the destination and the forwarding warning, ALWAYS visible while a
+        # helper would get the question (never tied to the dismissible token hint, never closable)
+        self._dest_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self._dest_card.add_css_class("erm-ask-card-accent")
+        self._dest_card.set_visible(False)
+        self._dest_lbl = Gtk.Label(label="")
+        self._dest_lbl.set_use_markup(False)
+        self._dest_lbl.add_css_class("erm-station-name")
+        self._dest_lbl.set_xalign(0.0)
+        self._dest_lbl.set_wrap(True)
+        self._dest_card.append(self._dest_lbl)
+        self._forward_lbl = Gtk.Label(label="")
+        self._forward_lbl.set_use_markup(False)
+        self._forward_lbl.add_css_class("erm-station-meta")
+        self._forward_lbl.set_xalign(0.0)
+        self._forward_lbl.set_wrap(True)
+        self._dest_card.append(self._forward_lbl)
+        body.append(self._dest_card)
+
+        # 3b. Closable token hint banner (an AI agent's tokens only; hidden when ai_token_hint == False)
         self._token_banner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self._token_banner.add_css_class("erm-ask-card-accent")
         self._token_banner.set_visible(False)
@@ -256,7 +276,7 @@ class AskAiView(Gtk.Box):
         self._token_title.set_wrap(True)
         hint_col.append(self._token_title)
 
-        # its text depends on the helper (_sync_helper_ui): an agent's tokens, or Ollama's cloud forwarding
+        # shown for an AI agent only (_sync_helper_ui); the forwarding warning lives in _dest_card
         self._token_sub = Gtk.Label(label=_(AGENT_TOKEN_HINT))
         self._token_sub.set_use_markup(False)
         self._token_sub.add_css_class("erm-station-meta")
@@ -517,17 +537,9 @@ class AskAiView(Gtk.Box):
         token_hint_enabled: bool,
         helpers_loading: bool = False,
     ) -> None:
-        prev_sig = (
-            (self._active_helper.get("id"), is_local_helper(self._active_helper))
-            if isinstance(self._active_helper, dict)
-            else None
-        )
+        prev_sig = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
         self._active_helper = dict(active_helper) if isinstance(active_helper, dict) else None
-        new_sig = (
-            (self._active_helper.get("id"), is_local_helper(self._active_helper))
-            if isinstance(self._active_helper, dict)
-            else None
-        )
+        new_sig = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
         if prev_sig != new_sig:
             self._fav_confirm_banner.set_visible(False)
         if helpers is not None:
@@ -734,22 +746,19 @@ class AskAiView(Gtk.Box):
         try:
             if self._typed_only_chk.get_active() != self._typed_only:
                 self._typed_only_chk.set_active(self._typed_only)
-            # favorites only ever go to a local model server: never shown as on for an agent
-            local = is_local_helper(self._active_helper)
-            eff_fav = bool(self._share_favorites) and local
+            # favorites only ever go to the helper the user approved for them (app._effective_share_favorites)
+            has_helper = self._active_helper is not None
+            eff_fav = bool(self._share_favorites) and has_helper
             if self._share_fav_chk.get_active() != eff_fav:
                 self._share_fav_chk.set_active(eff_fav)
         finally:
             self._syncing_privacy = False
         show_fav = self._category == "programme" and self._active_helper is not None
         self._share_fav_chk.set_visible(show_fav)
-        self._share_fav_chk.set_sensitive(local and not self._running and not self._typed_only)
-        self._share_fav_chk.set_tooltip_text(
-            _("Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.")
-            if local else _(FAVORITES_LOCAL_ONLY)
-        )
+        self._share_fav_chk.set_sensitive(has_helper and not self._running and not self._typed_only)
+        self._share_fav_chk.set_tooltip_text(_(FAVORITES_CONSENT_HINT))
         self._typed_only_chk.set_sensitive(not self._running)
-        if not show_fav or not local or self._typed_only or self._running:
+        if not show_fav or not has_helper or self._typed_only or self._running:
             self._fav_confirm_banner.set_visible(False)
         summary = format_context_summary(self._context)
         self._context_card.set_visible(bool(summary) and not self._typed_only)
@@ -777,17 +786,10 @@ class AskAiView(Gtk.Box):
             finally:
                 self._syncing_privacy = False
             helper = self._active_helper
-            if not is_local_helper(helper):        # never to an agent: nothing to confirm
+            if helper is None:
                 return
-            hname = str(helper.get("name") or helper.get("id") or "AI")
-            self._fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(hname))
-            self._fav_confirm_body.set_text(
-                _(
-                    "This includes your saved favorite station names (including custom nicknames) in "
-                    "Programme & schedule prompts sent to {0} (local LLM). Without this, saved favorites "
-                    "are not sent."
-                ).format(hname)
-            )
+            self._fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(destination(helper)))
+            self._fav_confirm_body.set_text(favorites_consent_text(helper))
             self._fav_confirm_banner.set_visible(True)
             return
         self._fav_confirm_banner.set_visible(False)
@@ -802,7 +804,7 @@ class AskAiView(Gtk.Box):
 
     def _on_fav_confirm_accept(self) -> None:
         self._fav_confirm_banner.set_visible(False)
-        if not is_local_helper(self._active_helper):
+        if self._active_helper is None:
             return
         self._share_favorites = True
         self._sync_privacy_ui()
@@ -815,65 +817,55 @@ class AskAiView(Gtk.Box):
             self._helper_pill.set_text(_("Checking AI helpers…"))
             self._helper_pill.remove_css_class("warn")
             self._token_banner.set_visible(False)
+            self._dest_card.set_visible(False)
             if not self._running:
-                self._composer_hint.set_text(_("Scanning installed AI agents and local LLMs…"))
+                self._composer_hint.set_text(_("Scanning installed AI agents and model servers…"))
             return
 
         if helper is None:
-            offline = offline_choice_text(self._selected_helper_id) if self._selected_helper_id else None
+            self._dest_card.set_visible(False)     # nothing is sent (Programme & schedule: built-in rules)
+            self._token_banner.set_visible(False)
+            self._helper_pill.add_css_class("warn")
+            offline = (offline_choice_text(self._selected_helper_id, self._all_helpers)
+                       if self._selected_helper_id else None)
             if offline:
-                ollama = is_ollama_helper(self._selected_helper_id)
-                self._helper_pill.set_text(f"⚠ {_('Ollama not running') if ollama else _('Local LLM offline')}")
-                self._helper_pill.add_css_class("warn")
-                self._token_banner.set_visible(False)
+                self._helper_pill.set_text(f"⚠ {_('Chosen helper not ready')}")
                 if not self._running:
                     self._composer_hint.set_text(offline)
                 return
             self._helper_pill.set_text(f"⚠ {_('No AI helper ready')}")
-            self._helper_pill.add_css_class("warn")
-            self._token_banner.set_visible(False)
             if not self._running:
                 if self._category == "programme":
                     self._composer_hint.set_text(_("No AI helper: requests are understood with built-in rules."))
                 else:
                     self._composer_hint.set_text(
-                        _("Sign in to an AI agent or start a local LLM in Settings › AI.")
+                        _("Sign in to an AI agent or start llama-server, LM Studio or Ollama in Settings › AI.")
                     )
             return
 
-        name = str(helper.get("name") or helper.get("id") or "AI")
-        local = is_local_helper(helper)
+        name = destination(helper, address=False)
+        where = destination(helper)
         self._helper_pill.remove_css_class("warn")
-        if local:
-            self._helper_pill.set_text(f"🖥 {name} · {_('Local')}")
-        else:
-            self._helper_pill.set_text(f"✨ {name}")
+        self._helper_pill.set_text(f"✨ {name}")
 
-        # Token hint banner: hidden when ai_token_hint == False OR the active helper is a local model
-        # server (llama-server, LM Studio); Ollama gets its own text (it may forward to a cloud model)
+        # Where the question goes + the forwarding warning: always shown before a send (not dismissible)
+        self._dest_lbl.set_text(_("Your question is sent to {0}").format(where))
+        self._forward_lbl.set_text(forwarding_warning(helper))
+        self._dest_card.set_visible(True)
+
+        # Token hint banner: an AI agent's plan limits / tokens only (hidden when ai_token_hint == False)
         show_hint = (
             self._token_hint_enabled
             and not self._token_hint_closed_session
-            and not local
+            and is_agent_helper(helper)
         )
         if show_hint:
-            if is_ollama_helper(helper):
-                self._token_title.set_text(_("Every question goes to {0}").format(name))
-                self._token_sub.set_text(_(OLLAMA_HINT))
-            else:
-                self._token_title.set_text(_("Uses the tokens of {0}").format(name))
-                self._token_sub.set_text(_(AGENT_TOKEN_HINT))
+            self._token_title.set_text(_("Uses the tokens of {0}").format(name))
+            self._token_sub.set_text(_(AGENT_TOKEN_HINT))
         self._token_banner.set_visible(show_hint)
 
         if not self._running:
-            if local:
-                self._composer_hint.set_text(
-                    _("Runs locally with {0} · Never fabricates audio URLs.").format(name)
-                )
-            else:
-                self._composer_hint.set_text(
-                    _("Using {0} · Never fabricates audio URLs.").format(name)
-                )
+            self._composer_hint.set_text(_("Sends to {0} · Never fabricates audio URLs.").format(where))
 
     def _sync_running_ui(self) -> None:
         running = self._running

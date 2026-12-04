@@ -23,7 +23,7 @@ import screenshots
 from radio.ask_ai import (
     AskError,
     AskRunner,
-    LOCAL_DRIFT_ERROR,
+    NOT_APPROVED_ERROR,
     RadioAiAnswer,
     StationFilterAction,
     TopicSearchAction,
@@ -32,7 +32,6 @@ from radio.ask_ai import (
     build_radio_context,
     choose_helper,
     helper_states,
-    is_local_helper,
     offline_choice_text,
     run_in_background,
 )
@@ -2862,13 +2861,15 @@ class EarthRadioApp(Gtk.Application):
         run_in_background(worker, done)
 
     def _helper_consent_key(self, helper: dict[str, Any] | None) -> str:
-        """The saved-favorites consent key of a helper: only local model servers have one (agents
-        such as pi or Hermes never get saved favorites, so there is nothing to consent to)."""
+        """The saved-favorites consent key of a helper: its id plus "|approved", stored when the user
+        approved exactly this helper in a dialog that named its destination and the forwarding warning.
+        Any helper can be approved (no locality test); a "<id>|local" consent of 0.7.10 and before was
+        given because the helper counted as local and never matches (asked again)."""
         hid = str(helper.get("id") or "").strip() if isinstance(helper, dict) else ""
-        return f"{hid}|local" if hid and is_local_helper(hid) else ""
+        return f"{hid}|approved" if hid else ""
 
     def _effective_share_favorites(self, active_helper: dict[str, Any] | None = None) -> bool:
-        """Favorites sharing is only active when confirmed for the active helper, a local model server."""
+        """Favorites sharing is only active when the user approved exactly the active helper for it."""
         if self.settings_store.get("ai_share_favorites") is not True:
             return False
         helper = self._active_ai_helper() if active_helper is None else active_helper
@@ -2884,7 +2885,8 @@ class EarthRadioApp(Gtk.Application):
             self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
 
     def _revoke_favorites_consent(self) -> None:
-        """A local-only request was refused (never expected): turn favorites sharing off."""
+        """A favorites request to a helper that was not approved was refused (never expected): turn
+        favorites sharing off."""
         self.settings_store.update({"ai_share_favorites": False, "ai_share_favorites_helper": ""})
         self._sync_ai_ui()
 
@@ -2993,21 +2995,20 @@ class EarthRadioApp(Gtk.Application):
         helper = self._active_ai_helper()
         if helper is None:
             if self._ai_helpers_loading:
-                self._ask_ai_view.set_error(_("Scanning installed AI agents and local LLMs…"))
+                self._ask_ai_view.set_error(_("Scanning installed AI agents and model servers…"))
                 return
             preferred = str(self.settings_store.get("ai_helper") or "").strip()
-            offline = offline_choice_text(preferred) if preferred else None
+            offline = offline_choice_text(preferred, self._ai_helpers) if preferred else None
             if offline:     # a chosen helper that is not ready: an error, never another helper
                 self._ask_ai_view.set_error(offline, show_settings_link=True)
                 return
             self._ask_ai_view.set_error(
-                _("No AI helper is ready. Sign in to an agent or start a local LLM in Settings › AI."),
+                _("No AI helper is ready. Sign in to an agent or start llama-server, LM Studio or Ollama in Settings › AI."),
                 show_settings_link=True,
             )
             return
 
         helper_id = str(helper.get("id") or "")
-        require_local = is_local_helper(helper)
         typed_only = bool(self.settings_store.get("ai_typed_only", False))
         ctx = None if typed_only else self._current_ai_context()
         lang = current_language()
@@ -3038,7 +3039,6 @@ class EarthRadioApp(Gtk.Application):
                 catalog_hint=catalog_hint,
                 web=False,
                 typed_only=typed_only,
-                require_local=require_local,
             )
 
         def done(result: Any, error: BaseException | None) -> None:
@@ -3055,10 +3055,11 @@ class EarthRadioApp(Gtk.Application):
             return
         helper = self._active_ai_helper() if interp is None else None
         helper_id = str(helper.get("id") or "") if helper else ""
-        require_local = bool(helper and is_local_helper(helper))
         typed_only = bool(self.settings_store.get("ai_typed_only", False))
-        # saved favorites only ever go to a local model server (never to an agent such as pi or Hermes)
-        share_favorites = require_local and self._effective_share_favorites(helper) and not typed_only
+        # saved favorites only ever go to the helper the user approved for them (by id, after a consent
+        # that named its destination and the forwarding warning); never on a locality test
+        share_favorites = bool(helper_id) and self._effective_share_favorites(helper) and not typed_only
+        approved = (helper_id,) if share_favorites else None
         service = self.programme_service
         registry = service.registry
         favorites = list(self.favorites_store.items)
@@ -3082,8 +3083,8 @@ class EarthRadioApp(Gtk.Application):
 
         def worker() -> tuple[programme_ai.ProgrammeAnswer, dict]:
             import datetime as _dt
-            # favorites (names, nicknames, their stations and countries) only when shared with a local model
-            # server; otherwise stations resolve through the public guide registry alone
+            # favorites (names, nicknames, their stations and countries) only for the approved helper;
+            # otherwise stations resolve through the public guide registry alone
             index, fav_keys, countries = programme_ai.ask_station_inputs(
                 resolver, favorites, share_favorites=share_favorites)
             locale_countries = programme_ai.user_countries(())
@@ -3103,7 +3104,7 @@ class EarthRadioApp(Gtk.Application):
                 progress=progress, cancel=cancel,
                 typed_only=typed_only, include_favorites=share_favorites,
                 locale_countries=locale_countries,
-                require_local=require_local)
+                approved=approved)
             ans = programme_ai.run_programme_ask(prompt, ctx, interp=interp, pick_key=pick_key,
                                                  pick_entry=pick_entry)
             playable: dict[str, RadioStation | None] = {}
@@ -3131,7 +3132,7 @@ class EarthRadioApp(Gtk.Application):
                 view.set_error(msg, show_settings_link=isinstance(error, AskError))
             return False
         ans, playable = result
-        if getattr(ans, "local_drifted", False) or ans.interp.ai_note == LOCAL_DRIFT_ERROR:
+        if getattr(ans, "not_approved", False) or ans.interp.ai_note == NOT_APPROVED_ERROR:
             self._revoke_favorites_consent()
         tz = local_zone()
         store = self.schedule_store
