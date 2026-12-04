@@ -572,6 +572,66 @@ class ActionsTest(unittest.TestCase):
         self.assertTrue(pai.undo_answer(self.store, done))
         self.assertEqual(sorted(e.id for e in self.store.entries()), sorted([a.id, b.id]))
 
+    def test_undo_refuses_to_erase_later_edits(self):
+        """HANCORE #16741: Undo of add, modify, delete and hit-schedule compares under lock against the
+        committed state and leaves any later edit untouched."""
+        from radio import schedules
+
+        # 1. Undo of an add refuses if the added start was edited afterwards (including under a racing lock)
+        added = self.do("Starte morgen um 7 Uhr WDR 5")
+        self.assertEqual(added.kind, "scheduled")
+        other = ScheduleStore(self.store.path, clock=lambda: self.clock[0], zone=lambda: BERLIN)
+        with self._racing_lock(lambda: other.update_entry(added.entry.id, duration_min=45, label="kept")):
+            self.assertFalse(pai.undo_answer(self.store, added))
+        kept = self.store.get(added.entry.id)
+        self.assertIsNotNone(kept)
+        self.assertEqual((kept.duration_min, kept.label), (45, "kept"))
+
+        # 2. Undo of a modify refuses if the modified start was edited afterwards (including under a racing lock)
+        mod = self.do("Verschiebe den WDR-5-Start auf 9 Uhr")
+        self.assertEqual(mod.kind, "modified")
+        with self._racing_lock(lambda: other.update_entry(mod.entry.id, label="manual edit")):
+            self.assertFalse(pai.undo_answer(self.store, mod))
+        kept = self.store.get(mod.entry.id)
+        self.assertEqual((kept.label, kept.next_fire_epoch), ("manual edit", epoch("2026-12-03T08:00:00Z")))
+        # Also refuses if deleted meanwhile
+        snapshot_before_del = self.store.get(mod.entry.id)
+        self.store.delete_entry(mod.entry.id)
+        snapshot = self.store.path.read_bytes()
+        self.assertFalse(pai.undo_answer(self.store, mod))
+        self.assertEqual(self.store.path.read_bytes(), snapshot)
+        self.assertIsNotNone(snapshot_before_del)
+
+        # 3. Undo of a delete refuses to overwrite if a start with the same ID was re-added afterwards,
+        #    and succeeds cleanly when absent
+        a, b, gone_prop = self._two_wdr5_starts()
+        deleted = pai.confirm_answer(self.store, gone_prop)
+        self.assertEqual(deleted.kind, "deleted")
+        recreated = schedules.ScheduleEntry(
+            id=a.id, station=DLF, recurrence=a.recurrence, label="recreated", next_fire_epoch=a.next_fire_epoch,
+        )
+        doc = self.store.load()
+        doc.entries.append(recreated)
+        self.store.path.write_bytes(schedules._encode(doc))
+        snapshot = self.store.path.read_bytes()
+        self.assertFalse(pai.undo_answer(self.store, deleted))
+        self.assertEqual(self.store.path.read_bytes(), snapshot)
+        self.assertEqual([e.id for e in self.store.entries()], [a.id])
+        self.assertEqual(self.store.get(a.id).label, "recreated")
+        self.store.delete_entry(a.id)
+        self.assertTrue(pai.undo_answer(self.store, deleted))
+        self.assertEqual(sorted(e.id for e in self.store.entries()), sorted([a.id, b.id]))
+
+        # 4. Undo of schedule_hit refuses if the created start was edited afterwards
+        ans = self.ask("Was läuft heute Abend auf WDR 5?")
+        hit = next(h for h in ans.search.hits if h.item.start_utc > self.clock[0])
+        made = pai.schedule_hit(self.store, WDR5, hit, BERLIN, stop_at_end=False)
+        self.store.update_entry(made.entry.id, duration_min=90)
+        snapshot = self.store.path.read_bytes()
+        self.assertFalse(pai.undo_hit_schedule(self.store, made))
+        self.assertEqual(self.store.path.read_bytes(), snapshot)
+        self.assertEqual(self.store.get(made.entry.id).duration_min, 90)
+
     def test_unclear(self):
         self.assertEqual(self.ask("Tell me a joke").kind, "unclear")
 

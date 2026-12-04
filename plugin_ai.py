@@ -461,7 +461,7 @@ def per_day(all_runs: list[dict], days: int = 14, now: dt.datetime | None = None
 # and of Maprisma Chords' ask_ai.dart: one-shot asks without tools, sign-in recognised per helper,
 # direct local servers, the port owner check and the unloading of models an ask loaded itself.
 
-ARGV_PROMPT_MAX = 128 * 1024 - 1     # Linux MAX_ARG_STRLEN: the longest prompt one argument carries
+ARGV_PROMPT_MAX = 128 * 1024 - 1     # kept for compatibility (API 2); ask() always sends prompts on stdin
 MAX_PROMPT = 1024 * 1024             # the longest prompt ask() sends at all (stdin or HTTP)
 MAX_LOCAL_REPLY = 2 * MAX_ANSWER     # one HTTP reply of a local server, headers included
 CONNECT_TIMEOUT = 0.5                # loopback connect
@@ -520,8 +520,8 @@ class AskError(RuntimeError):
 @dataclass(frozen=True)
 class HelperFacts:
     name: str
-    argv: tuple                  # the one-shot ask without tools; "{prompt}" where it goes unless stdin
-    stdin: bool = False          # the prompt goes to its stdin (no argv length limit)
+    argv: tuple                  # the one-shot ask without tools (never carries prompt text; prompt goes on stdin)
+    stdin: bool = True           # always True: prompt content goes on stdin, never in argv (process list)
     output: str = "text"         # how the answer (and its tokens) come back (OUTPUTS)
     files: tuple = ()            # sign-in files below HOME: one there = signed in
     account: tuple = ()          # (variable, file): the sign-in file below the account folder it names
@@ -561,38 +561,38 @@ HELPERS = {
         web=((("exec",), ("--search", "exec")), (("-c", 'web_search="disabled"'), ())),
         schema=("--output-schema", "{schema}"), verified=True),
     "agy": HelperFacts(
-        # agy's -p takes the next word as the prompt: options first (the catalog's order fails).
-        "Antigravity CLI", ("agy", "--output-format", "text", "--mode=plan", "--sandbox", "-p", "{prompt}"),
-        keys=("GEMINI_API_KEY", "GOOGLE_API_KEY"), passed=_KEYRING, login="agy", signed_in=True,
+        "Antigravity CLI", ("agy", "--output-format", "text", "--mode=plan", "--sandbox", "-p"),
+        stdin=True, keys=("GEMINI_API_KEY", "GOOGLE_API_KEY"), passed=_KEYRING, login="agy", signed_in=True,
         note="Plan mode in its sandbox."),
     "cursor-agent": HelperFacts(
         "Cursor CLI",
-        ("cursor-agent", "-p", "--mode", "ask", "--sandbox", "enabled", "--output-format", "text", "{prompt}"),
-        keys=("CURSOR_API_KEY",), passed=_KEYRING, login="cursor-agent login", signed_in=True,
+        ("cursor-agent", "-p", "--mode", "ask", "--sandbox", "enabled", "--output-format", "text"),
+        stdin=True, keys=("CURSOR_API_KEY",), passed=_KEYRING, login="cursor-agent login", signed_in=True,
         note="Ask mode in its sandbox."),
     "copilot": HelperFacts(
         "GitHub Copilot",
-        ("copilot", "-p", "{prompt}", "-s", "--no-ask-user", "--deny-tool=shell", "--deny-tool=write",
+        ("copilot", "-s", "--no-ask-user", "--deny-tool=shell", "--deny-tool=write",
          "--deny-tool=url", "--deny-tool=memory"),
-        keys=("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"), passed=_KEYRING, login="copilot",
+        stdin=True, keys=("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"), passed=_KEYRING, login="copilot",
         signed_in=True, note="Shell, file writes, web and memory denied."),
     "grok": HelperFacts(
         "Grok",
-        ("grok", "--no-auto-update", "-p", "{prompt}", "--output-format", "plain", "--permission-mode", "dontAsk",
+        ("grok", "--no-auto-update", "-p", "--output-format", "plain", "--permission-mode", "dontAsk",
          "--sandbox", "read-only"),
-        keys=("XAI_API_KEY", "GROK_API_KEY"), passed=("GROK_HOME", "OMARCHY_AGENT_GROK_HOME"), login="grok",
+        stdin=True, keys=("XAI_API_KEY", "GROK_API_KEY"), passed=("GROK_HOME", "OMARCHY_AGENT_GROK_HOME"), login="grok",
         signed_in=True, note="Read-only sandbox."),
     "hermes": HelperFacts(
         "Hermes", ("hermes", "chat", "--query-file", "-", "--oneshot", "-t", "todo", "--ignore-rules"),
         stdin=True, files=(".hermes/auth.json",), keys=("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"),
         login="hermes", note="In-memory task list only: no files, terminal, web or MCP.", verified=True),
     "omp": HelperFacts(
-        "Oh My Pi", ("omp", "-p", "--no-tools", "--no-extensions", "{prompt}"),
-        keys=("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"), login="omp",
+        "Oh My Pi", ("omp", "-p", "--no-tools", "--no-extensions"),
+        stdin=True, keys=("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"), login="omp",
         signed_in=True, note="No tools or extensions."),
     "openclaw": HelperFacts(
-        "OpenClaw", ("openclaw", "agent", "exec", "--config-override", '{"tools":{"deny":["*"]}}', "{prompt}"),
-        keys=("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"), login="openclaw", signed_in=True,
+        "OpenClaw",
+        ("openclaw", "agent", "exec", "--config-override", '{"tools":{"deny":["*"]}}', "--message-file", "-"),
+        stdin=True, keys=("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"), login="openclaw", signed_in=True,
         note="Every tool denied."),
     "pi": HelperFacts(
         "pi", ("pi", "-p", "--no-session", "--no-tools", "--no-mcp", "--no-extensions", "--no-context-files",
@@ -1230,8 +1230,9 @@ def _kill_group(proc: subprocess.Popen) -> None:
 
 def _run_helper(argv: list, data: bytes | None, *, env: dict, cwd: str, timeout: float, stopped,
                 max_bytes: int = MAX_ANSWER) -> tuple[bytes, bytes, int]:
-    """argv (no shell) in its own process group, `data` on stdin; (stdout, stderr tail, exit code).
-    Cancel, the deadline or too much output kill the whole group (AskError)."""
+    """argv (no shell) in its own process group, prompt `data` on stdin (never in process
+    arguments); returns (stdout, stderr tail, exit code). Cancel, the deadline or too much output
+    kill the whole group (AskError)."""
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env,
@@ -1324,10 +1325,12 @@ def _replace(parts: list, old: tuple, new: tuple) -> list:
 
 
 def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False,
-             schema_file: str | None = None) -> tuple[list[str], bytes | None]:
-    """(argv, stdin) for one ask by a catalog helper: no shell; NULs dropped; a prompt in argv that
-    starts with "-" gets a space so it is never an option; ARGV_PROMPT_MAX guarded."""
+             schema_file: str | None = None) -> tuple[list[str], bytes]:
+    """(argv, stdin) for one ask by a catalog helper: no shell; NULs dropped; prompt content is
+    never passed in argv (always sent on stdin so other local users cannot see it in process args)."""
     facts = HELPERS[helper_id]
+    if not facts.stdin or any("{prompt}" in a for a in facts.argv):
+        raise AskError("helper must read prompt from stdin")
     parts = list(facts.argv[1:])
     if web:
         for old, new in facts.web:
@@ -1335,13 +1338,10 @@ def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False,
     if schema_file and facts.schema:
         schema = [schema_file if a == "{schema}" else a for a in facts.schema]
         parts = parts[:-1] + schema + parts[-1:] if parts and parts[-1] == "-" else parts + schema
+    if any("{prompt}" in a for a in parts):
+        raise AskError("helper must read prompt from stdin")
     clean = prompt.replace("\x00", "")
-    if facts.stdin:
-        return [program] + [a for a in parts if a != "{prompt}"], clean.encode()
-    lone = f" {clean}" if clean.startswith("-") else clean
-    if len(lone.encode()) > ARGV_PROMPT_MAX:          # with the space it may get: what argv carries
-        raise AskError("the question is too long for this helper")
-    return [program] + [lone if a == "{prompt}" else a.replace("{prompt}", clean) for a in parts], None
+    return [program] + parts, clean.encode()
 
 
 # ask(approved=…) to a helper id that is not in it: the user did not approve that helper for this data.
@@ -1471,17 +1471,19 @@ def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str,
         timeout: float = TIMEOUT, web: bool = False, cancel=None, result_of=None, home=None,
         env=None, approved=None) -> str:
     """One answer as text from any helper id of helpers(): an agent through its one-shot argv
-    without tools (web=True: web search/fetch for the agents that can, Helper.web), a server model
-    through its server's chat completion (loopback only; the server may still pass it on). schema: the answer should be one JSON
-    object matching it (said in the prompt; Codex also gets it as --output-schema; local servers get it
-    as structured output at temperature 0 in their one request: a server that refuses it is an error).
-    The run and its tokens go into the shared log (server models: cost 0); result_of(answer) -> short
-    text, as in look_up (its error is raised as it is). cancel: a threading.Event or a callable; set,
-    the agent's process group is killed or the HTTP request closed. approved: for private data, the
-    helper ids the user explicitly approved for it (the plugin stores that consent per helper id,
-    names the destination and shows the forwarding warning when it asks, and lets the user take it
-    back); a helper id not in it raises AskError(NOT_APPROVED_ERROR) before anything runs. None: no
-    such limit (data the user sends with a click that names the destination). Raises AskError."""
+    without tools (prompt content is always passed on stdin, never in process arguments; web=True:
+    web search/fetch for the agents that can, Helper.web), or a server model through its server's
+    chat completion HTTP request body (loopback only; the server may still pass it on). schema: the
+    answer should be one JSON object matching it (said in the prompt; Codex also gets it as
+    --output-schema; local servers get it as structured output at temperature 0 in their one
+    request: a server that refuses it is an error). The run and its tokens go into the shared log
+    (server models: cost 0); result_of(answer) -> short text, as in look_up (its error is raised as
+    it is). cancel: a threading.Event or a callable; set, the agent's process group is killed or the
+    HTTP request closed. approved: for private data, the helper ids the user explicitly approved
+    for it (the plugin stores that consent per helper id, names the destination and shows the
+    forwarding warning when it asks, and lets the user take it back); a helper id not in it raises
+    AskError(NOT_APPROVED_ERROR) before anything runs. None: no such limit (data the user sends
+    with a click that names the destination). Raises AskError."""
     if not isinstance(helper_id, str) or not _ID.match(helper_id):
         raise AskError("unknown helper")
     home, env = _home_env(home, env)

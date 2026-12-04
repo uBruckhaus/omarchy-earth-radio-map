@@ -563,5 +563,6 @@
   "{0} is not running. Start it or choose another helper above.": "{0} draait niet. Start het of kies hierboven een andere helper.",
   "{0} is not signed in. Sign in or choose another helper above.": "{0} is niet aangemeld. Meld je aan of kies hierboven een andere helper.",
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} kan je vraag doorgeven aan andere diensten (bijvoorbeeld een cloudmodel); {app} kan dat niet controleren.",
-  "{name} at {address}": "{name} op {address}"
+  "{name} at {address}": "{name} op {address}",
+  "Cannot undo: this scheduled start was changed in the meantime.": "Ongedaan maken niet mogelijk: deze geplande start is intussen gewijzigd."
 }

@@ -220,6 +220,38 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertEqual(runner.run("codex", "hi", None, task="t"), "ok")    # no private data: no approval needed
         self.assertEqual(calls, ["claude", "ollama:q", "llama:q", "codex"])
 
+    def test_every_plugin_ai_helper_sends_prompt_on_stdin_never_argv(self) -> None:
+        """HANCORE #16741: every helper in plugin_ai.HELPERS reads prompts from stdin, never process argv,
+        so questions and approved favorite names/nicknames never appear in process arguments."""
+        from unittest import mock
+        import plugin_ai
+
+        secret_prompt = "What's on SecretNickRadio (My Private Favorite)?\n-secret-flag"
+        self.assertTrue(plugin_ai.HELPERS)
+        for hid, facts in plugin_ai.HELPERS.items():
+            with self.subTest(helper=hid):
+                self.assertTrue(facts.stdin, f"{hid} must read prompt from stdin")
+                self.assertFalse(any("{prompt}" in a for a in facts.argv), f"{hid} has {{prompt}} in argv")
+                for web in (False, True):
+                    argv, data = plugin_ai.ask_argv(
+                        hid, f"/usr/bin/{facts.argv[0]}", secret_prompt,
+                        web=web and bool(facts.web), schema_file="/tmp/schema.json",
+                    )
+                    self.assertIsInstance(data, bytes)
+                    self.assertEqual(data.decode("utf-8"), secret_prompt)
+                    joined = " ".join(argv)
+                    self.assertNotIn("SecretNickRadio", joined)
+                    self.assertNotIn("My Private Favorite", joined)
+                    self.assertNotIn("-secret-flag", joined)
+                    self.assertNotIn("{prompt}", joined)
+        # Guardrail: ask_argv refuses any helper configured with stdin=False or {prompt} in argv
+        bad_stdin = plugin_ai.HelperFacts("Bad", ("bad", "-p"), stdin=False)
+        bad_placeholder = plugin_ai.HelperFacts("Bad2", ("bad2", "-p", "{prompt}"), stdin=True)
+        with mock.patch.dict(plugin_ai.HELPERS, {"bad1": bad_stdin, "bad2": bad_placeholder}):
+            for bad_id in ("bad1", "bad2"):
+                with self.assertRaises(plugin_ai.AskError):
+                    plugin_ai.ask_argv(bad_id, "/usr/bin/bad", secret_prompt)
+
     def test_selectable_helpers_filters_empty_server_stubs(self) -> None:
         raw = [
             {"id": "claude", "name": "Claude Code", "kind": "agent", "ready": True},

@@ -47,7 +47,7 @@ class ProgrammeCardActions:
     open_programme: Callable[[ProgrammeHit], None]
     play_hit: Callable[[ProgrammeHit], None]
     can_play: Callable[[ProgrammeHit], bool]
-    undo_answer: Callable[[ProgrammeAnswer], bool]
+    undo_answer: Callable[[ProgrammeAnswer], bool | None]
     edit_entry: Callable[[ScheduleEntry], None]
     open_schedule: Callable[[], None]
     pick_station: Callable[[ProgrammeAnswer, str], None]
@@ -132,8 +132,16 @@ def _fill(box: Gtk.Box, ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: Programme
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         undo = _button(_("Undo"), lambda: None)
         edit = _button(_("Edit"), lambda: actions.edit_entry(ans.entry))
+        stale_note = lambda: box.append(
+            _label(_("Cannot undo: this scheduled start was changed in the meantime."), "erm-station-meta")
+        )
         # an undone new start is gone: nothing left to edit
-        undo.connect("clicked", lambda b: _undo_clicked(b, ans, actions, disable=[edit] if kind == "scheduled" else []))
+        undo.connect(
+            "clicked",
+            lambda b: _undo_clicked(
+                b, ans, actions, disable=[edit] if kind == "scheduled" else [], on_stale=stale_note,
+            ),
+        )
         row.append(undo)
         row.append(edit)
         row.append(_button(_("Open schedule"), actions.open_schedule))
@@ -151,7 +159,10 @@ def _fill(box: Gtk.Box, ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: Programme
             box.append(_label(entry_line(e, tz), "erm-station-meta"))
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         undo = _button(_("Undo"), lambda: None)
-        undo.connect("clicked", lambda b: _undo_clicked(b, ans, actions))
+        stale_note = lambda: box.append(
+            _label(_("Cannot undo: this scheduled start was changed in the meantime."), "erm-station-meta")
+        )
+        undo.connect("clicked", lambda b: _undo_clicked(b, ans, actions, on_stale=stale_note))
         row.append(undo)
         row.append(_button(_("Open schedule"), actions.open_schedule))
         box.append(row)
@@ -245,12 +256,17 @@ def _cancel_clicked(buttons, cancelled) -> None:
 
 
 def _undo_clicked(btn: Gtk.Button, ans: ProgrammeAnswer, actions: ProgrammeCardActions, *,
-                  disable: list | tuple = ()) -> None:
-    if actions.undo_answer(ans):
+                  disable: list | tuple = (), on_stale: Callable[[], None] | None = None) -> None:
+    result = actions.undo_answer(ans)
+    if result:
         btn.set_label(_("Undone"))
         btn.set_sensitive(False)
         for other in disable:
             other.set_sensitive(False)
+    elif result is False:
+        btn.set_sensitive(False)
+        if on_stale is not None:
+            on_stale()
 
 
 def _assumed(box: Gtk.Box, ans: ProgrammeAnswer) -> None:

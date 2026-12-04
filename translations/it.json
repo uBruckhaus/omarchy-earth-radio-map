@@ -563,5 +563,6 @@
   "{0} is not running. Start it or choose another helper above.": "{0} non è in esecuzione. Avvialo o scegli un altro assistente sopra.",
   "{0} is not signed in. Sign in or choose another helper above.": "{0} non ha effettuato l'accesso. Accedi o scegli un altro assistente sopra.",
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} può inoltrare la tua domanda ad altri servizi (per esempio un modello cloud); {app} non può verificarlo.",
-  "{name} at {address}": "{name} su {address}"
+  "{name} at {address}": "{name} su {address}",
+  "Cannot undo: this scheduled start was changed in the meantime.": "Impossibile annullare: questo avvio programmato è stato modificato nel frattempo."
 }

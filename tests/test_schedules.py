@@ -273,9 +273,53 @@ class TestStore(StoreCase):
         shown_b = self.store.get(b.id)
         changed = self.store.update_if_unchanged(shown_b, duration_min=5)
         self.assertEqual(changed.duration_min, 5)
-        self.assertTrue(self.store.revert(shown_b))
+        self.assertTrue(self.store.revert_if_unchanged(shown_b, changed))
         self.assertEqual(([e.id for e in self.store.entries()], self.store.get(b.id).duration_min),
                          ([a.id, b.id, c.id], 0))
+
+    def test_compare_and_undo_refuses_stale_entries(self) -> None:
+        """HANCORE #16741: Undo of add, modify and delete compares under lock and never erases a later edit."""
+        rec = Recurrence.repeating("daily", "07:00", tz=BERLIN)
+        # Undo of an add: refused if edited afterwards
+        added = self.store.create_entry(station=station(), recurrence=rec)
+        self.store.update_entry(added.id, label="user edit", duration_min=30)
+        before, saves = self.path.read_bytes(), len(self.saved)
+        self.assertIsNone(self.store.delete_if_unchanged([added]))
+        self.assertEqual((self.path.read_bytes(), len(self.saved)), (before, saves))
+        self.assertEqual(self.store.get(added.id).label, "user edit")
+
+        # Undo of a modify: refused if edited or deleted afterwards, or mismatched IDs
+        shown = self.store.get(added.id)
+        committed = self.store.update_if_unchanged(shown, duration_min=45)
+        self.assertIsNotNone(committed)
+        self.store.update_entry(added.id, label="later edit")
+        before, saves = self.path.read_bytes(), len(self.saved)
+        self.assertFalse(self.store.revert_if_unchanged(shown, committed))
+        self.assertEqual((self.path.read_bytes(), len(self.saved)), (before, saves))
+        self.assertEqual((self.store.get(added.id).label, self.store.get(added.id).duration_min), ("later edit", 45))
+        other = self.store.create_entry(station=station("u2", "WDR 5"), recurrence=rec)
+        self.assertFalse(self.store.revert_if_unchanged(shown, other))
+
+        # Undo of a delete (single & batch): refused with no partial write if any deleted ID already exists
+        tokens = self.store.delete_if_unchanged([self.store.get(added.id), self.store.get(other.id)])
+        self.assertEqual(len(tokens), 2)
+        # Simulate one of the deleted IDs being re-created/edited meanwhile
+        recreated = ScheduleEntry(
+            id=added.id, station=station("u3", "SWR 2"), recurrence=rec, label="recreated",
+            next_fire_epoch=added.next_fire_epoch,
+        )
+        doc = self.store.load()
+        doc.entries.append(recreated)
+        self.path.write_bytes(schedules._encode(doc))
+        before, saves = self.path.read_bytes(), len(self.saved)
+        self.assertFalse(self.store.restore_many_if_absent(list(reversed(tokens))))
+        self.assertEqual((self.path.read_bytes(), len(self.saved)), (before, saves))
+        self.assertEqual([e.id for e in self.store.entries()], [added.id])
+        self.assertEqual(self.store.get(added.id).label, "recreated")
+        # Once absent again, batch restore succeeds cleanly
+        self.store.delete_entry(added.id)
+        self.assertTrue(self.store.restore_many_if_absent(list(reversed(tokens))))
+        self.assertEqual([e.id for e in self.store.entries()], [added.id, other.id])
 
     def test_restore_of_a_passed_one_shot_keeps_it_off(self) -> None:
         a = self.store.create_entry(station=station(), recurrence=Recurrence.once(self.clock.now + 120, BERLIN))

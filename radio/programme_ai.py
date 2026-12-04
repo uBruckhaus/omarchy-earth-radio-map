@@ -648,9 +648,9 @@ def modified_recurrence(entry: ScheduleEntry, res: Resolved, now: _dt.datetime) 
     return Recurrence.repeating(kind, hm, days, tz), duration
 
 
-def undo_modify(store: ScheduleStore, before: ScheduleEntry) -> bool:
-    """The start becomes ``before`` again, in one locked write (never deleted-then-restored in two)."""
-    return store.revert(before)
+def undo_modify(store: ScheduleStore, before: ScheduleEntry, committed: ScheduleEntry) -> bool:
+    """The start becomes ``before`` again, in one locked compare-and-write, only while still ``committed``."""
+    return store.revert_if_unchanged(before, committed)
 
 
 def user_countries(favorite_countries: Iterable[str], env: dict[str, str] | None = None) -> list[str]:
@@ -895,7 +895,7 @@ def confirm_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> ProgrammeAnswe
         if ans.action == "create":
             if ans.station is None or ans.plan is None:
                 raise ValueError("incomplete proposal")
-            out.entry = create_start(store, ans.station, ans.plan)
+            out.entry = replace(create_start(store, ans.station, ans.plan))
             out.kind = "scheduled"
         elif ans.action == "delete":
             tokens = store.delete_if_unchanged(list(ans.entries))
@@ -915,7 +915,7 @@ def confirm_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> ProgrammeAnswe
             if updated is None:
                 out.kind, out.entry = "stale", before
             else:
-                out.kind, out.entry = "modified", updated
+                out.kind, out.entry, out.after = "modified", updated, replace(updated)
     except ScheduleError as err:
         out.kind, out.message = "need_editor", err.code
         if ans.action == "modify":
@@ -925,13 +925,17 @@ def confirm_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> ProgrammeAnswe
 
 
 def undo_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> bool:
-    """Undo what an answer did (created, deleted or modified starts)."""
+    """Compare-and-undo what an answer committed (created, deleted or modified starts), in one locked
+    transaction: refuses (returns False, writes nothing) if any touched start was edited, deleted or
+    re-created since ``confirm_answer`` committed."""
     if ans.kind == "scheduled" and ans.entry is not None:
-        return store.delete_entry(ans.entry.id) is not None
+        return store.delete_if_unchanged([ans.entry]) is not None
     if ans.kind == "deleted":
-        return store.restore_many(list(reversed(ans.undo_tokens)))
+        return store.restore_many_if_absent(list(reversed(ans.undo_tokens)))
     if ans.kind == "modified" and ans.before is not None:
-        return undo_modify(store, ans.before)
+        committed = ans.entry or ans.after
+        if committed is not None:
+            return undo_modify(store, ans.before, committed)
     return False
 
 
@@ -963,7 +967,9 @@ def schedule_hit(store: ScheduleStore, station: RadioStation, hit: ProgrammeHit,
 def undo_hit_schedule(store: ScheduleStore, result: HitSchedule) -> bool:
     """Undo only what ``schedule_hit`` changed, and only while the start is still as it left it: delete a
     start it created, switch one it enabled off again (never raises for a start changed meanwhile)."""
-    return store.undo_programme_schedule(result.entry.id, result.mode, result.entry.programme)
+    return store.undo_programme_schedule(
+        result.entry.id, result.mode, result.entry.programme, expected=result.entry,
+    )
 
 
 class StationResolver:

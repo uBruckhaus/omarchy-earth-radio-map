@@ -13,8 +13,9 @@ first occurrence only).
 
 Public API used by the UI (and later by the programme dialog and Ask AI):
 ``ScheduleStore.create_entry()``, ``update_entry()``, ``set_enabled()``, ``delete_entry()`` -> undo token,
-``restore()``, ``update_if_unchanged()`` / ``delete_if_unchanged()`` (compare-and-write for a confirmed Ask
-proposal, one locked transaction each), ``restore_many()``, ``revert()``, ``entries()``, ``pending()``, ``next_pending()``, ``find_programme_entry()``,
+``restore()``, ``update_if_unchanged()`` / ``delete_if_unchanged()`` / ``revert_if_unchanged()`` /
+``restore_many_if_absent()`` (compare-and-write / compare-and-undo, one locked transaction each),
+``restore_many()``, ``entries()``, ``pending()``, ``next_pending()``, ``find_programme_entry()``,
 ``conflicts()``, ``claim_due()`` and ``TimerSync.sync()``.
 """
 
@@ -883,10 +884,17 @@ class ScheduleStore:
                 pass
         return result, mode
 
-    def undo_programme_schedule(self, entry_id: str, mode: str, programme: ProgrammeRef | None) -> bool:
+    def undo_programme_schedule(
+        self,
+        entry_id: str,
+        mode: str,
+        programme: ProgrammeRef | None,
+        *,
+        expected: ScheduleEntry | None = None,
+    ) -> bool:
         """Undo of ``schedule_programme``, in one locked step and only while the start is still what that
         call left: a ``created`` start is deleted, an ``enabled`` one switched off again. A start that was
-        deleted, switched off or given another programme since is left alone (False)."""
+        deleted, switched off, edited or given another programme since is left alone (False)."""
         if mode not in ("created", "enabled") or programme is None:
             return False
         with file_lock(self._path):
@@ -898,18 +906,15 @@ class ScheduleStore:
             if not entry.enabled or entry.programme is None or (entry.programme.provider, entry.programme.id) != (
                     programme.provider, programme.id):
                 return False
+            if expected is not None and not same_start(entry, expected):
+                return False
             if mode == "created":
                 del doc.entries[idx]
             else:
                 entry.enabled = False
                 entry.next_fire_epoch = 0
-            doc.updated_at = self.now()
-            atomic_write_bytes(self._path, _encode(doc), mode=0o600)
-        if self.on_saved is not None:
-            try:
-                self.on_saved(doc)
-            except Exception:
-                pass
+            self._write_locked(doc, self.now())
+        self._notify(doc)
         return True
 
     def delete_entry(self, entry_id: str) -> UndoToken | None:
@@ -946,31 +951,47 @@ class ScheduleStore:
         return tokens
 
     def restore(self, token: UndoToken | None) -> bool:
-        return self.restore_many([token] if token is not None else [])
+        return self.restore_many_if_absent([token] if token is not None else [])
 
-    def restore_many(self, tokens: list[UndoToken]) -> bool:
-        """Puts deleted starts back (in the given order) in one locked write; a start whose id is back
-        already, or a full store, is skipped. True when at least one came back (nothing written otherwise)."""
+    def restore_many_if_absent(self, tokens: list[UndoToken]) -> bool:
+        """All-or-nothing compare-and-restore for Undo of a deletion (or batch deletion): in ONE locked
+        transaction, re-read the file and put EVERY token back ONLY while NONE of their IDs currently
+        exists in the store (and all fit within ``MAX_ENTRIES``). Returns False (nothing written) when
+        ``tokens`` is empty, any ID is already present (re-created/edited/restored meanwhile), or the
+        store has no room."""
         if not tokens:
+            return False
+        wanted_ids = [t.entry.id for t in tokens]
+        if len(set(wanted_ids)) != len(wanted_ids):
             return False
         now = self.now()
         with file_lock(self._path):
             doc = self.load()
-            restored = [self._restore_into(doc, t, now) for t in tokens]
-            if not any(restored):
+            existing = {e.id for e in doc.entries}
+            if any(eid in existing for eid in wanted_ids) or len(doc.entries) + len(tokens) > MAX_ENTRIES:
                 return False
+            for t in tokens:
+                self._restore_into(doc, t, now)
             self._write_locked(doc, now)
         self._notify(doc)
         return True
 
-    def revert(self, before: ScheduleEntry) -> bool:
-        """Undo of a change: the stored start becomes ``before`` again at its place, in one locked write
-        (False, nothing written, when the start is gone)."""
+    def restore_many(self, tokens: list[UndoToken]) -> bool:
+        """Puts deleted starts back (in the given order) in one locked all-or-nothing write; delegates to
+        ``restore_many_if_absent`` so an existing ID is never overwritten and a batch is never half-restored."""
+        return self.restore_many_if_absent(tokens)
+
+    def revert_if_unchanged(self, before: ScheduleEntry, committed: ScheduleEntry) -> bool:
+        """Compare-and-revert for Undo of a change: in ONE locked transaction, put ``before`` back at its
+        place ONLY while the stored start with ``before.id`` still matches ``committed`` (``same_start``).
+        Returns False (nothing written) when the start was edited or deleted since it was committed."""
+        if before.id != committed.id:
+            return False
         now = self.now()
         with file_lock(self._path):
             doc = self.load()
             idx = next((i for i, e in enumerate(doc.entries) if e.id == before.id), -1)
-            if idx < 0:
+            if idx < 0 or not same_start(doc.entries[idx], committed):
                 return False
             del doc.entries[idx]
             self._restore_into(doc, UndoToken(replace(before), idx), now)

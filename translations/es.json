@@ -563,5 +563,6 @@
   "{0} is not running. Start it or choose another helper above.": "{0} no se está ejecutando. Inícialo o elige otro asistente arriba.",
   "{0} is not signed in. Sign in or choose another helper above.": "{0} no tiene la sesión iniciada. Inicia sesión o elige otro asistente arriba.",
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} puede pasar tu pregunta a otros servicios (por ejemplo, un modelo en la nube); {app} no puede comprobarlo.",
-  "{name} at {address}": "{name} en {address}"
+  "{name} at {address}": "{name} en {address}",
+  "Cannot undo: this scheduled start was changed in the meantime.": "No se puede deshacer: este inicio programado se cambió mientras tanto."
 }

@@ -563,5 +563,6 @@
   "{0} is not running. Start it or choose another helper above.": "{0} läuft nicht. Starte ihn oder wähle oben einen anderen Helfer.",
   "{0} is not signed in. Sign in or choose another helper above.": "{0} ist nicht angemeldet. Melde dich an oder wähle oben einen anderen Helfer.",
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} kann deine Frage an andere Dienste weitergeben (zum Beispiel an ein Cloud-Modell); {app} kann das nicht prüfen.",
-  "{name} at {address}": "{name} unter {address}"
+  "{name} at {address}": "{name} unter {address}",
+  "Cannot undo: this scheduled start was changed in the meantime.": "Rückgängig nicht möglich: Dieser geplante Start wurde inzwischen geändert."
 }

@@ -3183,7 +3183,7 @@ class EarthRadioApp(Gtk.Application):
             open_programme=open_programme,
             play_hit=play_hit,
             can_play=lambda hit: station_for(hit) is not None,
-            undo_answer=lambda a: bool(guarded(programme_ai.undo_answer, store, a)),
+            undo_answer=lambda a: guarded(programme_ai.undo_answer, store, a),
             edit_entry=lambda entry: self._open_schedule_editor(entry.station, entry=store.get(entry.id) or entry),
             open_schedule=lambda: self._set_schedule_open(True),
             pick_station=lambda a, key: self._on_programme_ask(a.question, interp=a.interp, pick_key=key),
