@@ -1,6 +1,6 @@
 """Ask AI runner and safe response parser for Earth Radio Map.
 
-Built on top of the vendored ``plugin_ai.py`` using Python standard library only.
+Built on top of the vendored ``plugin_ai.py`` (API 3) using Python standard library only.
 Discovers installed AI coding agents and the loopback model servers (llama-server, LM Studio, Ollama),
 lists them in one "model servers first" order (llama-server / LM Studio, then Ollama, AI agents last:
 an order only), runs one cancellable tool-free prompt at a time, and parses optional structured action
@@ -80,8 +80,9 @@ __all__ = [
 ]
 
 PLUGIN = "earth-radio-map"
-# AskRunner.run(approved=...) to a helper the user did not approve for this (private) data
-NOT_APPROVED_ERROR = "this helper is not approved for this data"
+# AskRunner.run(approved=...) / plugin_ai.ask(approved=...) to a helper the user did not approve for
+# this (private) data
+NOT_APPROVED_ERROR = plugin_ai.NOT_APPROVED_ERROR
 ASK_TIMEOUT = 240.0
 MAX_ANSWER_BYTES = plugin_ai.MAX_ANSWER
 MAX_ANSWER_CHARS = 20_000
@@ -197,38 +198,22 @@ FAVORITES_CONSENT_HINT = N_(
     "the approval names where they go and holds for that helper only."
 )
 APP_NAME = "Earth Radio Map"
-_SERVER_PORTS = {"llama": 8080, "lmstudio": 1234, "ollama": 11434}
-_SERVER_NAMES = {"llama": "llama-server", "lmstudio": "LM Studio", "ollama": "Ollama"}
-
-
-def _helper_name(helper: dict[str, Any] | str | None) -> str:
-    hid = helper.get("id") if isinstance(helper, dict) else helper
-    hid = hid.strip() if isinstance(hid, str) else ""
-    kind, sep, model = hid.partition(":")
-    if sep and kind in _SERVER_NAMES:
-        return f"{_SERVER_NAMES[kind]} · {model}" if model else _SERVER_NAMES[kind]
-    name = helper.get("name") if isinstance(helper, dict) else None
-    if isinstance(name, str) and name.strip():
-        return name.strip()
-    facts = plugin_ai.HELPERS.get(hid)
-    return facts.name if facts is not None else (hid or "AI")
 
 
 def destination(helper: dict[str, Any] | str | None, *, address: bool = True) -> str:
-    """Where a send to this helper goes, named for the user before the send: the helper's name
-    ("Claude Code", "pi · qwen3"), and for a model server the server, the model and its loopback
-    address ("llama-server · gemma at 127.0.0.1:8080"). address=False: the name only."""
-    name = _helper_name(helper)
-    hid = helper.get("id") if isinstance(helper, dict) else helper
-    kind = hid.partition(":")[0] if isinstance(hid, str) and ":" in hid else ""
-    if not address or kind not in _SERVER_PORTS:
-        return name
-    return _("{name} at {address}").format(name=name, address=f"127.0.0.1:{_SERVER_PORTS[kind]}")
+    """Where a send to this helper goes, named for the user before the send (``plugin_ai.destination``):
+    the helper's name ("Claude Code", "pi · qwen3"), and for a model server the server, the model and
+    its loopback address ("llama-server · gemma at 127.0.0.1:8080", the "at" translated).
+    address=False: the name only."""
+    return plugin_ai.destination(helper if helper is not None else "", address=address,
+                                 at=_("{name} at {address}"))
 
 
 def forwarding_warning(helper: dict[str, Any] | str | None) -> str:
-    """FORWARDING_WARNING for this helper, translated: shown, always, wherever a send to it starts."""
-    return _(FORWARDING_WARNING).format(helper=destination(helper, address=False), app=APP_NAME)
+    """FORWARDING_WARNING for this helper, translated (``plugin_ai.forwarding_warning``): shown,
+    always, wherever a send to it starts."""
+    return plugin_ai.forwarding_warning(helper if helper is not None else "", APP_NAME,
+                                        text=_(FORWARDING_WARNING))
 
 
 def favorites_consent_text(helper: dict[str, Any]) -> str:
@@ -431,6 +416,7 @@ class AskRunner:
                     web=web and can_search_web(helper_id),
                     cancel=cancel,
                     result_of=checked,
+                    approved=None if approved is None else tuple(approved),
                 )
             except AskError:
                 raise

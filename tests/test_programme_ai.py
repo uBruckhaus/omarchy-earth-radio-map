@@ -1098,10 +1098,11 @@ class PrivacyAndConsentTest(unittest.TestCase):
                 self.assertFalse(ans.interp.used_rules)
                 self.assertFalse(ans.not_approved)
 
-    def test_local_server_dispatch_one_request_loopback_only(self):
-        """Ollama cloud models are neither listed nor asked (best effort only: Ollama is never local, so
-        require_local refuses every Ollama model); redirects are errors; one request per question (a 503 or a
-        refused schema is an error, never a retry or a weaker resend); only loopback ports."""
+    def test_server_dispatch_one_request_loopback_only(self):
+        """Ollama cloud models are neither listed nor asked (best effort only, no promise); approved= refuses a
+        helper the user did not approve before anything is sent (whatever its kind); redirects are errors; one
+        request per question (a 503 or a refused schema is an error, never a retry or a weaker resend); only
+        loopback ports."""
         from unittest import mock
         import plugin_ai
 
@@ -1132,12 +1133,16 @@ class PrivacyAndConsentTest(unittest.TestCase):
                 with self.assertRaises(plugin_ai.AskError):
                     plugin_ai.ask(f"ollama:{cloud}", "hi", plugin="t", task="t")
                 self.assertNotIn(("POST", 11434, "/api/chat"), calls, msg=cloud)
-            # Ollama is never local: require_local (saved favorites) refuses even a listed model, nothing is sent
+            # approved= (saved favorites): a listed model that is not the approved one gets nothing
             calls.clear()
-            with self.assertRaises(plugin_ai.AskError) as refused:
-                plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t", require_local=True)
-            self.assertEqual(str(refused.exception), plugin_ai.LOCAL_DRIFT_ERROR)
+            for approved in ((), ("llama:qwen2.5",), "claude"):
+                with self.assertRaises(plugin_ai.AskError) as refused:
+                    plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t", approved=approved)
+                self.assertEqual(str(refused.exception), plugin_ai.NOT_APPROVED_ERROR)
             self.assertEqual(calls, [])
+            self.assertEqual(plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t",
+                                           approved=("ollama:qwen2.5",)), "local answer")
+            calls.clear()
             # Without favorites a listed Ollama model may answer (one request)
             self.assertEqual(plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t"), "local answer")
             self.assertEqual(calls.count(("POST", 11434, "/api/chat")), 1)
@@ -1159,7 +1164,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
             ):
                 with self.assertRaises(plugin_ai.AskError):
                     plugin_ai.ask("llama:qwen2.5", "hi", schema={"type": "object"}, plugin="t", task="t",
-                                  require_local=True)
+                                  approved=("llama:qwen2.5",))
             self.assertEqual(len(posts), 1, msg=status)
             self.assertIn("response_format", posts[0], msg=status)      # the one request kept its schema
 
@@ -1170,7 +1175,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
             mock.patch.object(plugin_ai, "record", return_value=None),
         ):
             with self.assertRaises(plugin_ai.AskError):
-                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", require_local=True)
+                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", approved=("llama:qwen2.5",))
         # Only a 2xx status is an answer: a 1xx reply with a JSON body is an error too
         with (
             mock.patch.object(plugin_ai, "local_http", return_value=(101, {"choices": [{"message": {"content": "x"}}]})),
@@ -1178,9 +1183,9 @@ class PrivacyAndConsentTest(unittest.TestCase):
             mock.patch.object(plugin_ai, "record", return_value=None),
         ):
             with self.assertRaises(plugin_ai.AskError):
-                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", require_local=True)
+                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", approved=("llama:qwen2.5",))
         # Cancelled while the server is still loading (503): no further request; the model list
-        # check gets the cancel too (Ollama without require_local: it is never local)
+        # check gets the cancel too
         import threading
         stop = threading.Event()
         seen: list[tuple[str, object]] = []

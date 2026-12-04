@@ -116,7 +116,7 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
             plugin_ai.Helper("pi", "pi", "agent", "plan", True),
             plugin_ai.Helper("llama:qwen2.5", "Local LLM · qwen2.5", "local", "free", True, local=True),
             plugin_ai.Helper("ollama:llama3.2", "Ollama · llama3.2", "ollama", "plan", True,
-                             plugin_ai.OLLAMA_NOTE.format(app="Earth Radio Map")),
+                             plugin_ai.forwarding_warning("ollama:llama3.2", "Earth Radio Map")),
             plugin_ai.Helper("lmstudio:mistral", "LM Studio · mistral", "local", "free", True, local=True),
         ]
         seen_app: list[str] = []
@@ -132,8 +132,9 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
                          ["llama:qwen2.5", "lmstudio:mistral", "ollama:llama3.2", "claude", "pi"])
         self.assertEqual([s["local"] for s in states], [True, True, False, False, False])
         ollama = states[2]
-        self.assertIn("does not promise that it stays on this PC", ollama["note"])
+        self.assertIn("may pass your question on to other services", ollama["note"])
         self.assertNotIn("nothing leaves", ollama["note"])
+        self.assertNotIn("this PC", ollama["note"])
         # The drop-down lists that order, and Automatic picks its first ready entry
         self.assertEqual([s["id"] for s in selectable_helpers(states)], [s["id"] for s in states])
         self.assertEqual(choose_helper("", states), "llama:qwen2.5")
@@ -174,6 +175,11 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertIn("is not running", offline_choice_text("pi:local/qwen2.5"))
         self.assertEqual(offline_choice_text("codex"), "Codex is not signed in. Sign in or choose another helper above.")
         self.assertIsNone(offline_choice_text(""))
+        # the app's translatable warning is the shared library's text (API 3)
+        import plugin_ai
+        self.assertEqual(FORWARDING_WARNING, plugin_ai.FORWARDING_WARNING)
+        self.assertEqual(NOT_APPROVED_ERROR, plugin_ai.NOT_APPROVED_ERROR)
+        self.assertEqual(plugin_ai.API, 3)
         # no locality claim in any Ask AI text (English source and all 8 catalogs)
         banned = ("local", "on this pc", "this computer", "never leave", "nothing leaves", "stays on", "offline",
                   "private")
