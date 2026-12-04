@@ -9,7 +9,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
-from radio.ask_ai import is_local_helper, selectable_helpers
+from radio.ask_ai import FAVORITES_LOCAL_ONLY, helper_tag, is_local_helper, selectable_helpers
 from radio.i18n import SUPPORTED_LANGUAGES, _, language_name, system_language
 from radio.map_skins import MAP_SKINS
 
@@ -292,7 +292,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             self._row(
                 _("Include saved favorites in Ask AI"),
                 self._ai_share_fav_sw,
-                _("Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents."),
+                _(FAVORITES_LOCAL_ONLY),
             )
         )
 
@@ -444,10 +444,7 @@ class SettingsPage(Gtk.ScrolledWindow):
                 is_ready = h.get("ready", h.get("signed_in")) is True
                 if is_ready:
                     ready_count += 1
-                if is_local_helper(h):
-                    tag = _("Local · Free") if is_ready else _("Local · Offline")
-                else:
-                    tag = _("Ready") if is_ready else _("Not signed in")
+                tag = helper_tag(h)
                 ids.append(hid)
                 labels.append(f"{name} ({tag})")
 

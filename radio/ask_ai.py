@@ -1,7 +1,9 @@
 """Ask AI runner and safe response parser for Earth Radio Map.
 
 Built on top of the vendored ``plugin_ai.py`` (API 2) using Python standard library only.
-Discovers installed AI coding agents and local LLM servers (Ollama, llama-server, LM Studio),
+Discovers installed AI coding agents and the loopback model servers (llama-server, LM Studio, Ollama;
+only llama-server and LM Studio count as local: Ollama can forward a question to a cloud model),
+lists them in one "local first" order (llama-server / LM Studio, then Ollama, AI agents last),
 runs one cancellable tool-free prompt at a time, and parses optional structured action intents
 strictly against allowlists (zero URLs are ever accepted from AI output).
 """
@@ -26,24 +28,27 @@ if _ROOT not in sys.path:
 import plugin_ai  # noqa: E402  (vendored at the plugin root; never edited here)
 
 from .categories import CATEGORIES, CATEGORY_BY_ID  # noqa: E402
-from .i18n import LANGUAGE_NAMES, SUPPORTED_CODES, _  # noqa: E402
+from .i18n import LANGUAGE_NAMES, SUPPORTED_CODES, N_, _  # noqa: E402
 from .station import sanitize_text  # noqa: E402
 from .topic_search import BROADCASTER_OPTIONS, LANGUAGE_OPTIONS  # noqa: E402
 
 __all__ = [
+    "AGENT_TOKEN_HINT",
     "ASK_CATEGORIES",
     "ASK_TIMEOUT",
     "CANCEL_GRACE",
+    "FAVORITES_LOCAL_ONLY",
+    "LOCAL_DRIFT_ERROR",
     "MAX_ANSWER_BYTES",
     "MAX_ANSWER_CHARS",
     "MAX_PROMPT_CHARS",
     "MAX_STATION_FILTERS",
     "MAX_TOPIC_SEARCHES",
+    "OLLAMA_HINT",
     "PLUGIN",
     "AskError",
     "AskRunner",
     "Helper",
-    "LOCAL_DRIFT_ERROR",
     "RadioAiAnswer",
     "StationFilterAction",
     "TopicSearchAction",
@@ -56,7 +61,10 @@ __all__ = [
     "format_context_summary",
     "helper_for",
     "helper_states",
+    "helper_tag",
     "is_local_helper",
+    "is_ollama_helper",
+    "offline_choice_text",
     "parse_ai_response",
     "run_in_background",
     "selectable_helpers",
@@ -147,13 +155,59 @@ def ai_effective(setting: Any, ready_helpers: Any) -> bool:
 
 def is_local_helper(helper: dict[str, Any] | str | None) -> bool:
     """Whether the helper (a helper_states() dict or an id) is a local model server that the
-    plugin itself talks to over loopback (llama-server, Ollama, LM Studio).
+    plugin itself talks to over loopback: llama-server or LM Studio only.
 
     Decided by the id alone (``plugin_ai.is_local``), never by a dict's kind/tokens/local
-    fields: AI agents (pi, Hermes, Claude …) are never local, whatever model they use, so saved
-    favorites can never reach them."""
+    fields. Ollama is not local (its chat request names the model only and Ollama can forward
+    it to a cloud model), AI agents (pi, Hermes, Claude …) never are, whatever model they use,
+    so saved favorites can never reach either."""
     hid = helper.get("id") if isinstance(helper, dict) else helper
     return isinstance(hid, str) and plugin_ai.is_local(hid)
+
+
+def is_ollama_helper(helper: dict[str, Any] | str | None) -> bool:
+    """Whether the helper (a dict or an id) is an Ollama model (``ollama:…``, by id): not local,
+    not an agent; its own wording ("Not running", "may forward to a cloud model")."""
+    hid = helper.get("id") if isinstance(helper, dict) else helper
+    return isinstance(hid, str) and plugin_ai.helper_tier(hid) == 1
+
+
+# Ask AI texts (0.7.11): only llama-server and LM Studio run on this PC (is_local_helper);
+# Ollama can forward a question to a cloud model, so it never gets "free"/"local".
+AGENT_TOKEN_HINT = N_(
+    "Each question counts against this agent's plan limits or API tokens. "
+    "A local LLM (llama-server, LM Studio) answers for free — choose it in Settings › AI."
+)
+OLLAMA_HINT = N_(
+    "Ollama can forward a question to a cloud model, so Earth Radio Map does not promise that it stays "
+    "on this PC. For questions that never leave this computer, choose llama-server or LM Studio in Settings › AI."
+)
+FAVORITES_LOCAL_ONLY = N_(
+    "Saved favorites are only sent to a local model server on this PC (llama-server, LM Studio), "
+    "never to Ollama or AI agents."
+)
+
+
+def helper_tag(helper: dict[str, Any]) -> str:
+    """The short state tag of a helper in the drop-downs (Ask AI header and Settings › AI): a local
+    model server "Local · Free"/"Local · Offline", Ollama "Ready"/"Not running" (never "Local" or
+    "Free"), an agent "Ready"/"Not signed in"."""
+    ready = helper.get("ready", helper.get("signed_in")) is True
+    if is_local_helper(helper):
+        return _("Local · Free") if ready else _("Local · Offline")
+    if is_ollama_helper(helper):
+        return _("Ready") if ready else _("Not running")
+    return _("Ready") if ready else _("Not signed in")
+
+
+def offline_choice_text(selected_id: str) -> str | None:
+    """Why a chosen helper that is not ready answers nothing (no other helper is used instead):
+    None for an agent (the generic "no helper ready" text applies)."""
+    if is_ollama_helper(selected_id):
+        return _("Ollama is not running. Start it or choose another helper above.")
+    if is_local_helper(selected_id) or selected_id.startswith("pi:"):
+        return _("Selected local LLM is offline. Start it or choose another helper above.")
+    return None
 
 
 def selectable_helpers(states: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -190,45 +244,36 @@ def helper_states(
     env: dict[str, str] | None = None,
     probe_local: bool = True,
 ) -> list[dict[str, Any]]:
-    """Every installed agent and reachable local LLM on this PC, agents first."""
+    """Every installed agent and loopback model server model on this PC, in the one order the list,
+    Automatic and the sender share (``plugin_ai.automatic_order``): llama-server / LM Studio,
+    then Ollama, AI agents last. ``local`` is ``is_local_helper`` (by id: never Ollama)."""
     out: list[dict[str, Any]] = []
-    for h in plugin_ai.helpers(home=home, env=env, probe_local=probe_local):
+    for h in plugin_ai.automatic_order(plugin_ai.helpers(home=home, env=env, probe_local=probe_local,
+                                                         app="Earth Radio Map")):
         state = h.as_dict()
-        state.update(installed=True, signed_in=h.ready, local=h.tokens == "free")
+        state.update(installed=True, signed_in=h.ready, local=is_local_helper(h.id))
         out.append(state)
     return out
 
 
 def choose_helper(preferred: str = "", states: list[dict[str, Any]] | None = None) -> str | None:
-    """Preferred helper when ready, else first ready agent, else first ready local LLM.
+    """The id of the helper Ask AI uses (the UI shows it, the sender asks it).
 
-    Privacy/cost guard: if the user explicitly selected a local LLM and it is offline,
-    return ``None`` rather than silently falling back to a cloud agent.
+    A chosen helper is used only when it is ready: one that is not (an agent not signed in,
+    Ollama not running, a local model offline, a legacy ``pi:<provider>/<model>`` choice) gives
+    ``None``, never another helper (``plugin_ai.choose_helper``). Automatic (no choice): the first
+    ready helper in the "local first" order (``plugin_ai.automatic_helper``: llama-server /
+    LM Studio, then Ollama, AI agents last), the order helper_states() lists them in.
     """
     states = helper_states() if states is None else states
     pref = (preferred or "").strip()
-    found = [
-        plugin_ai.Helper(
-            str(s.get("id")),
-            str(s.get("name") or s.get("id")),
-            str(s.get("kind") or "agent"),
-            str(s.get("tokens") or "plan"),
-            s.get("ready", s.get("signed_in")) is True,
-        )
-        for s in states
-        if isinstance(s, dict) and isinstance(s.get("id"), str)
-    ]
+    found = [s for s in states if isinstance(s, dict) and isinstance(s.get("id"), str)]
     if pref:
-        # Legacy persisted pi:<provider>/<model> entries were local-only in <= 0.7.7:
-        # fail closed rather than silently falling back to a cloud agent on upgrade.
-        if pref.startswith("pi:"):
-            return None
-        matched_state = next((s for s in states if isinstance(s, dict) and s.get("id") == pref), None)
-        pref_is_local = is_local_helper(matched_state) if matched_state is not None else is_local_helper(pref)
-        if pref_is_local:
-            is_ready = any(h.id == pref and h.ready for h in found)
-            return pref if is_ready else None
-    return plugin_ai.choose_helper(pref, found=found)
+        # Legacy persisted pi:<provider>/<model> entries were local-only in <= 0.7.7: no such
+        # helper exists any more, so this is None as well (never another helper).
+        return plugin_ai.choose_helper(pref, found=found)
+    best = plugin_ai.automatic_helper(found)
+    return best.get("id") if best is not None else None
 
 
 class AskRunner:

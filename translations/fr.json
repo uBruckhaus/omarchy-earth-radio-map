@@ -83,7 +83,7 @@
   "Dismiss": "Fermer",
   "Don't show again": "Ne plus afficher",
   "Draw crisp Natural Earth country borders over every map skin": "Afficher des frontières Natural Earth nettes sur chaque style de carte",
-  "Each question counts against this agent's plan limits or API tokens. A local LLM (Ollama, llama-server, LM Studio) answers for free — choose it in Settings › AI.": "Chaque question compte dans les limites du forfait ou les jetons API de cet agent. Un LLM local (Ollama, llama-server, LM Studio) répond gratuitement — à choisir dans Paramètres › IA.",
+  "Each question counts against this agent's plan limits or API tokens. A local LLM (llama-server, LM Studio) answers for free — choose it in Settings › AI.": "Chaque question compte dans les limites du forfait ou les jetons API de cet agent. Un LLM local (llama-server, LM Studio) répond gratuitement — à choisir dans Paramètres › IA.",
   "Electronic": "Électro",
   "Enter a topic for a multi-angle listening briefing…": "Saisissez un sujet pour un briefing d'écoute multi-angles…",
   "Europe": "Europe",
@@ -551,7 +551,7 @@
   "This sends your saved favorite station names (including custom nicknames) with Programme & schedule AI prompts. Without this, saved favorites are never sent.": "Cela envoie les noms de vos stations favorites enregistrées (y compris vos surnoms) avec les requêtes IA Programme et horaires. Sans cela, les favoris ne sont jamais envoyés.",
   "Limit Ask AI requests to the text you type — no playing station, recent songs, or station list": "Limiter les requêtes IA au texte saisi — sans station en cours, titres récents ni liste de stations",
   "Include saved favorites in Ask AI": "Inclure les favoris enregistrés dans Demander à l'IA",
-  "Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.": "Les favoris enregistrés ne sont envoyés qu'à un serveur de modèles local sur ce PC (llama-server, Ollama, LM Studio), jamais à des agents IA.",
+  "Saved favorites are only sent to a local model server on this PC (llama-server, LM Studio), never to Ollama or AI agents.": "Les favoris enregistrés ne sont envoyés qu'à un serveur de modèles local sur ce PC (llama-server, LM Studio), jamais à Ollama ni à des agents IA.",
   "Create this scheduled start?": "Créer ce démarrage programmé ?",
   "Change this scheduled start?": "Modifier ce démarrage programmé ?",
   "Delete these scheduled starts?": "Supprimer ces démarrages programmés ?",
@@ -560,5 +560,10 @@
   "Nothing is saved until you click Confirm.": "Rien n’est enregistré avant de cliquer sur Confirmer.",
   "Confirm": "Confirmer",
   "Cancelled. Nothing was saved.": "Annulé. Rien n’a été enregistré.",
-  "This scheduled start was changed in the meantime. Nothing was saved; please ask again.": "Ce démarrage programmé a été modifié entre-temps. Rien n’a été enregistré ; veuillez redemander."
+  "This scheduled start was changed in the meantime. Nothing was saved; please ask again.": "Ce démarrage programmé a été modifié entre-temps. Rien n’a été enregistré ; veuillez redemander.",
+  "Ollama can forward a question to a cloud model, so Earth Radio Map does not promise that it stays on this PC. For questions that never leave this computer, choose llama-server or LM Studio in Settings › AI.": "Ollama peut transmettre une question à un modèle cloud : Earth Radio Map ne promet donc pas qu'elle reste sur ce PC. Pour des questions qui ne quittent jamais cet ordinateur, choisissez llama-server ou LM Studio dans Paramètres › IA.",
+  "Every question goes to {0}": "Chaque question est envoyée à {0}",
+  "Not running": "Non démarré",
+  "Ollama not running": "Ollama n'est pas démarré",
+  "Ollama is not running. Start it or choose another helper above.": "Ollama n'est pas démarré. Démarrez-le ou choisissez un autre assistant ci-dessus."
 }

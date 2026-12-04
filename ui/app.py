@@ -33,6 +33,7 @@ from radio.ask_ai import (
     choose_helper,
     helper_states,
     is_local_helper,
+    offline_choice_text,
     run_in_background,
 )
 from radio.categories import CATEGORIES, category_from_id, normalize_search_text
@@ -2995,11 +2996,9 @@ class EarthRadioApp(Gtk.Application):
                 self._ask_ai_view.set_error(_("Scanning installed AI agents and local LLMs…"))
                 return
             preferred = str(self.settings_store.get("ai_helper") or "").strip()
-            if preferred and (is_local_helper(preferred) or preferred.startswith("pi:")):
-                self._ask_ai_view.set_error(
-                    _("Selected local LLM is offline. Start it or choose another helper above."),
-                    show_settings_link=True,
-                )
+            offline = offline_choice_text(preferred) if preferred else None
+            if offline:     # a chosen helper that is not ready: an error, never another helper
+                self._ask_ai_view.set_error(offline, show_settings_link=True)
                 return
             self._ask_ai_view.set_error(
                 _("No AI helper is ready. Sign in to an agent or start a local LLM in Settings › AI."),

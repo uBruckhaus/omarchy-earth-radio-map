@@ -10,14 +10,20 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango
 
 from radio.ask_ai import (
+    AGENT_TOKEN_HINT,
     ASK_CATEGORIES,
+    FAVORITES_LOCAL_ONLY,
     MAX_ANSWER_CHARS,
     MAX_PROMPT_CHARS,
+    OLLAMA_HINT,
     RadioAiAnswer,
     StationFilterAction,
     TopicSearchAction,
     format_context_summary,
+    helper_tag,
     is_local_helper,
+    is_ollama_helper,
+    offline_choice_text,
     selectable_helpers,
 )
 from radio.categories import CATEGORY_BY_ID
@@ -250,17 +256,13 @@ class AskAiView(Gtk.Box):
         self._token_title.set_wrap(True)
         hint_col.append(self._token_title)
 
-        token_sub = Gtk.Label(
-            label=_(
-                "Each question counts against this agent's plan limits or API tokens. "
-                "A local LLM (Ollama, llama-server, LM Studio) answers for free — choose it in Settings › AI."
-            )
-        )
-        token_sub.set_use_markup(False)
-        token_sub.add_css_class("erm-station-meta")
-        token_sub.set_xalign(0.0)
-        token_sub.set_wrap(True)
-        hint_col.append(token_sub)
+        # its text depends on the helper (_sync_helper_ui): an agent's tokens, or Ollama's cloud forwarding
+        self._token_sub = Gtk.Label(label=_(AGENT_TOKEN_HINT))
+        self._token_sub.set_use_markup(False)
+        self._token_sub.add_css_class("erm-station-meta")
+        self._token_sub.set_xalign(0.0)
+        self._token_sub.set_wrap(True)
+        hint_col.append(self._token_sub)
 
         never_btn = Gtk.Button(label=_("Don't show again"))
         never_btn.add_css_class("erm-btn")
@@ -705,11 +707,7 @@ class AskAiView(Gtk.Box):
             for h in selectable_helpers(self._all_helpers):
                 hid = str(h.get("id") or "").strip()
                 name = str(h.get("name") or hid)
-                is_ready = h.get("ready", h.get("signed_in")) is True
-                if is_local_helper(h):
-                    tag = _("Local · Free") if is_ready else _("Local · Offline")
-                else:
-                    tag = _("Ready") if is_ready else _("Not signed in")
+                tag = helper_tag(h)
                 ids.append(hid)
                 labels.append(f"{name} ({tag})")
 
@@ -748,7 +746,7 @@ class AskAiView(Gtk.Box):
         self._share_fav_chk.set_sensitive(local and not self._running and not self._typed_only)
         self._share_fav_chk.set_tooltip_text(
             _("Send saved favorite station names (including custom nicknames) with Programme & schedule AI prompts.")
-            if local else _("Saved favorites are only sent to a local model server on this PC (llama-server, Ollama, LM Studio), never to AI agents.")
+            if local else _(FAVORITES_LOCAL_ONLY)
         )
         self._typed_only_chk.set_sensitive(not self._running)
         if not show_fav or not local or self._typed_only or self._running:
@@ -822,16 +820,14 @@ class AskAiView(Gtk.Box):
             return
 
         if helper is None:
-            if self._selected_helper_id and (
-                is_local_helper(self._selected_helper_id) or self._selected_helper_id.startswith("pi:")
-            ):
-                self._helper_pill.set_text(f"⚠ {_('Local LLM offline')}")
+            offline = offline_choice_text(self._selected_helper_id) if self._selected_helper_id else None
+            if offline:
+                ollama = is_ollama_helper(self._selected_helper_id)
+                self._helper_pill.set_text(f"⚠ {_('Ollama not running') if ollama else _('Local LLM offline')}")
                 self._helper_pill.add_css_class("warn")
                 self._token_banner.set_visible(False)
                 if not self._running:
-                    self._composer_hint.set_text(
-                        _("Selected local LLM is offline. Start it or choose another helper above.")
-                    )
+                    self._composer_hint.set_text(offline)
                 return
             self._helper_pill.set_text(f"⚠ {_('No AI helper ready')}")
             self._helper_pill.add_css_class("warn")
@@ -853,14 +849,20 @@ class AskAiView(Gtk.Box):
         else:
             self._helper_pill.set_text(f"✨ {name}")
 
-        # Token hint banner: hidden when ai_token_hint == False OR active helper is a local free LLM
+        # Token hint banner: hidden when ai_token_hint == False OR the active helper is a local model
+        # server (llama-server, LM Studio); Ollama gets its own text (it may forward to a cloud model)
         show_hint = (
             self._token_hint_enabled
             and not self._token_hint_closed_session
             and not local
         )
         if show_hint:
-            self._token_title.set_text(_("Uses the tokens of {0}").format(name))
+            if is_ollama_helper(helper):
+                self._token_title.set_text(_("Every question goes to {0}").format(name))
+                self._token_sub.set_text(_(OLLAMA_HINT))
+            else:
+                self._token_title.set_text(_("Uses the tokens of {0}").format(name))
+                self._token_sub.set_text(_(AGENT_TOKEN_HINT))
         self._token_banner.set_visible(show_hint)
 
         if not self._running:

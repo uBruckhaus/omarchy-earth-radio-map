@@ -33,9 +33,16 @@ from radio.ask_ai import (
     build_prompt,
     build_radio_context,
     can_search_web,
+    AGENT_TOKEN_HINT,
+    FAVORITES_LOCAL_ONLY,
+    OLLAMA_HINT,
     choose_helper,
     format_context_summary,
+    helper_states,
+    helper_tag,
     is_local_helper,
+    is_ollama_helper,
+    offline_choice_text,
     parse_ai_response,
     selectable_helpers,
 )
@@ -57,39 +64,97 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertFalse(ai_effective(False, [{"id": "claude", "ready": True}]))
         self.assertFalse(ai_effective(False, []))
 
-    def test_choose_helper_agents_and_local_llms(self) -> None:
+    def test_choose_helper_local_first_and_no_fallback(self) -> None:
         states = [
             {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True},
             {"id": "codex", "name": "Codex", "kind": "agent", "tokens": "plan", "ready": False},
-            {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "local", "tokens": "free", "ready": True},
+            {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "ollama", "tokens": "plan", "ready": True},
             {"id": "llama:qwen2.5", "name": "Local LLM · qwen2.5", "kind": "local", "tokens": "free", "ready": True},
             {"id": "lmstudio:mistral", "name": "LM Studio · mistral", "kind": "local", "tokens": "free", "ready": True},
         ]
-        # Automatic prefers first ready agent
-        self.assertEqual(choose_helper("", states), "claude")
-        # Explicit local LLM selections work even when an online agent is also ready
-        self.assertEqual(choose_helper("ollama:llama3.2", states), "ollama:llama3.2")
-        self.assertEqual(choose_helper("llama:qwen2.5", states), "llama:qwen2.5")
-        self.assertEqual(choose_helper("lmstudio:mistral", states), "lmstudio:mistral")
-        # Preferred not ready cloud agent falls back to first ready agent
-        self.assertEqual(choose_helper("codex", states), "claude")
-        # CRITICAL privacy/cost rule: preferred offline local LLM MUST NOT fall back to cloud agent
-        offline_local_states = [
+        # Automatic: local first (llama-server / LM Studio), then Ollama, AI agents last
+        self.assertEqual(choose_helper("", states), "llama:qwen2.5")
+        no_local = [s for s in states if not s["id"].startswith(("llama:", "lmstudio:"))]
+        self.assertEqual(choose_helper("", no_local), "ollama:llama3.2")
+        only_agents = [s for s in states if s["kind"] == "agent"]
+        self.assertEqual(choose_helper("", only_agents), "claude")
+        # An explicit choice is used when it is ready, even when another tier is also ready
+        for hid in ("claude", "ollama:llama3.2", "llama:qwen2.5", "lmstudio:mistral"):
+            self.assertEqual(choose_helper(hid, states), hid)
+        # A chosen helper that is not ready gives None, never another helper (agents included)
+        self.assertIsNone(choose_helper("codex", states))
+        offline_states = [
             {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True},
-            {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "local", "tokens": "free", "ready": False},
+            {"id": "ollama:llama3.2", "name": "Ollama · llama3.2", "kind": "ollama", "tokens": "plan", "ready": False},
+            {"id": "llama:qwen2.5", "name": "Local LLM · qwen2.5", "kind": "local", "tokens": "free", "ready": False},
         ]
-        self.assertIsNone(choose_helper("ollama:llama3.2", offline_local_states))
-        self.assertIsNone(choose_helper("llama:missing-model", offline_local_states))
-        self.assertIsNone(choose_helper("lmstudio:missing-model", offline_local_states))
-        # Persisted legacy pi:<provider>/<model> (local-only in <= 0.7.7) must also fail closed, never fall back to cloud
-        self.assertIsNone(choose_helper("pi:local/offline", offline_local_states))
+        self.assertIsNone(choose_helper("ollama:llama3.2", offline_states))
+        self.assertIsNone(choose_helper("ollama:gone", offline_states))
+        self.assertIsNone(choose_helper("llama:qwen2.5", offline_states))
+        self.assertIsNone(choose_helper("llama:missing-model", offline_states))
+        self.assertIsNone(choose_helper("lmstudio:missing-model", offline_states))
+        # Persisted legacy pi:<provider>/<model> (local-only in <= 0.7.7) must also fail closed
+        self.assertIsNone(choose_helper("pi:local/offline", offline_states))
         self.assertIsNone(choose_helper("pi:local/qwen2.5", states))
-        # When no agent is ready, falls back to first ready local LLM
-        only_local = [s for s in states if s["kind"] == "local"] + [states[1]]
-        self.assertEqual(choose_helper("", only_local), "ollama:llama3.2")
+        # Automatic with every local server offline: the ready agent
+        self.assertEqual(choose_helper("", offline_states), "claude")
         # None ready -> None
         self.assertIsNone(choose_helper("", [states[1]]))
         self.assertIsNone(choose_helper("", []))
+
+    def test_helper_states_one_local_first_order(self) -> None:
+        from unittest import mock
+        import plugin_ai
+
+        found = [
+            plugin_ai.Helper("claude", "Claude Code", "agent", "plan", True),
+            plugin_ai.Helper("pi", "pi", "agent", "plan", True),
+            plugin_ai.Helper("llama:qwen2.5", "Local LLM · qwen2.5", "local", "free", True, local=True),
+            plugin_ai.Helper("ollama:llama3.2", "Ollama · llama3.2", "ollama", "plan", True,
+                             plugin_ai.OLLAMA_NOTE.format(app="Earth Radio Map")),
+            plugin_ai.Helper("lmstudio:mistral", "LM Studio · mistral", "local", "free", True, local=True),
+        ]
+        seen_app: list[str] = []
+
+        def fake_helpers(**kw):
+            seen_app.append(kw.get("app"))
+            return list(found)
+
+        with mock.patch.object(plugin_ai, "helpers", side_effect=fake_helpers):
+            states = helper_states()
+        self.assertEqual(seen_app, ["Earth Radio Map"])
+        self.assertEqual([s["id"] for s in states],
+                         ["llama:qwen2.5", "lmstudio:mistral", "ollama:llama3.2", "claude", "pi"])
+        self.assertEqual([s["local"] for s in states], [True, True, False, False, False])
+        ollama = states[2]
+        self.assertIn("does not promise that it stays on this PC", ollama["note"])
+        self.assertNotIn("nothing leaves", ollama["note"])
+        # The drop-down lists that order, and Automatic picks its first ready entry
+        self.assertEqual([s["id"] for s in selectable_helpers(states)], [s["id"] for s in states])
+        self.assertEqual(choose_helper("", states), "llama:qwen2.5")
+
+    def test_helper_tags_never_call_ollama_local_or_free(self) -> None:
+        from radio import i18n
+
+        i18n.set_language("en")
+        self.addCleanup(i18n.set_language, None)
+        ready = {"ready": True}
+        self.assertEqual(helper_tag({"id": "llama:qwen2.5", **ready}), "Local · Free")
+        self.assertEqual(helper_tag({"id": "lmstudio:m", "ready": False}), "Local · Offline")
+        # Ollama: "Ready" / "Not running", whatever a stale dict claims
+        self.assertEqual(helper_tag({"id": "ollama:llama3.2", "kind": "local", "tokens": "free", "local": True,
+                                     **ready}), "Ready")
+        self.assertEqual(helper_tag({"id": "ollama:llama3.2", "ready": False}), "Not running")
+        self.assertEqual(helper_tag({"id": "claude", "ready": False}), "Not signed in")
+        self.assertEqual(helper_tag({"id": "claude", "signed_in": True}), "Ready")
+        self.assertIn("Ollama is not running", offline_choice_text("ollama:llama3.2"))
+        self.assertIn("local LLM is offline", offline_choice_text("llama:qwen2.5"))
+        self.assertIn("local LLM is offline", offline_choice_text("pi:local/qwen2.5"))
+        self.assertIsNone(offline_choice_text("codex"))
+        # No "free"/"local" promise for Ollama in the hint texts
+        self.assertNotIn("Ollama", AGENT_TOKEN_HINT)
+        self.assertIn("never to Ollama", FAVORITES_LOCAL_ONLY)
+        self.assertIn("does not promise that it stays on this PC", OLLAMA_HINT)
 
     def test_selectable_helpers_filters_empty_server_stubs(self) -> None:
         raw = [
@@ -104,12 +169,18 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertEqual([h["id"] for h in sel], ["claude", "ollama:llama3.2"])
 
     def test_is_local_helper_and_can_search_web(self) -> None:
-        self.assertTrue(is_local_helper({"id": "ollama:llama3.2", "kind": "local", "tokens": "free"}))
         self.assertTrue(is_local_helper({"id": "llama:qwen2.5", "kind": "local", "tokens": "free"}))
         self.assertTrue(is_local_helper({"id": "lmstudio:mistral", "kind": "local", "tokens": "free"}))
-        self.assertTrue(is_local_helper("ollama:llama3.2"))
         self.assertTrue(is_local_helper("llama:qwen2.5"))
         self.assertTrue(is_local_helper("lmstudio:mistral"))
+        # Ollama is never local (it can forward a question to a cloud model), whatever its dict claims
+        self.assertFalse(is_local_helper({"id": "ollama:llama3.2", "kind": "local", "tokens": "free", "local": True}))
+        self.assertFalse(is_local_helper("ollama:llama3.2"))
+        self.assertTrue(is_ollama_helper("ollama:llama3.2"))
+        self.assertTrue(is_ollama_helper({"id": "ollama:llama3.2"}))
+        self.assertFalse(is_ollama_helper("llama:qwen2.5"))
+        self.assertFalse(is_ollama_helper("claude"))
+        self.assertFalse(is_ollama_helper(None))
         # External CLI agents (including pi and hermes) are NEVER classified as strictly local
         self.assertFalse(is_local_helper("pi"))
         self.assertFalse(is_local_helper("pi:local/gemma"))
