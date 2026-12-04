@@ -238,6 +238,8 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
                         web=web and bool(facts.web), schema_file="/tmp/schema.json",
                     )
                     self.assertIsInstance(data, bytes)
+                    if facts.stdin_format == "agy-stream-json":   # agy: one NDJSON user message (0.7.13)
+                        data = json.loads(data.decode("utf-8"))["message"]["content"][0]["text"].encode("utf-8")
                     self.assertEqual(data.decode("utf-8"), secret_prompt)
                     joined = " ".join(argv)
                     self.assertNotIn("SecretNickRadio", joined)

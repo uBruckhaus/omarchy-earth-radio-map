@@ -69,7 +69,8 @@ MAX_RUNS = 500
 MAX_ANSWER = 512 * 1024
 MAX_LOG = 2 * 1024 * 1024        # the run log (500 short runs are far below this)
 TIMEOUT = 600
-OUTPUTS = ("text", "claude-json", "codex-jsonl")
+OUTPUTS = ("text", "claude-json", "codex-jsonl", "agy-stream-json")
+STDIN_FORMATS = ("text", "agy-stream-json")   # how the prompt is written to a helper's stdin
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,23 @@ def parse_output(kind: str, text: str) -> tuple[str, Usage | None]:
             input=_int(used.get("input_tokens")) + _int(used.get("cache_creation_input_tokens")),
             cached=_int(used.get("cache_read_input_tokens")), output=_int(used.get("output_tokens")),
             cost=_cost(cost))
+    if kind == "agy-stream-json":
+        for line in text.splitlines()[::-1]:
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict) or event.get("event") != "result":
+                continue
+            result = event.get("result") if isinstance(event.get("result"), dict) else {}
+            if result.get("status") != "SUCCESS":
+                raise RuntimeError(str(result.get("error") or result.get("status") or "failed")[:200])
+            used = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+            cached = _int(used.get("cache_read_tokens"))
+            return str(result.get("response") or ""), Usage(
+                input=max(0, _int(used.get("input_tokens")) - cached), cached=cached,
+                output=_int(used.get("output_tokens")))     # (its thinking tokens are counted in there)
+        raise ValueError("no answer")
     if kind == "codex-jsonl":
         answer, usage, seen = "", Usage(), False
         for line in text.splitlines():
@@ -522,6 +540,7 @@ class HelperFacts:
     name: str
     argv: tuple                  # the one-shot ask without tools (never carries prompt text; prompt goes on stdin)
     stdin: bool = True           # always True: prompt content goes on stdin, never in argv (process list)
+    stdin_format: str = "text"   # how the prompt is written there (STDIN_FORMATS): plain text, or agy's NDJSON
     output: str = "text"         # how the answer (and its tokens) come back (OUTPUTS)
     files: tuple = ()            # sign-in files below HOME: one there = signed in
     account: tuple = ()          # (variable, file): the sign-in file below the account folder it names
@@ -561,8 +580,11 @@ HELPERS = {
         web=((("exec",), ("--search", "exec")), (("-c", 'web_search="disabled"'), ())),
         schema=("--output-schema", "{schema}"), verified=True),
     "agy": HelperFacts(
-        "Antigravity CLI", ("agy", "--output-format", "text", "--mode=plan", "--sandbox", "-p"),
-        stdin=True, keys=("GEMINI_API_KEY", "GOOGLE_API_KEY"), passed=_KEYRING, login="agy", signed_in=True,
+        # agy's -p needs the prompt as its argument; it reads stdin only as stream-json (one NDJSON
+        # user message, then EOF; checked with agy 1.5.22), and answers with a "result" event.
+        "Antigravity CLI",
+        ("agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode=plan", "--sandbox"),
+        stdin=True, stdin_format="agy-stream-json", output="agy-stream-json", keys=("GEMINI_API_KEY", "GOOGLE_API_KEY"), passed=_KEYRING, login="agy", signed_in=True,
         note="Plan mode in its sandbox."),
     "cursor-agent": HelperFacts(
         "Cursor CLI",
@@ -1341,7 +1363,17 @@ def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False,
     if any("{prompt}" in a for a in parts):
         raise AskError("helper must read prompt from stdin")
     clean = prompt.replace("\x00", "")
-    return [program] + parts, clean.encode()
+    return [program] + parts, stdin_bytes(facts.stdin_format, clean)
+
+
+def stdin_bytes(fmt: str, prompt: str) -> bytes:
+    """The prompt as a helper reads it on stdin: plain text, or agy's one NDJSON user message."""
+    if fmt == "agy-stream-json":
+        message = {"event": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
+        return (json.dumps(message, ensure_ascii=False) + "\n").encode()
+    if fmt != "text":
+        raise AskError("unknown stdin format")
+    return prompt.encode()
 
 
 # ask(approved=…) to a helper id that is not in it: the user did not approve that helper for this data.
