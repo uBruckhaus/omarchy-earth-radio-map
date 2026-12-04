@@ -13,7 +13,8 @@ first occurrence only).
 
 Public API used by the UI (and later by the programme dialog and Ask AI):
 ``ScheduleStore.create_entry()``, ``update_entry()``, ``set_enabled()``, ``delete_entry()`` -> undo token,
-``restore()``, ``entries()``, ``pending()``, ``next_pending()``, ``find_programme_entry()``,
+``restore()``, ``update_if_unchanged()`` / ``delete_if_unchanged()`` (compare-and-write for a confirmed Ask
+proposal, one locked transaction each), ``restore_many()``, ``revert()``, ``entries()``, ``pending()``, ``next_pending()``, ``find_programme_entry()``,
 ``conflicts()``, ``claim_due()`` and ``TimerSync.sync()``.
 """
 
@@ -428,6 +429,15 @@ class UndoToken:
     index: int
 
 
+def same_start(current: ScheduleEntry | None, shown: ScheduleEntry) -> bool:
+    """``current`` is still the start ``shown`` (station, time, days, stop time, on/off, label, programme)."""
+    return current is not None and (
+        current.station.uuid, current.station.stream_url, current.recurrence, current.duration_min,
+        current.enabled, current.label, current.programme,
+    ) == (shown.station.uuid, shown.station.stream_url, shown.recurrence, shown.duration_min, shown.enabled,
+          shown.label, shown.programme)
+
+
 @dataclass
 class DispatchResult:
     fire: ScheduleEntry | None = None
@@ -743,34 +753,75 @@ class ScheduleStore:
         the entry afresh (status cleared)."""
         now = self.now()
         with self._transaction() as doc:
-            entry = next((e for e in doc.entries if e.id == entry_id), None)
-            if entry is None:
-                raise ScheduleError("missing", "entry not found")
-            new_station = station or entry.station
-            new_rec = recurrence or entry.recurrence
-            if recurrence is not None:
-                self._validate_new(new_station, new_rec, now)
-            elif station is not None and not is_safe_stream_url(station.stream_url):
-                raise ScheduleError("station", "no station")
-            if recurrence is not None and recurrence != entry.recurrence:
-                entry.last_status = ""
-                entry.last_fired_at = 0
-                if enabled is None:
-                    entry.enabled = True
-            entry.station = new_station
-            entry.recurrence = new_rec
-            if label is not None:
-                entry.label = sanitize_text(label, MAX_LABEL)
-            if duration_min is not None:
-                entry.duration_min = max(0, min(MAX_DURATION_MIN, int(duration_min)))
-            if programme is not True:
-                entry.programme = programme if isinstance(programme, ProgrammeRef) else None
-            if enabled is not None:
-                if enabled and entry.recurrence.kind == "once" and entry.recurrence.start_at <= now:
-                    raise ScheduleError("past", "start time is in the past")
-                entry.enabled = bool(enabled)
-            entry.next_fire_epoch = compute_next_fire(entry, now, self._zone())
-            return replace(entry)
+            return self._apply_update(doc, entry_id, now, station=station, recurrence=recurrence, label=label,
+                                      duration_min=duration_min, enabled=enabled, programme=programme)
+
+    def update_if_unchanged(
+        self,
+        shown: ScheduleEntry,
+        *,
+        recurrence: Recurrence | None = None,
+        duration_min: int | None = None,
+        programme: ProgrammeRef | None | bool = True,
+    ) -> ScheduleEntry | None:
+        """Compare-and-update for a confirmed proposal: in ONE locked transaction, re-read the file, apply
+        the change only while the stored start is still ``shown`` (``same_start``) and write once.
+
+        Returns the updated copy, or None when the start changed or went away since it was shown (stale:
+        nothing written). A ScheduleError or any other failure also leaves the file untouched."""
+        now = self.now()
+        with file_lock(self._path):
+            doc = self.load()
+            if not same_start(next((e for e in doc.entries if e.id == shown.id), None), shown):
+                return None
+            result = self._apply_update(doc, shown.id, now, recurrence=recurrence, duration_min=duration_min,
+                                        programme=programme)
+            self._write_locked(doc, now)
+        self._notify(doc)
+        return result
+
+    def _apply_update(
+        self,
+        doc: ScheduleDoc,
+        entry_id: str,
+        now: int,
+        *,
+        station: RadioStation | None = None,
+        recurrence: Recurrence | None = None,
+        label: str | None = None,
+        duration_min: int | None = None,
+        enabled: bool | None = None,
+        programme: ProgrammeRef | None | bool = True,
+    ) -> ScheduleEntry:
+        """update_entry's change on a loaded document (the caller holds the lock and writes)."""
+        entry = next((e for e in doc.entries if e.id == entry_id), None)
+        if entry is None:
+            raise ScheduleError("missing", "entry not found")
+        new_station = station or entry.station
+        new_rec = recurrence or entry.recurrence
+        if recurrence is not None:
+            self._validate_new(new_station, new_rec, now)
+        elif station is not None and not is_safe_stream_url(station.stream_url):
+            raise ScheduleError("station", "no station")
+        if recurrence is not None and recurrence != entry.recurrence:
+            entry.last_status = ""
+            entry.last_fired_at = 0
+            if enabled is None:
+                entry.enabled = True
+        entry.station = new_station
+        entry.recurrence = new_rec
+        if label is not None:
+            entry.label = sanitize_text(label, MAX_LABEL)
+        if duration_min is not None:
+            entry.duration_min = max(0, min(MAX_DURATION_MIN, int(duration_min)))
+        if programme is not True:
+            entry.programme = programme if isinstance(programme, ProgrammeRef) else None
+        if enabled is not None:
+            if enabled and entry.recurrence.kind == "once" and entry.recurrence.start_at <= now:
+                raise ScheduleError("past", "start time is in the past")
+            entry.enabled = bool(enabled)
+        entry.next_fire_epoch = compute_next_fire(entry, now, self._zone())
+        return replace(entry)
 
     def set_enabled(self, entry_id: str, enabled: bool) -> ScheduleEntry:
         return self.update_entry(entry_id, enabled=enabled)
@@ -871,21 +922,84 @@ class ScheduleStore:
                     break
         return token
 
+    def delete_if_unchanged(self, shown: list[ScheduleEntry]) -> list[UndoToken] | None:
+        """Compare-and-delete for a confirmed batch, all or nothing: in ONE locked transaction, re-read the
+        file, check that EVERY start in ``shown`` is still stored as shown (``same_start``), delete them all
+        in memory and write once.
+
+        Returns the undo tokens (in deletion order), or None when the batch is empty or any start changed or
+        went away since it was shown (stale: nothing written). Any failure before or during the single
+        write (lock timeout, I/O error) leaves the file byte-identical: no batch is ever half-applied."""
+        with file_lock(self._path):
+            doc = self.load()
+            current = {e.id: e for e in doc.entries}
+            if not shown or any(not same_start(current.get(e.id), e) for e in shown):
+                return None
+            tokens: list[UndoToken] = []
+            for wanted in shown:
+                idx = next((i for i, e in enumerate(doc.entries) if e.id == wanted.id), -1)
+                if idx >= 0:
+                    tokens.append(UndoToken(replace(doc.entries[idx]), idx))
+                    del doc.entries[idx]
+            self._write_locked(doc, self.now())
+        self._notify(doc)
+        return tokens
+
     def restore(self, token: UndoToken | None) -> bool:
-        if token is None:
+        return self.restore_many([token] if token is not None else [])
+
+    def restore_many(self, tokens: list[UndoToken]) -> bool:
+        """Puts deleted starts back (in the given order) in one locked write; a start whose id is back
+        already, or a full store, is skipped. True when at least one came back (nothing written otherwise)."""
+        if not tokens:
             return False
         now = self.now()
-        restored = False
-        with self._transaction() as doc:
-            if any(e.id == token.entry.id for e in doc.entries) or len(doc.entries) >= MAX_ENTRIES:
+        with file_lock(self._path):
+            doc = self.load()
+            restored = [self._restore_into(doc, t, now) for t in tokens]
+            if not any(restored):
                 return False
-            entry = replace(token.entry)
-            if entry.recurrence.kind == "once" and entry.recurrence.start_at <= now and entry.enabled:
-                entry.enabled = False   # its time went by while it was deleted: keep it, switched off
-            entry.next_fire_epoch = compute_next_fire(entry, now, self._zone())
-            doc.entries.insert(max(0, min(token.index, len(doc.entries))), entry)
-            restored = True
-        return restored
+            self._write_locked(doc, now)
+        self._notify(doc)
+        return True
+
+    def revert(self, before: ScheduleEntry) -> bool:
+        """Undo of a change: the stored start becomes ``before`` again at its place, in one locked write
+        (False, nothing written, when the start is gone)."""
+        now = self.now()
+        with file_lock(self._path):
+            doc = self.load()
+            idx = next((i for i, e in enumerate(doc.entries) if e.id == before.id), -1)
+            if idx < 0:
+                return False
+            del doc.entries[idx]
+            self._restore_into(doc, UndoToken(replace(before), idx), now)
+            self._write_locked(doc, now)
+        self._notify(doc)
+        return True
+
+    def _restore_into(self, doc: ScheduleDoc, token: UndoToken, now: int) -> bool:
+        if any(e.id == token.entry.id for e in doc.entries) or len(doc.entries) >= MAX_ENTRIES:
+            return False
+        entry = replace(token.entry)
+        if entry.recurrence.kind == "once" and entry.recurrence.start_at <= now and entry.enabled:
+            entry.enabled = False   # its time went by while it was deleted: keep it, switched off
+        entry.next_fire_epoch = compute_next_fire(entry, now, self._zone())
+        doc.entries.insert(max(0, min(token.index, len(doc.entries))), entry)
+        return True
+
+    def _write_locked(self, doc: ScheduleDoc, now: int) -> None:
+        """The one atomic write of a transaction (caller holds file_lock). Encodes first, so an oversized
+        document raises before anything is written."""
+        doc.updated_at = now
+        atomic_write_bytes(self._path, _encode(doc), mode=0o600)
+
+    def _notify(self, doc: ScheduleDoc) -> None:
+        if self.on_saved is not None:
+            try:
+                self.on_saved(doc)
+            except Exception:
+                pass
 
     def set_paused(self, paused: bool) -> None:
         """Pause all / resume. On resume, starts that fell into the pause do not fire late: repeats move to

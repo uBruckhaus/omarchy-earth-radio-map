@@ -649,10 +649,8 @@ def modified_recurrence(entry: ScheduleEntry, res: Resolved, now: _dt.datetime) 
 
 
 def undo_modify(store: ScheduleStore, before: ScheduleEntry) -> bool:
-    token = store.delete_entry(before.id)
-    if token is None:
-        return False
-    return store.restore(UndoToken(replace(before), token.index))
+    """The start becomes ``before`` again, in one locked write (never deleted-then-restored in two)."""
+    return store.revert(before)
 
 
 def user_countries(favorite_countries: Iterable[str], env: dict[str, str] | None = None) -> list[str]:
@@ -876,22 +874,19 @@ def proposed_start(station: RadioStation, plan: StartPlan) -> ScheduleEntry:
                          next_fire_epoch=plan.first_fire)
 
 
-def _unchanged(current: ScheduleEntry | None, shown: ScheduleEntry) -> bool:
-    """The start is still what the proposal showed (station, time, days, stop time, on/off, label)."""
-    return current is not None and (
-        current.station.uuid, current.station.stream_url, current.recurrence, current.duration_min,
-        current.enabled, current.label, current.programme,
-    ) == (shown.station.uuid, shown.station.stream_url, shown.recurrence, shown.duration_min, shown.enabled,
-          shown.label, shown.programme)
-
-
 def confirm_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> ProgrammeAnswer:
     """The user's Confirm click on a proposal: the ONLY place an Ask writes the schedule store.
 
     Returns a new answer (scheduled | modified | deleted, with Undo; need_editor when the start can no
     longer be saved, e.g. its time went by; stale when a start changed since it was shown, which then
     stays untouched). A proposal is applied at most once (a failed write, e.g. a lock timeout, may be
-    confirmed again)."""
+    confirmed again).
+
+    modify and delete are compare-and-write: ``ScheduleStore.update_if_unchanged`` /
+    ``delete_if_unchanged`` re-read the file, compare every shown start (``same_start``) and write once,
+    all inside one ``file_lock`` transaction. A start changed between the preview and this click (or while
+    it waited for the lock) makes the whole proposal stale and nothing is written; a failure during the
+    batch writes nothing either (no half-deleted batch)."""
     if ans.kind != "confirm" or ans.applied or ans.action not in ("create", "modify", "delete"):
         raise ValueError("not a pending proposal")
     out = replace(ans, entries=[], undo_tokens=[], applied=True)
@@ -902,27 +897,24 @@ def confirm_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> ProgrammeAnswe
             out.entry = create_start(store, ans.station, ans.plan)
             out.kind = "scheduled"
         elif ans.action == "delete":
-            current = {e.id: e for e in store.entries()}
-            if not ans.entries or any(not _unchanged(current.get(e.id), e) for e in ans.entries):
+            tokens = store.delete_if_unchanged(list(ans.entries))
+            if tokens is None:
                 out.kind, out.entries = "stale", list(ans.entries)
             else:
-                for e in ans.entries:
-                    token = store.delete_entry(e.id)
-                    if token is not None:
-                        out.undo_tokens.append(token)
-                        out.entries.append(token.entry)
+                out.undo_tokens = tokens
+                out.entries = [t.entry for t in tokens]
                 out.kind = "deleted"
         else:
             before, after = ans.before, ans.after
             if before is None or after is None:
                 raise ValueError("incomplete proposal")
-            if not _unchanged(store.get(before.id), before):
+            updated = store.update_if_unchanged(
+                before, recurrence=after.recurrence, duration_min=after.duration_min,
+                programme=None if after.recurrence != before.recurrence else True)
+            if updated is None:
                 out.kind, out.entry = "stale", before
             else:
-                out.entry = store.update_entry(
-                    before.id, recurrence=after.recurrence, duration_min=after.duration_min,
-                    programme=None if after.recurrence != before.recurrence else True)
-                out.kind = "modified"
+                out.kind, out.entry = "modified", updated
     except ScheduleError as err:
         out.kind, out.message = "need_editor", err.code
         if ans.action == "modify":
@@ -936,10 +928,7 @@ def undo_answer(store: ScheduleStore, ans: ProgrammeAnswer) -> bool:
     if ans.kind == "scheduled" and ans.entry is not None:
         return store.delete_entry(ans.entry.id) is not None
     if ans.kind == "deleted":
-        ok = False
-        for token in reversed(ans.undo_tokens):
-            ok = store.restore(token) or ok
-        return ok
+        return store.restore_many(list(reversed(ans.undo_tokens)))
     if ans.kind == "modified" and ans.before is not None:
         return undo_modify(store, ans.before)
     return False

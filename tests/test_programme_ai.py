@@ -4,6 +4,7 @@ Never calls a real helper and never touches the network (fake fetcher)."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import sys
@@ -11,6 +12,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -500,6 +502,75 @@ class ActionsTest(unittest.TestCase):
         self.clock[0] += 600
         self.assertEqual((pai.confirm_answer(self.store, late).kind), "need_editor")
         self.assertEqual(self.store.path.read_bytes(), snapshot)
+
+    def _racing_lock(self, change):
+        """file_lock that lets "another process" (``change``) win the race for the lock once: the change
+        lands after the preview and after any unlocked read, right before confirm's transaction."""
+        from radio import schedules
+        orig, fired = schedules.file_lock, []
+
+        @contextlib.contextmanager
+        def racing(path, timeout=schedules.LOCK_TIMEOUT_SEC):
+            if not fired:
+                fired.append(True)
+                change()                                   # takes the (real) lock itself, then releases
+            with orig(path, timeout):
+                yield
+        return mock.patch.object(schedules, "file_lock", racing)
+
+    def _two_wdr5_starts(self):
+        a = self.do("Starte morgen um 7 Uhr WDR 5").entry
+        b = self.do("Starte morgen um 9 Uhr WDR 5").entry
+        gone = self.ask("Lösche alle WDR-5-Starts")
+        self.assertEqual((gone.kind, gone.action, sorted(e.id for e in gone.entries)),
+                         ("confirm", "delete", sorted([a.id, b.id])))
+        return a, b, gone
+
+    def test_confirm_is_compare_and_write_under_one_lock(self):
+        """HANCORE #16741 (TOCTOU): a start changed between the preview and the write (here while Confirm
+        waits for the lock) makes the proposal stale; the change made meanwhile is kept, nothing else is
+        written."""
+        a, b, gone = self._two_wdr5_starts()
+        other = ScheduleStore(self.store.path, clock=lambda: self.clock[0], zone=lambda: BERLIN)
+        with self._racing_lock(lambda: other.update_entry(b.id, duration_min=30)):
+            self.assertEqual(pai.confirm_answer(self.store, gone).kind, "stale")
+        self.assertEqual({e.id: e.duration_min for e in self.store.entries()}, {a.id: 0, b.id: 30})
+
+        mod = self.ask("Verschiebe den WDR-5-Start auf 8 Uhr", pick_entry=a.id)
+        self.assertEqual((mod.kind, mod.action), ("confirm", "modify"), mod.kind)
+        target = mod.before.id
+        with self._racing_lock(lambda: other.update_entry(target, label="mine")):
+            self.assertEqual(pai.confirm_answer(self.store, mod).kind, "stale")
+        kept = self.store.get(target)
+        self.assertEqual((kept.label, kept.recurrence), ("mine", mod.before.recurrence))
+
+    def test_failed_batch_delete_writes_nothing(self):
+        """A failure partway through a confirmed batch leaves schedules.json byte-identical (no start of
+        the batch deleted), and the proposal can be confirmed again."""
+        from radio import schedules
+        a, b, gone = self._two_wdr5_starts()
+        snapshot = self.store.path.read_bytes()
+        real_token, made = schedules.UndoToken, []
+
+        def second_fails(*args, **kw):
+            if made:
+                raise OSError("disk went away")
+            made.append(True)
+            return real_token(*args, **kw)
+        with mock.patch.object(schedules, "UndoToken", second_fails):
+            with self.assertRaises(OSError):
+                pai.confirm_answer(self.store, gone)
+        self.assertEqual(self.store.path.read_bytes(), snapshot)
+        with mock.patch.object(schedules, "atomic_write_bytes", side_effect=OSError("read-only")) as write:
+            with self.assertRaises(OSError):
+                pai.confirm_answer(self.store, gone)
+        self.assertEqual(write.call_count, 1)                    # the whole batch is one write
+        self.assertEqual(self.store.path.read_bytes(), snapshot)
+        done = pai.confirm_answer(self.store, gone)              # not marked applied by a failed write
+        self.assertEqual((done.kind, len(done.undo_tokens)), ("deleted", 2))
+        self.assertEqual(self.store.entries(), [])
+        self.assertTrue(pai.undo_answer(self.store, done))
+        self.assertEqual(sorted(e.id for e in self.store.entries()), sorted([a.id, b.id]))
 
     def test_unclear(self):
         self.assertEqual(self.ask("Tell me a joke").kind, "unclear")

@@ -251,6 +251,32 @@ class TestStore(StoreCase):
         self.assertFalse(self.store.restore(token))  # already back
         self.assertIsNone(self.store.delete_entry("sched-000000000000"))
 
+    def test_compare_and_write_is_all_or_nothing(self) -> None:
+        rec = Recurrence.repeating("daily", "07:00", tz=BERLIN)
+        a = self.store.create_entry(station=station(), recurrence=rec)
+        b = self.store.create_entry(station=station("u2", "WDR 5"), recurrence=rec)
+        c = self.store.create_entry(station=station("u3", "SWR 2"), recurrence=rec)
+        shown_a, shown_b = self.store.get(a.id), self.store.get(b.id)
+        self.store.update_entry(b.id, label="edited")
+        before, saves = self.path.read_bytes(), len(self.saved)
+        self.assertIsNone(self.store.delete_if_unchanged([shown_a, shown_b]))       # one stale -> none deleted
+        self.assertIsNone(self.store.delete_if_unchanged([]))
+        self.assertIsNone(self.store.update_if_unchanged(shown_b, duration_min=5))
+        self.assertEqual((self.path.read_bytes(), len(self.saved)), (before, saves))  # nothing written
+        tokens = self.store.delete_if_unchanged([shown_a, self.store.get(c.id)])
+        self.assertEqual([t.entry.id for t in tokens], [a.id, c.id])
+        self.assertEqual(len(self.saved), saves + 1)                                   # one write for the batch
+        self.assertEqual([e.id for e in self.store.entries()], [b.id])
+        self.assertTrue(self.store.restore_many(list(reversed(tokens))))
+        self.assertEqual([e.id for e in self.store.entries()], [a.id, b.id, c.id])
+        self.assertEqual(len(self.saved), saves + 2)
+        shown_b = self.store.get(b.id)
+        changed = self.store.update_if_unchanged(shown_b, duration_min=5)
+        self.assertEqual(changed.duration_min, 5)
+        self.assertTrue(self.store.revert(shown_b))
+        self.assertEqual(([e.id for e in self.store.entries()], self.store.get(b.id).duration_min),
+                         ([a.id, b.id, c.id], 0))
+
     def test_restore_of_a_passed_one_shot_keeps_it_off(self) -> None:
         a = self.store.create_entry(station=station(), recurrence=Recurrence.once(self.clock.now + 120, BERLIN))
         token = self.store.delete_entry(a.id)
