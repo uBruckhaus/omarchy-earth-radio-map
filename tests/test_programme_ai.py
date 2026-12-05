@@ -851,7 +851,8 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertFalse(view._fav_confirm_banner.get_visible())
 
         # Every helper: the destination and the forwarding warning are always shown (token hint on or off);
-        # "Include saved favorites" can be approved for any helper, only after a confirmation naming it
+        # "Include saved favorites" can be approved for an agent only after a confirmation naming it, and
+        # never for a model server (0.7.15: what answers at its address cannot be identified)
         for helper, where in ((cloud, "Claude Code"), (local, "llama-server · qwen2.5 at 127.0.0.1:8080"),
                               (ollama, "Ollama · llama3.2 at 127.0.0.1:11434")):
             for hint in (True, False):
@@ -863,6 +864,13 @@ class PrivacyAndConsentTest(unittest.TestCase):
             view._close_token_hint(forever=False)
             self.assertTrue(view._dest_card.get_visible())            # dismissing the token hint keeps it
             view.reset_session_token_hint()
+            if helper is not cloud:
+                self.assertFalse(view._share_fav_chk.get_sensitive())
+                self.assertIn("never sent to a model server", view._share_fav_chk.get_tooltip_text())
+                view._share_fav_chk.set_active(True)
+                self.assertFalse(view._share_fav_chk.get_active())
+                self.assertFalse(view._fav_confirm_banner.get_visible())
+                continue
             self.assertTrue(view._share_fav_chk.get_sensitive())
             view._share_fav_chk.set_active(True)
             self.assertFalse(view._share_fav_chk.get_active())
@@ -873,11 +881,12 @@ class PrivacyAndConsentTest(unittest.TestCase):
         self.assertEqual(fav_events, [])
 
         # Switching helpers dismisses a stale confirmation banner
-        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
+        view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
         view._share_fav_chk.set_active(True)
         self.assertTrue(view._fav_confirm_banner.get_visible())
-        view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
+        view.set_helper_state(local, helpers=[cloud, local], token_hint_enabled=True)
         self.assertFalse(view._fav_confirm_banner.get_visible())
+        view.set_helper_state(cloud, helpers=[cloud, local], token_hint_enabled=True)
 
         # Ask again and cancel -> remains off
         view._share_fav_chk.set_active(True)
@@ -925,6 +934,11 @@ class PrivacyAndConsentTest(unittest.TestCase):
             )
             self.assertTrue(sp._ai_dest_lbl.get_visible())
             self.assertIn("may pass your question on to other services", sp._ai_dest_lbl.get_text())
+            if helper is not cloud:                                    # never a model server
+                self.assertFalse(sp._ai_share_fav_sw.get_sensitive())
+                sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
+                self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+                continue
             self.assertTrue(sp._ai_share_fav_sw.get_sensitive())
             sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
             self.assertTrue(sp._ai_fav_confirm_box.get_visible())
@@ -932,17 +946,21 @@ class PrivacyAndConsentTest(unittest.TestCase):
             sp._cancel_ai_share_fav()
         self.assertEqual(settings_changes, [])
 
-        # The confirmation names the server and its address; switching helpers dismisses a stale box
-        sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
-        self.assertIn("llama-server · qwen2.5 at 127.0.0.1:8080", sp._ai_fav_confirm_title.get_text())
+        # The confirmation names the agent; switching helpers dismisses a stale box
         sp.set_ai_state(
             helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="claude",
             token_hint=True, typed_only=False, share_favorites=False, active_helper=cloud,
         )
-        self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+        sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
+        self.assertIn("Claude Code", sp._ai_fav_confirm_title.get_text())
         sp.set_ai_state(
             helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="llama:qwen2.5",
             token_hint=True, typed_only=False, share_favorites=False, active_helper=local,
+        )
+        self.assertFalse(sp._ai_fav_confirm_box.get_visible())
+        sp.set_ai_state(
+            helpers=[cloud, local], loading=False, ai_enabled=None, current_helper="claude",
+            token_hint=True, typed_only=False, share_favorites=False, active_helper=cloud,
         )
         sp._on_ai_share_fav_state_set(sp._ai_share_fav_sw, True)
         sp._accept_ai_share_fav()
@@ -987,10 +1005,11 @@ class PrivacyAndConsentTest(unittest.TestCase):
             app._ask_runner = type("_R", (), {"busy": False})()
             app._active_view_id = "atlas"
 
-            # Approval for this helper (bound to its id; no locality test)
+            # 0.7.15: a model server is never approved for saved favorites (what answers at its address
+            # cannot be identified, so a consent could only follow the address)
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "llama:qwen2.5|127.0.0.1:8080|approved")
-            self.assertTrue(app._effective_share_favorites())
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")
+            self.assertFalse(app._effective_share_favorites())
 
             # Restart where that server is down and Automatic picks an agent: the approval is cleared
             app._ai_helpers = []
@@ -1003,7 +1022,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
             self.assertIs(app.settings_store.get("ai_share_favorites"), False)
             self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")
 
-            # Any helper can be approved explicitly (an agent, Ollama), each by its own id
+            # An agent can be approved explicitly, by its own id
             app._on_setting_changed("ai_share_favorites", True)
             self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "claude|agent|approved")
             self.assertTrue(app._effective_share_favorites())
@@ -1013,7 +1032,13 @@ class PrivacyAndConsentTest(unittest.TestCase):
             app.settings_store.update({"ai_helper": "ollama:llama3.2"})
             self.assertFalse(app._effective_share_favorites())        # claude's approval is not Ollama's
             app._on_setting_changed("ai_share_favorites", True)
-            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "ollama:llama3.2|127.0.0.1:11434|approved")
+            self.assertEqual(app.settings_store.get("ai_share_favorites_helper"), "")   # never a model server
+            self.assertFalse(app._effective_share_favorites())
+            app._ai_helpers = [
+                {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True},
+            ]
+            app.settings_store.update({"ai_helper": "claude"})
+            app._on_setting_changed("ai_share_favorites", True)
             self.assertTrue(app._effective_share_favorites())
             app._on_setting_changed("ai_share_favorites", False)       # revocable
             self.assertFalse(app._effective_share_favorites())
@@ -1031,7 +1056,9 @@ class PrivacyAndConsentTest(unittest.TestCase):
                 self.assertIs(app.settings_store.get("ai_share_favorites"), False)
 
             # Switching from the approved helper to another one clears the approval
+            app._ai_helpers.append({"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True})
             app._ai_helpers.append({"id": "grok", "name": "Grok", "kind": "agent", "tokens": "plan", "ready": True})
+            app.settings_store.update({"ai_helper": "claude"})
             app._on_setting_changed("ai_share_favorites", True)
             self.assertTrue(app._effective_share_favorites())
             app._on_setting_changed("ai_helper", "grok")

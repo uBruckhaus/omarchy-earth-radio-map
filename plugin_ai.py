@@ -46,9 +46,13 @@ What a plugin can do with it:
 - API 5, bound to who answers and to what a helper can do:
   - every request to a model server is checked on the connection itself, after connect() and before
     the first byte: the socket that accepted it (/proc/net/tcp(6), accepting_owners()) belongs to
-    this user or a system service; with approved= (private data) to this user only
-    (NOT_OWN_LISTENER_ERROR). Whoever listens on the port at send time is checked, not a listener
-    seen earlier;
+    this user or a system service. Whoever listens on the port at send time is checked, not a
+    listener seen earlier;
+  - private data (ask(approved=…)) never goes to a model server: what answers on a loopback port
+    (llama-server, an ssh -L or container forward, a proxy to a cloud model) cannot be identified
+    beyond its account, so a consent could only ever name the address. ask() refuses it with
+    NOT_APPROVED_ERROR before anything is sent; takes_private_data(helper_id) tells a plugin not to
+    offer that consent for a server model;
   - ask(external=True): the prompt carries text from third parties (web pages, programme guides,
     station metadata …). Only helpers without tools take it: model servers and the agents whose argv
     switches off every tool and MCP server (HelperFacts.sealed, Helper.sealed); any other agent, and
@@ -1136,15 +1140,10 @@ def accepting_owners(port: int, peer, files=None) -> list[int] | None:
     return found
 
 
-# ask(approved=…) (private data) to a model server whose accepting socket is not this account's own
-NOT_OWN_LISTENER_ERROR = "the program answering at this address does not run under your account: saved data is not sent to it"
-
-
-def check_peer(sock, port: int, *, own_only: bool = False, files=None, uid: int | None = None,
-               sleep=time.sleep) -> None:
+def check_peer(sock, port: int, *, files=None, uid: int | None = None, sleep=time.sleep) -> None:
     """On a connected socket, before any byte is sent: the socket that accepted this very connection
-    belongs to this user or a system service (uid ≤ 999); own_only (private data): to this user only.
-    AskError otherwise, also when it cannot be told. Binds the check to the listener that answers,
+    belongs to this user or a system service (uid ≤ 999). AskError otherwise, also when it cannot be
+    told. Binds the check to the listener that answers,
     not to one that listened on the port before (a replacement listener is checked itself)."""
     try:
         peer = sock.getsockname()
@@ -1159,10 +1158,7 @@ def check_peer(sock, port: int, *, own_only: bool = False, files=None, uid: int 
     if not owners:
         raise AskError(f"cannot tell who answers at {LOCAL_HOST}:{port}")
     mine = os.getuid() if uid is None else uid
-    if own_only:
-        if any(owner != mine for owner in owners):
-            raise AskError(NOT_OWN_LISTENER_ERROR)
-    elif not all(owner == mine or owner <= SYSTEM_UID_MAX for owner in owners):
+    if not all(owner == mine or owner <= SYSTEM_UID_MAX for owner in owners):
         raise AskError(f"port {port} is not your model server")
 
 
@@ -1211,12 +1207,12 @@ def _connect(port: int, timeout: float) -> socket.socket:
 
 
 def local_http(method: str, port: int, path: str, body=None, *, timeout: float = PROBE_TIMEOUT, cancel=None,
-               max_bytes: int = MAX_LOCAL_REPLY, private: bool = False) -> tuple[int, object]:
+               max_bytes: int = MAX_LOCAL_REPLY) -> tuple[int, object]:
     """(HTTP status, JSON reply or None) of one request to a local model server: only to 127.0.0.1
     (LOCAL_HOST, the address destination() names), only on the ports in LOCAL_PORTS; no proxy (a plain
     socket), bounded in time and size; cancel (an Event or callable) closes the request. Nothing is
     sent before check_peer() found that the socket which accepted this connection belongs to this
-    user or a system service (private=True, private data: to this user only); port_is_trusted() before
+    user or a system service; port_is_trusted() before
     connecting only spares a connection to a listener that is someone else's anyway."""
     if port not in LOCAL_PORTS.values() or not path.startswith("/"):
         raise AskError("not a model server port")
@@ -1232,7 +1228,7 @@ def local_http(method: str, port: int, path: str, body=None, *, timeout: float =
     sock = _connect(port, min(CONNECT_TIMEOUT, timeout))
     reply = bytearray()
     try:
-        check_peer(sock, port, own_only=private)     # the listener that accepted it, before the first byte
+        check_peer(sock, port)     # the listener that accepted it, before the first byte
         sock.settimeout(max(0.1, min(5.0, timeout)))
         sock.sendall(head + data)
         sock.settimeout(0.2)
@@ -1743,6 +1739,14 @@ LOCAL_DRIFT_ERROR = NOT_APPROVED_ERROR      # the old name (API 2)
 TOOLS_ERROR = "this helper keeps tools that cannot be switched off: text from other sources is not sent to it"
 
 
+def takes_private_data(helper_id) -> bool:
+    """Whether private data (saved favorites, nicknames, notes … : ask(approved=…)) may go to this
+    helper at all, after the user's consent: an AI agent, yes; a model server, never (API 5). What
+    answers on its loopback port cannot be identified beyond its account (a replacement listener, an
+    ssh -L or container forward, a proxy to a cloud model), so a consent could only name an address."""
+    return isinstance(helper_id, str) and bool(helper_id.strip()) and not _local_id(helper_id)[0]
+
+
 def is_sealed(helper_id) -> bool:
     """Whether the helper runs without any tool: a server model (a chat request, no tools), or an agent
     whose argv switches off every tool and MCP server (HelperFacts.sealed). Only these take text from
@@ -1818,7 +1822,7 @@ def _server_body(kind, model, messages, schema) -> tuple[str, dict]:
     return "/v1/chat/completions", body
 
 
-def _ask_server(kind, model, prompt, schema, timeout, stopped, env, private=False) -> tuple[str, Usage | None]:
+def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str, Usage | None]:
     if not _NAME.match(model or ""):
         raise AskError("unknown server model")
     port = LOCAL_PORTS[kind]
@@ -1840,7 +1844,7 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env, private=Fals
             raise AskError("no answer in time")
         # Exactly one request: any failure (also 503 "still loading", or 400 for a schema the server
         # does not take) is an error, never a second or weaker request.
-        code, data = local_http("POST", port, path, body, timeout=left, cancel=stopped, private=private)
+        code, data = local_http("POST", port, path, body, timeout=left, cancel=stopped)
     finally:
         _remember(local, before)
     if stopped():
@@ -1889,8 +1893,8 @@ def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str,
     for it (the plugin stores that consent per helper id, names the destination and shows the
     forwarding warning when it asks, and lets the user take it back); a helper id not in it raises
     AskError(NOT_APPROVED_ERROR) before anything runs. None: no such limit (data the user sends
-    with a click that names the destination). With approved, a server model gets the request only
-    when the socket that accepted the connection is this user's own (NOT_OWN_LISTENER_ERROR).
+    with a click that names the destination). With approved, a server model is always refused
+    (NOT_APPROVED_ERROR, API 5): private data never goes to a model server (takes_private_data()).
     external: the prompt carries text from third parties (web pages, guides, metadata): only a
     helper without tools (is_sealed()) and no web search; anything else raises
     AskError(TOOLS_ERROR) before anything runs (API 5). Raises AskError."""
@@ -1910,14 +1914,13 @@ def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str,
         kind, model = _local_id(helper_id)
         if approved is not None:
             allowed = {approved} if isinstance(approved, str) else set(approved)
-            if helper_id not in allowed:
+            if helper_id not in allowed or not takes_private_data(helper_id):
                 raise AskError(NOT_APPROVED_ERROR)
         if external and (web or not is_sealed(helper_id)):
             raise AskError(TOOLS_ERROR)
         try:
             if kind:
-                answer, usage = _ask_server(kind, model, prompt, schema, timeout, stopped, env,
-                                            private=approved is not None)
+                answer, usage = _ask_server(kind, model, prompt, schema, timeout, stopped, env)
             else:
                 answer, usage = _ask_agent(helper_id, prompt, schema, timeout, web, stopped, home, env)
         except AskError:

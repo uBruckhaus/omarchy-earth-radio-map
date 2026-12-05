@@ -568,5 +568,6 @@
   "Not usable here": "Hier nicht nutzbar",
   "{0} keeps tools (file reads, MCP servers) that Earth Radio Map cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another helper above.": "{0} behält Werkzeuge (Dateien lesen, MCP-Server), die Earth Radio Map nicht abschalten kann, und jede Frage enthält Sender- und Programmdaten aus dem Web: Er wird nicht verwendet. Wähle oben einen anderen Helfer.",
   "The system timer for scheduled starts could not be set up: starts happen only while Earth Radio Map is running. It is tried again every minute.": "Der Systemtimer für geplante Starts konnte nicht eingerichtet werden: Starts erfolgen nur, während Earth Radio Map läuft. Es wird jede Minute erneut versucht.",
-  "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up.": "Geplante Starts erfolgen nicht, solange Earth Radio Map geschlossen ist: Der Systemtimer konnte nicht eingerichtet werden."
+  "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up.": "Geplante Starts erfolgen nicht, solange Earth Radio Map geschlossen ist: Der Systemtimer konnte nicht eingerichtet werden.",
+  "Saved favorites are never sent to a model server: what answers at its address cannot be identified.": "Gespeicherte Favoriten werden nie an einen Modellserver gesendet: Was unter seiner Adresse antwortet, lässt sich nicht feststellen."
 }

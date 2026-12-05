@@ -13,11 +13,13 @@ from radio.ask_ai import (
     AGENT_TOKEN_HINT,
     ASK_CATEGORIES,
     FAVORITES_CONSENT_HINT,
+    SERVER_FAVORITES_NOTE,
     MAX_ANSWER_CHARS,
     MAX_PROMPT_CHARS,
     RadioAiAnswer,
     StationFilterAction,
     TopicSearchAction,
+    can_share_favorites,
     destination,
     favorites_consent_text,
     format_context_summary,
@@ -748,17 +750,19 @@ class AskAiView(Gtk.Box):
                 self._typed_only_chk.set_active(self._typed_only)
             # favorites only ever go to the helper the user approved for them (app._effective_share_favorites)
             has_helper = self._active_helper is not None
-            eff_fav = bool(self._share_favorites) and has_helper
+            fav_ok = has_helper and can_share_favorites(self._active_helper)   # never a model server
+            eff_fav = bool(self._share_favorites) and fav_ok
             if self._share_fav_chk.get_active() != eff_fav:
                 self._share_fav_chk.set_active(eff_fav)
         finally:
             self._syncing_privacy = False
         show_fav = self._category == "programme" and self._active_helper is not None
         self._share_fav_chk.set_visible(show_fav)
-        self._share_fav_chk.set_sensitive(has_helper and not self._running and not self._typed_only)
-        self._share_fav_chk.set_tooltip_text(_(FAVORITES_CONSENT_HINT))
+        self._share_fav_chk.set_sensitive(fav_ok and not self._running and not self._typed_only)
+        self._share_fav_chk.set_tooltip_text(
+            _(SERVER_FAVORITES_NOTE) if has_helper and not fav_ok else _(FAVORITES_CONSENT_HINT))
         self._typed_only_chk.set_sensitive(not self._running)
-        if not show_fav or not has_helper or self._typed_only or self._running:
+        if not show_fav or not fav_ok or self._typed_only or self._running:
             self._fav_confirm_banner.set_visible(False)
         summary = format_context_summary(self._context)
         self._context_card.set_visible(bool(summary) and not self._typed_only)
@@ -786,7 +790,7 @@ class AskAiView(Gtk.Box):
             finally:
                 self._syncing_privacy = False
             helper = self._active_helper
-            if helper is None:
+            if helper is None or not can_share_favorites(helper):     # never a model server
                 return
             self._fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(destination(helper)))
             self._fav_confirm_body.set_text(favorites_consent_text(helper))
@@ -804,7 +808,7 @@ class AskAiView(Gtk.Box):
 
     def _on_fav_confirm_accept(self) -> None:
         self._fav_confirm_banner.set_visible(False)
-        if self._active_helper is None:
+        if self._active_helper is None or not can_share_favorites(self._active_helper):
             return
         self._share_favorites = True
         self._sync_privacy_ui()

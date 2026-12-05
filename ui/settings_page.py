@@ -11,6 +11,8 @@ from gi.repository import GLib, Gtk
 
 from radio.ask_ai import (
     FAVORITES_CONSENT_HINT,
+    SERVER_FAVORITES_NOTE,
+    can_share_favorites,
     destination,
     favorites_consent_text,
     forwarding_warning,
@@ -381,7 +383,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             finally:
                 self._ready = True
             helper = self._active_helper
-            if helper is None:                 # no helper: nobody to approve
+            if helper is None or not can_share_favorites(helper):   # nobody to approve (never a server)
                 self._ai_fav_confirm_box.set_visible(False)
                 return True
             self._ai_fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(destination(helper)))
@@ -397,7 +399,7 @@ class SettingsPage(Gtk.ScrolledWindow):
 
     def _accept_ai_share_fav(self) -> None:
         self._ai_fav_confirm_box.set_visible(False)
-        if self._active_helper is None:
+        if self._active_helper is None or not can_share_favorites(self._active_helper):
             return
         self._ready = False
         try:
@@ -466,11 +468,14 @@ class SettingsPage(Gtk.ScrolledWindow):
             self._ai_typed_only_sw.set_active(bool(typed_only))
             # favorites only ever go to the helper the user approved for them (any helper, by consent)
             has_helper = self._active_helper is not None
-            eff_fav = bool(share_favorites) and has_helper
+            fav_ok = has_helper and can_share_favorites(self._active_helper)   # never a model server
+            eff_fav = bool(share_favorites) and fav_ok
             self._ai_share_fav_sw.set_active(eff_fav)
             self._ai_share_fav_sw.set_state(eff_fav)
-            self._ai_share_fav_sw.set_sensitive(not bool(typed_only) and has_helper)
-            if eff_fav or typed_only or not has_helper:
+            self._ai_share_fav_sw.set_sensitive(not bool(typed_only) and fav_ok)
+            self._ai_share_fav_sw.set_tooltip_text(
+                _(SERVER_FAVORITES_NOTE) if has_helper and not fav_ok else _(FAVORITES_CONSENT_HINT))
+            if eff_fav or typed_only or not fav_ok:
                 self._ai_fav_confirm_box.set_visible(False)
             if has_helper:
                 self._ai_dest_lbl.set_text(" ".join((

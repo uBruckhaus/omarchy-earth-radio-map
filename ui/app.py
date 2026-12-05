@@ -21,6 +21,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 import pidfile
 import screenshots
 from radio.ask_ai import (
+    can_share_favorites,
     helper_endpoint,
     AskError,
     AskRunner,
@@ -2874,14 +2875,14 @@ class EarthRadioApp(Gtk.Application):
         a dialog that named its destination and the forwarding warning. Any helper can be approved (no
         locality test). Older keys ("<id>|local" of 0.7.10 and before, "<id>|approved" of 0.7.11 to
         0.7.13, not bound to an endpoint) never match: asked again.
-        The consent does not follow the address alone (0.7.15): a send with saved favorites
-        (approved=) reaches a model server only when the socket that accepted that very connection
-        runs under the user's own account (plugin_ai.check_peer, after connecting, before the first
-        byte); any other listener at the address, a replacement included, gets nothing
-        (NOT_OWN_LISTENER_ERROR). A program of the user's own account could read the favorites file
-        itself, so no other identity is checked."""
+        Since 0.7.15 there is no key for a model server at all (can_share_favorites): what answers at
+        a loopback address cannot be identified beyond its account, so such a consent could only
+        follow the address. Stored server consents no longer match and are cleared
+        (_reconcile_favorites_consent); plugin_ai.ask(approved=...) refuses a server model anyway."""
         hid = str(helper.get("id") or "").strip() if isinstance(helper, dict) else ""
-        return f"{hid}|{helper_endpoint(helper)}|approved" if hid else ""
+        if not hid or not can_share_favorites(hid):
+            return ""                     # a model server is never approved for saved favorites
+        return f"{hid}|{helper_endpoint(helper)}|approved"
 
     def _effective_share_favorites(self, active_helper: dict[str, Any] | None = None) -> bool:
         """Favorites sharing is only active when the user approved exactly the active helper for it."""
@@ -3562,7 +3563,8 @@ class EarthRadioApp(Gtk.Application):
         if result.fire is not None:
             self._fire_scheduled(result.fire, result.stop_at)
         if cold:
-            # this process may quit at once: re-arm the timer before that
+            # this process may quit at once: re-arm the timer before that (a failure is shown and
+            # retried like any other; the quit path below retries once more and notifies)
             self._sync_timer_now()
             if result.fire is None and not self._window_ever_shown:
                 GLib.idle_add(lambda: (self._quit_completely(), False)[1])
@@ -3723,25 +3725,33 @@ class EarthRadioApp(Gtk.Application):
             self._timer_retry_id = GLib.timeout_add_seconds(TIMER_RETRY_SEC, retry)
 
     def _flush_timer_sync(self) -> None:
-        """On quit: a debounced or queued timer sync runs now (a running one finishes first: TimerSync locks),
-        so a start saved just before quitting still wakes the app and a deleted one does not."""
-        pending = bool(self._timer_sync_id) or self._timer_sync_busy or self._timer_sync_again
-        if self._timer_sync_id:
-            GLib.source_remove(self._timer_sync_id)
-            self._timer_sync_id = 0
+        """On quit: a debounced, queued or failed (retry pending) timer sync runs now (a running one
+        finishes first: TimerSync locks), so a start saved just before quitting still wakes the app and
+        a deleted one does not; a timer that still cannot be armed is told in one notification."""
+        pending = (bool(self._timer_sync_id) or self._timer_sync_busy or self._timer_sync_again
+                   or self._timer_failed or bool(self._timer_retry_id))
+        for attr in ("_timer_sync_id", "_timer_retry_id"):
+            sid = getattr(self, attr)
+            if sid:
+                GLib.source_remove(sid)
+                setattr(self, attr, 0)
         self._timer_sync_again = False
         if pending:
-            self._sync_timer_now()
+            self._sync_timer_now(quitting=True)
 
-    def _sync_timer_now(self) -> None:
+    def _sync_timer_now(self, *, quitting: bool = False) -> None:
+        """One timer sync on this thread. Not quitting: its result is shown and a failure retried
+        (_set_timer_result). Quitting: a timer that is not armed while starts are pending gets one
+        desktop notification, since nothing will start the closed app."""
         if not self._timer_sync.enabled:
             return
         try:
             result = self._timer_sync.sync(self.schedule_store.earliest_fire())
         except Exception:
             result = "failed"
-        if timer_not_armed(result) and self.schedule_store.earliest_fire() > 0:
-            # the app is quitting and no timer will start it: say so once (a desktop notification)
+        if not quitting:
+            self._set_timer_result(result)
+        elif timer_not_armed(result) and self.schedule_store.earliest_fire() > 0:
             notify.send(_(TIMER_FAILED_QUIT_TEXT), background=False)
 
     # --- Settings & Theme ---

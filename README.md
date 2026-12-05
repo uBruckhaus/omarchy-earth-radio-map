@@ -22,7 +22,7 @@ An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live
   - **Programme…** shows the station's programme guide where one is known (205 stations of ten providers on six continents, see *Programme guides* below, plus AzuraCast stations that publish a schedule): day chips (today and up to a week ahead), a **Now** card with progress, earlier programmes on request, and every upcoming programme with a two-line description (click for all) and a clock button that schedules a start at its beginning (click again to remove it). **Stop when the programme ends** (off by default) gives such a start the programme's length as its stop time. **Refresh** loads the guide again; stations without a guide keep **Schedule a start…** and **Open website**. The source line (“Programme data: ARD (WDR)”) is always shown.
   - **Settings › Programme guides & stations**: one row per continent with its station count, how many have a programme guide, when it was updated (or “Update available” after **Check for updates**), a switch for that continent's guides and **Update** (progress and Cancel), plus **Update all**. An update downloads the developer-signed guide list of that continent and reloads its stations from Radio Browser (see *Guide list updates* below). The maintainer tools are in `tools/guides/` (`mkguides.py` splits the registry by continent, `sign-guides.sh` signs the index).
 - **Ask AI (`Ctrl+0`)**:
-  - Built on the shared `plugin_ai.py` runner (vendored) supporting installed AI coding agents (**Claude Code**, **Codex**, **Antigravity CLI**, **Cursor CLI**, **GitHub Copilot**, **Grok**, **Hermes**, **Oh My Pi**, **OpenClaw**, **pi**) and the loopback model servers **llama-server**, **LM Studio** and **Ollama**. Earth Radio Map makes no promise where a question ends up: every helper may pass it on (an agent to its provider, a model server or anything behind its port to a cloud model), and the app cannot check that. So before you send, the Ask AI page always shows where the question goes (the helper, and for a model server its address, e.g. “llama-server · gemma at 127.0.0.1:8080”) and the warning “<helper> may pass your question on to other services (for example a cloud model); Earth Radio Map cannot check this.” This notice cannot be dismissed and does not depend on the token usage hint (`radio/ask_ai.py` → `destination()`, `forwarding_warning()`; **Settings › AI** shows the same under the helper).
+  - Built on the shared `plugin_ai.py` runner (vendored) with the installed AI agents that run without any tool (**Claude Code**, **Hermes**, **Oh My Pi**, **pi**) and the loopback model servers **llama-server**, **LM Studio** and **Ollama**; agents that keep tools (Codex, Antigravity CLI, Cursor CLI, GitHub Copilot, Grok, OpenClaw) are listed as *Not usable here* (see *Agents with tools are not used* below). Earth Radio Map makes no promise where a question ends up: every helper may pass it on (an agent to its provider, a model server or anything behind its port to a cloud model), and the app cannot check that. So before you send, the Ask AI page always shows where the question goes (the helper, and for a model server its address, e.g. “llama-server · gemma at 127.0.0.1:8080”) and the warning “<helper> may pass your question on to other services (for example a cloud model); Earth Radio Map cannot check this.” This notice cannot be dismissed and does not depend on the token usage hint (`radio/ask_ai.py` → `destination()`, `forwarding_warning()`; **Settings › AI** shows the same under the helper).
   - Five modes: **Topics scout**, **Station finder**, **Now playing** (automatically attaches sanitized active station, ICY song, or on-demand episode context), **Listening briefing** and **Programme & schedule**.
   - **Programme & schedule** answers “What's on Deutschlandfunk tomorrow evening?”, “Science programmes this week”, “Start WDR 5 tomorrow at 7 for an hour”, “Jeden Werktag um halb sieben Deutschlandfunk”, “Show my scheduled starts”, “Move the Deutschlandfunk start to 9” or “Delete tomorrow's start” (German and English, other languages through the AI). The AI only turns the request into a small checked form (station names, days copied from a 14-day calendar it is given, times, repeat, keywords); the app finds the programmes in the guides itself. A start, change or deletion is never saved by the answer: the card first shows the action and every affected start (time, stop time, days, station) with **Confirm** and **Cancel**, and only **Confirm** writes the schedule (`radio/programme_ai.py` → `confirm_answer()`), then offers **Undo**; **Cancel** saves nothing, and a start changed in the meantime is left alone: Confirm re-reads the schedule, compares every shown start and writes in one locked step (`ScheduleStore.update_if_unchanged()` / `delete_if_unchanged()`), so a deletion of several starts is applied completely or not at all, and **Undo** likewise checks under the same lock that the entry still matches the committed result (`delete_if_unchanged()` / `revert_if_unchanged()` / `restore_many_if_absent()`) before reversing it, so Undo never erases a later edit. Values it had to assume are marked (e.g. “today at 7” said at 14:00 → 19:00). Without an AI helper (the Ask AI tab then shows only with **Settings › AI › Ask AI: Always on**; on **Automatic** it appears once a helper is ready), or when the helper's answer is unusable after one retry, built-in German and English rules understand the request. Search results are grouped by day with **Schedule** (with Undo), **Programme…** and, while on air, **Play now**. With more than 30 hits the AI may rank at most 40 of them (it sees only ids, times, titles and short descriptions marked as untrusted data, and returns ids).
   - Strictly plain-text answers with clickable **Topic Search** and **Station Filter** action chips validated against allowlists — zero URLs are ever accepted from AI output.
@@ -186,8 +186,8 @@ links (station homepage, episode page, song look-up) open in your browser only w
   - The same Update also reloads that continent's stations from **Radio Browser** (above), country by country
     (`/json/stations/bycountrycodeexact/<CC>`, at most 60 countries and 250 stations each, with progress and
     Cancel), replacing only that continent's stations in the station cache.
-- **Ask AI (`plugin_ai.py`)**: runs your chosen installed AI agent in its no-tools or read-only mode (no shell, an
-  empty temporary folder, minimal environment) or talks to a loopback model server (`llama-server`, `LM Studio`, `Ollama`) over loopback HTTP only
+- **Ask AI (`plugin_ai.py`)**: runs your chosen installed AI agent in its no-tools mode (no tools or MCP servers,
+  an empty temporary folder, minimal environment) or talks to a loopback model server (`llama-server`, `LM Studio`, `Ollama`) over loopback HTTP only
   after verifying socket ownership. No URLs returned by AI are ever parsed or opened; action chips only run real
   Topic Searches or station filters.
 - **Vector Borders & Coastlines**: Bundled Natural Earth 50m/110m geometry (`assets/world_map.json`, Public
@@ -207,7 +207,7 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
 *Service management*); it removes both again when none is left.
 
 `plugin_ai.py` at the plugin root is an unchanged copy of the shared library `omarchy-plugin-ai`
-(its `vendor.py`, shared commit 1494f0a, API 3), imported through `radio/ask_ai.py`. The library's
+(its `vendor.py`, shared commit d4da9b8, API 5), imported through `radio/ask_ai.py`. The library's
 `plugin_costs.py` is not shipped: Earth Radio Map never uses it.
 
 - **Files it writes** (all private files are written atomically: a 0600 temp file made with
@@ -277,9 +277,8 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     on the command line. To know whether this mpv has the curl options, `mpv --no-config --list-options` is run
     once (5 s, 1 MiB output cap). mpv is started on the first play and stays idle between plays (Stop only stops
     playback over IPC); it is quit when the app quits.
-  - AI agents (`plugin_ai.py` → `ask()`), only after you ask on the Ask AI page: Claude Code, Codex,
-    Antigravity (`agy`), Cursor, GitHub Copilot, Grok, Hermes, Oh My Pi, OpenClaw or pi, whichever is installed
-    and chosen, each in its no-tools or read-only mode, in a new empty temporary folder, its own process group, a
+  - AI agents (`plugin_ai.py` → `ask()`), only after you ask on the Ask AI page: Claude Code, Hermes, Oh My Pi
+    or pi (the agents without tools), whichever is installed and chosen, each in its no-tools mode, in a new empty temporary folder, its own process group, a
     minimal environment, `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Every helper receives the
     question on stdin and never in process arguments (`plugin_ai.py` → `ask_argv()` refuses any helper whose argv
     would carry prompt text), so other local users cannot see questions or approved favorite names in the process
@@ -302,22 +301,23 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     schema (`response_format` for llama-server and LM Studio, `format` for Ollama, temperature 0). The answer is plain-text data; its action chips are checked against fixed lists and never run.
     Agent sign-in is judged by its sign-in file existing or its key variable being set; contents are never read.
   - **Saved favorites and AI** (one rule): saved favorite names and custom nicknames only go to a helper you
-    approved for them, by its id: **Include saved favorites** (Ask AI composer in Programme & schedule, or
-    **Settings › AI**) first asks “Send saved favorites to <destination>?”, naming the helper and, for a model
-    server, its address, with the forwarding warning above; nothing is sent before you accept. There is no
-    locality test: an agent, Ollama, llama-server and LM Studio are all asked the same way, because the app
-    cannot check where any of them passes the data on. The approval is stored for that one helper
-    (`ai_share_favorites_helper` = `<id>|<endpoint>|approved`: the endpoint is `127.0.0.1:<port>` for a model
-    server, the address the approval dialog named and the only one requests go to, or `agent`), choosing another
-    helper clears it, and switching the option off takes it back. An approval saved by 0.7.13 or earlier
-    (`<id>|approved` or `<id>|local`, not bound to an endpoint) no longer counts: you are asked again. Requests with favorites carry `approved=(<id>,)`, and
+    approved for them, by its id, and only to an AI agent: **Include saved favorites** (Ask AI composer in
+    Programme & schedule, or **Settings › AI**) first asks “Send saved favorites to <destination>?”, naming the
+    helper, with the forwarding warning above; nothing is sent before you accept. **Never to a model server**
+    (0.7.15, `radio/ask_ai.py` → `can_share_favorites()`, `plugin_ai.py` → `takes_private_data()`): what answers
+    at a loopback address (the server, an `ssh -L` or container forward, a proxy to a cloud model) cannot be
+    identified beyond its account, so such an approval could only follow the address. For a model server the
+    option is off and explains why; approvals stored for one are cleared, and `plugin_ai.ask(approved=…)`
+    refuses a server model anyway. The approval is stored for that one agent
+    (`ai_share_favorites_helper` = `<id>|agent|approved`), choosing another helper clears it, and switching the
+    option off takes it back. An approval saved by 0.7.13 or earlier (`<id>|approved` or `<id>|local`) no
+    longer counts: you are asked again. Requests with favorites carry `approved=(<id>,)`, and
     `radio/ask_ai.py` → `AskRunner.run()` refuses any other helper before anything is sent
     (`radio/programme_ai.py` → `run_programme_ask()` sets an empty approval whenever favorites are included
-    without one; the built-in rules answer instead). Such a request reaches a model server only when the
-    socket that accepted that very connection runs under your own account (`plugin_ai.py` → `check_peer()`,
-    after connecting and before the first byte: its server side in `/proc/net/tcp(6)`); any other listener at
-    the address, one that replaced the server you approved included, gets nothing. Every other request to a
-    model server is checked the same way on the connection (your account or a system service).
+    without one; the built-in rules answer instead). Every request to a model server (questions only, never
+    favorites) is checked on the connection itself (`plugin_ai.py` → `check_peer()`, after connecting and
+    before the first byte: the socket that accepted it, from `/proc/net/tcp(6)`, belongs to your account or a
+    system service), not on a listener seen earlier.
   - **Agents with tools are not used** (0.7.15): every question carries station names, stream titles or
     programme lines from the web, so it only goes to helpers without any tool: model servers, Claude Code
     (`--tools "" --strict-mcp-config`), Hermes (`-t todo`), Oh My Pi (`--no-tools`) and pi (`--no-tools --no-mcp`).
@@ -333,10 +333,12 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     the window is hidden; a scheduled start never shows or raises the window.
   - `systemctl --user` (`radio/schedules.py` → `default_systemctl_runner()`, 15 s each, output discarded):
     `daemon-reload`, `enable` and `restart omarchy-earth-radio-map-schedule.timer` when the unit files change or
-    `is-enabled --quiet` / `is-active --quiet` say the timer is not running; any step that fails is reported on the
+    the app has not itself loaded and started exactly these unit files with every step succeeding (a new
+    process, or any failed step: matching files alone never count), or `is-enabled --quiet` / `is-active --quiet`
+    say the timer is not running; any step that fails is reported on the
     Scheduled starts page (and as one notification at quit) and retried every minute, never taken for armed; and
     `disable --now` of that timer plus `daemon-reload` when no start is left. It runs when the app starts, after
-    every schedule change or start (debounced) and at quit when a sync is still pending, only for the installed
+    every schedule change or start (debounced) and at quit when a sync is still pending or the last one failed, only for the installed
     plugin. No other unit is ever touched by it.
   - `wl-paste` for pastes into text fields (`ui/input_guard.py`, see below); `hyprctl` (read-only, output
     capped at 64 KiB) and `grim` for F12, only when the focused window is this app's own; `mise which <agent>`

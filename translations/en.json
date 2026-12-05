@@ -568,5 +568,6 @@
   "Not usable here": "Not usable here",
   "{0} keeps tools (file reads, MCP servers) that Earth Radio Map cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another helper above.": "{0} keeps tools (file reads, MCP servers) that Earth Radio Map cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another helper above.",
   "The system timer for scheduled starts could not be set up: starts happen only while Earth Radio Map is running. It is tried again every minute.": "The system timer for scheduled starts could not be set up: starts happen only while Earth Radio Map is running. It is tried again every minute.",
-  "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up.": "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up."
+  "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up.": "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up.",
+  "Saved favorites are never sent to a model server: what answers at its address cannot be identified.": "Saved favorites are never sent to a model server: what answers at its address cannot be identified."
 }

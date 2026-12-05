@@ -11,8 +11,10 @@ it on (an agent to its provider, a server or a proxy behind its port to a cloud 
 cannot check that. So every send names its destination (``destination()``) and shows
 ``FORWARDING_WARNING`` before the user sends, always; saved favorites go only to a helper the user
 approved for them by id (``AskRunner.run(approved=...)`` refuses any other before anything is sent),
-and to a model server only when the socket that accepted the connection runs under the user's own
-account (``plugin_ai.check_peer``, after connecting, before the first byte).
+and never to a model server (``can_share_favorites``, ``plugin_ai.takes_private_data``): what answers
+at its loopback address cannot be identified beyond its account, so a consent could only name the
+address. Every request to a model server is checked on the connection itself (``plugin_ai.check_peer``,
+after connecting, before the first byte: the accepting socket is the user's or a system service's).
 
 Every prompt of this app carries text from third parties (station names and stream titles from the
 radio directory, programme guide descriptions), so every send is ``external``: only helpers without
@@ -54,7 +56,7 @@ __all__ = [
     "FAVORITES_CONSENT_HINT",
     "FORWARDING_WARNING",
     "NOT_APPROVED_ERROR",
-    "NOT_OWN_LISTENER_ERROR",
+    "SERVER_FAVORITES_NOTE",
     "TOOLS_ERROR",
     "TOOLS_NOTE",
     "TOOLS_TAG",
@@ -84,6 +86,7 @@ __all__ = [
     "helper_states",
     "helper_tag",
     "has_tools",
+    "can_share_favorites",
     "is_agent_helper",
     "is_local_helper",
     "is_ollama_helper",
@@ -192,6 +195,13 @@ def is_ollama_helper(helper: dict[str, Any] | str | None) -> bool:
     return isinstance(hid, str) and plugin_ai.helper_tier(hid) == 1
 
 
+def can_share_favorites(helper: dict[str, Any] | str | None) -> bool:
+    """Whether saved favorites may go to this helper at all, after the user's consent: an AI agent,
+    yes; a model server, never (``plugin_ai.takes_private_data``)."""
+    hid = helper.get("id") if isinstance(helper, dict) else helper
+    return isinstance(hid, str) and plugin_ai.takes_private_data(hid)
+
+
 def has_tools(helper: dict[str, Any] | str | None) -> bool:
     """Whether the helper is a catalog agent that keeps tools it cannot be told to drop
     (``plugin_ai.is_sealed`` is False): never ready in this app, whose prompts all carry web data."""
@@ -226,7 +236,10 @@ TOOLS_NOTE = N_(
     "carries station and programme data from the web: it is not used. Choose another helper above."
 )
 TOOLS_ERROR = plugin_ai.TOOLS_ERROR
-NOT_OWN_LISTENER_ERROR = plugin_ai.NOT_OWN_LISTENER_ERROR
+# Saved favorites never go to a model server (0.7.15): shown where the favorites switch is off for one.
+SERVER_FAVORITES_NOTE = N_(
+    "Saved favorites are never sent to a model server: what answers at its address cannot be identified."
+)
 
 
 def destination(helper: dict[str, Any] | str | None, *, address: bool = True) -> str:
@@ -442,7 +455,7 @@ class AskRunner:
         as ``external`` (plugin_ai: only helpers without tools) and never with web search (``web`` is
         kept for the signature only); an agent that keeps tools raises AskError(TOOLS_ERROR) before
         anything is sent."""
-        if approved is not None and helper_id not in set(approved):
+        if approved is not None and (helper_id not in set(approved) or not can_share_favorites(helper_id)):
             raise AskError(NOT_APPROVED_ERROR)
         if has_tools(helper_id):
             raise AskError(TOOLS_ERROR)

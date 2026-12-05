@@ -216,10 +216,12 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
             with self.assertRaises(AskError):
                 runner.run(hid, "hi", None, task="t", approved=("other",))
         self.assertEqual(calls, [])
-        for hid in ("claude", "ollama:q", "llama:q"):
-            self.assertEqual(runner.run(hid, "hi", None, task="t", approved=(hid,)), "ok")
+        for hid in ("ollama:q", "llama:q"):        # 0.7.15: never a model server, approved or not
+            with self.assertRaises(AskError):
+                runner.run(hid, "hi", None, task="t", approved=(hid,))
+        self.assertEqual(runner.run("claude", "hi", None, task="t", approved=("claude",)), "ok")
         self.assertEqual(runner.run("pi", "hi", None, task="t"), "ok")    # no private data: no approval needed
-        self.assertEqual(calls, ["claude", "ollama:q", "llama:q", "pi"])
+        self.assertEqual(calls, ["claude", "pi"])
 
     def test_every_plugin_ai_helper_sends_prompt_on_stdin_never_argv(self) -> None:
         """HANCORE #16741: every helper in plugin_ai.HELPERS reads prompts from stdin, never process argv,

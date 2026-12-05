@@ -1294,6 +1294,10 @@ class TimerSync:
         self._runner = runner or default_systemctl_runner
         self._unit_dir = unit_dir
         self._lock = threading.Lock()
+        # the (service, timer) texts this object loaded and started with every step exiting 0; None
+        # until then, after any failure and after a removal. Unit files on disk alone never prove that
+        # systemd loaded them (a failed daemon-reload leaves the old timer enabled and active).
+        self._armed: tuple[str, str] | None = None
 
     @property
     def enabled(self) -> bool:
@@ -1306,10 +1310,11 @@ class TimerSync:
         """Returns "armed", "unchanged", "removed", "absent", "conflict", "failed" or "disabled".
 
         "armed" only when ``daemon-reload``, ``enable`` and ``restart`` of the timer all succeeded;
-        any failing step is "failed" (the UI says so, ``timer_not_armed``). "unchanged" only when the
-        unit files already match AND the timer is enabled and active (systemctl ``is-enabled`` /
-        ``is-active``), so a failed activation is retried by the next sync instead of being taken
-        for armed because the files are already there."""
+        any failing step is "failed" (the UI says so, ``timer_not_armed``). "unchanged" only when this
+        object itself armed exactly these unit texts (every step exited 0) AND the timer is still
+        enabled and active (systemctl ``is-enabled`` / ``is-active``). Matching files alone never count:
+        after a failed activation (an old timer may still be active on its old time) and in a new process
+        the units are loaded and the timer restarted again, so a retry always re-activates."""
         if self._exec is None:
             return "disabled"
         with self._lock:
@@ -1320,6 +1325,7 @@ class TimerSync:
             if svc_state == "foreign" or tmr_state == "foreign":
                 return "conflict"
             if earliest_epoch <= 0:
+                self._armed = None
                 if svc_state == "absent" and tmr_state == "absent":
                     return "absent"
                 if tmr_state == "owned":
@@ -1334,10 +1340,12 @@ class TimerSync:
                 return "removed"
             svc_text = service_unit_text(self._exec)
             tmr_text = timer_unit_text(earliest_epoch)
+            wanted = (svc_text, tmr_text)
             if svc_cur == svc_text and tmr_cur == tmr_text:
-                if self._timer_active():
+                if self._armed == wanted and self._timer_active():
                     return "unchanged"
-                return self._activate()
+                return self._activate(wanted)
+            self._armed = None
             udir.mkdir(parents=True, exist_ok=True, mode=0o755)
             created_svc = False
             if svc_cur != svc_text:
@@ -1358,18 +1366,21 @@ class TimerSync:
                         return "conflict"
                 else:
                     atomic_write_bytes(tmr, tmr_text.encode("utf-8"), mode=0o644)
-            return self._activate()
+            return self._activate(wanted)
 
     def _timer_active(self) -> bool:
         """The timer is enabled and active (one whose start has passed stays "active (elapsed)")."""
         return (self._runner(["is-enabled", "--quiet", TIMER_UNIT]) == 0
                 and self._runner(["is-active", "--quiet", TIMER_UNIT]) == 0)
 
-    def _activate(self) -> str:
-        """daemon-reload, enable and restart the timer: "armed" only when every step exited 0."""
+    def _activate(self, wanted: tuple[str, str]) -> str:
+        """daemon-reload, enable and restart the timer: "armed" only when every step exited 0; only
+        then are these unit texts remembered as loaded (matching files on a later sync are trusted)."""
+        self._armed = None
         for args in (["daemon-reload"], ["enable", TIMER_UNIT], ["restart", TIMER_UNIT]):
             if self._runner(args) != 0:
                 return "failed"
+        self._armed = wanted
         return "armed"
 
 
