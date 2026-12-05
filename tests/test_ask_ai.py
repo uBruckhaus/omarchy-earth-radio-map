@@ -173,13 +173,14 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
                          "Ollama · llama3.2 is not running. Start it or choose another helper above.")
         self.assertIn("llama-server · qwen2.5 is not running", offline_choice_text("llama:qwen2.5"))
         self.assertIn("is not running", offline_choice_text("pi:local/qwen2.5"))
-        self.assertEqual(offline_choice_text("codex"), "Codex is not signed in. Sign in or choose another helper above.")
+        self.assertEqual(offline_choice_text("pi"), "pi is not signed in. Sign in or choose another helper above.")
+        self.assertTrue(offline_choice_text("codex").startswith("Codex keeps tools"))     # 0.7.15: never used here
         self.assertIsNone(offline_choice_text(""))
         # the app's translatable warning is the shared library's text (API 3)
         import plugin_ai
         self.assertEqual(FORWARDING_WARNING, plugin_ai.FORWARDING_WARNING)
         self.assertEqual(NOT_APPROVED_ERROR, plugin_ai.NOT_APPROVED_ERROR)
-        self.assertEqual(plugin_ai.API, 3)
+        self.assertEqual(plugin_ai.API, 5)
         # no locality claim in any Ask AI text (English source and all 8 catalogs)
         banned = ("local", "on this pc", "this computer", "never leave", "nothing leaves", "stays on", "offline",
                   "private")
@@ -217,8 +218,8 @@ class TestAiEffectiveAndHelpers(unittest.TestCase):
         self.assertEqual(calls, [])
         for hid in ("claude", "ollama:q", "llama:q"):
             self.assertEqual(runner.run(hid, "hi", None, task="t", approved=(hid,)), "ok")
-        self.assertEqual(runner.run("codex", "hi", None, task="t"), "ok")    # no private data: no approval needed
-        self.assertEqual(calls, ["claude", "ollama:q", "llama:q", "codex"])
+        self.assertEqual(runner.run("pi", "hi", None, task="t"), "ok")    # no private data: no approval needed
+        self.assertEqual(calls, ["claude", "ollama:q", "llama:q", "pi"])
 
     def test_every_plugin_ai_helper_sends_prompt_on_stdin_never_argv(self) -> None:
         """HANCORE #16741: every helper in plugin_ai.HELPERS reads prompts from stdin, never process argv,

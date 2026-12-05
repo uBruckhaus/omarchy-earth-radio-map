@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .i18n import N_
 from .paths import atomic_write_bytes, config_dir, plugin_root, read_json_file, read_regular_nofollow
 from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 
@@ -1302,7 +1303,13 @@ class TimerSync:
         return self._unit_dir or systemd_user_dir()
 
     def sync(self, earliest_epoch: int) -> str:
-        """Returns "armed", "unchanged", "removed", "absent", "conflict" or "disabled"."""
+        """Returns "armed", "unchanged", "removed", "absent", "conflict", "failed" or "disabled".
+
+        "armed" only when ``daemon-reload``, ``enable`` and ``restart`` of the timer all succeeded;
+        any failing step is "failed" (the UI says so, ``timer_not_armed``). "unchanged" only when the
+        unit files already match AND the timer is enabled and active (systemctl ``is-enabled`` /
+        ``is-active``), so a failed activation is retried by the next sync instead of being taken
+        for armed because the files are already there."""
         if self._exec is None:
             return "disabled"
         with self._lock:
@@ -1328,7 +1335,9 @@ class TimerSync:
             svc_text = service_unit_text(self._exec)
             tmr_text = timer_unit_text(earliest_epoch)
             if svc_cur == svc_text and tmr_cur == tmr_text:
-                return "unchanged"
+                if self._timer_active():
+                    return "unchanged"
+                return self._activate()
             udir.mkdir(parents=True, exist_ok=True, mode=0o755)
             created_svc = False
             if svc_cur != svc_text:
@@ -1349,7 +1358,33 @@ class TimerSync:
                         return "conflict"
                 else:
                     atomic_write_bytes(tmr, tmr_text.encode("utf-8"), mode=0o644)
-            self._runner(["daemon-reload"])
-            self._runner(["enable", TIMER_UNIT])
-            self._runner(["restart", TIMER_UNIT])
-            return "armed"
+            return self._activate()
+
+    def _timer_active(self) -> bool:
+        """The timer is enabled and active (one whose start has passed stays "active (elapsed)")."""
+        return (self._runner(["is-enabled", "--quiet", TIMER_UNIT]) == 0
+                and self._runner(["is-active", "--quiet", TIMER_UNIT]) == 0)
+
+    def _activate(self) -> str:
+        """daemon-reload, enable and restart the timer: "armed" only when every step exited 0."""
+        for args in (["daemon-reload"], ["enable", TIMER_UNIT], ["restart", TIMER_UNIT]):
+            if self._runner(args) != 0:
+                return "failed"
+        return "armed"
+
+
+# sync() results after which no timer will start the app while it is closed: the UI says so
+TIMER_NOT_ARMED = frozenset({"failed", "conflict"})
+TIMER_RETRY_SEC = 60
+TIMER_FAILED_TEXT = N_(
+    "The system timer for scheduled starts could not be set up: starts happen only while Earth Radio Map "
+    "is running. It is tried again every minute."
+)
+TIMER_FAILED_QUIT_TEXT = N_(
+    "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up."
+)
+
+
+def timer_not_armed(result: str | None) -> bool:
+    """Whether a TimerSync.sync() result means scheduled starts depend on the app running."""
+    return result in TIMER_NOT_ARMED

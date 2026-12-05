@@ -561,7 +561,8 @@ class TestTimerSync(unittest.TestCase):
                                       ["restart", schedules.TIMER_UNIT]])
         self.calls.clear()
         self.assertEqual(sync.sync(epoch), "unchanged")
-        self.assertEqual(self.calls, [])
+        self.assertEqual(self.calls, [["is-enabled", "--quiet", schedules.TIMER_UNIT],
+                                      ["is-active", "--quiet", schedules.TIMER_UNIT]])
         self.assertEqual(sync.sync(epoch + 60), "armed")
         self.assertIn("OnCalendar=2026-12-03 06:01:00 UTC\n", (self.units / schedules.TIMER_UNIT).read_text())
         self.calls.clear()

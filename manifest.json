@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.earth-radio-map",
   "name": "Earth Radio Map",
-  "version": "0.7.14",
+  "version": "0.7.15",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
   "description": "Live internet radio from around the world on an animated 3D Earth and OpenStreetMap continent maps. New: programme guides for 205 stations (ARD, Dlf, BBC, ORF, NPO, SR, ABC, NPR …) with signed list updates; scheduled starts that also run while the app is closed, the bar icon shows the next one; Ask AI finds programmes and schedules starts, with or without an AI helper. Also favorites, songs heard, sleep timer, scan, MPRIS keys and Topic Search on demand.",

@@ -564,5 +564,9 @@
   "{0} is not signed in. Sign in or choose another helper above.": "{0} no tiene la sesión iniciada. Inicia sesión o elige otro asistente arriba.",
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} puede pasar tu pregunta a otros servicios (por ejemplo, un modelo en la nube); {app} no puede comprobarlo.",
   "{name} at {address}": "{name} en {address}",
-  "Cannot undo: this scheduled start was changed in the meantime.": "No se puede deshacer: este inicio programado se cambió mientras tanto."
+  "Cannot undo: this scheduled start was changed in the meantime.": "No se puede deshacer: este inicio programado se cambió mientras tanto.",
+  "Not usable here": "No utilizable aquí",
+  "{0} keeps tools (file reads, MCP servers) that Earth Radio Map cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another helper above.": "{0} conserva herramientas (lectura de archivos, servidores MCP) que Earth Radio Map no puede desactivar, y cada pregunta lleva datos de emisoras y programas de la web: no se usa. Elige otro asistente arriba.",
+  "The system timer for scheduled starts could not be set up: starts happen only while Earth Radio Map is running. It is tried again every minute.": "No se pudo configurar el temporizador del sistema para los inicios programados: los inicios solo ocurren mientras Earth Radio Map está abierto. Se vuelve a intentar cada minuto.",
+  "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up.": "Los inicios programados no se producirán mientras Earth Radio Map esté cerrado: no se pudo configurar el temporizador del sistema."
 }

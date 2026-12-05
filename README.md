@@ -313,7 +313,17 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     (`<id>|approved` or `<id>|local`, not bound to an endpoint) no longer counts: you are asked again. Requests with favorites carry `approved=(<id>,)`, and
     `radio/ask_ai.py` → `AskRunner.run()` refuses any other helper before anything is sent
     (`radio/programme_ai.py` → `run_programme_ask()` sets an empty approval whenever favorites are included
-    without one; the built-in rules answer instead).
+    without one; the built-in rules answer instead). Such a request reaches a model server only when the
+    socket that accepted that very connection runs under your own account (`plugin_ai.py` → `check_peer()`,
+    after connecting and before the first byte: its server side in `/proc/net/tcp(6)`); any other listener at
+    the address, one that replaced the server you approved included, gets nothing. Every other request to a
+    model server is checked the same way on the connection (your account or a system service).
+  - **Agents with tools are not used** (0.7.15): every question carries station names, stream titles or
+    programme lines from the web, so it only goes to helpers without any tool: model servers, Claude Code
+    (`--tools "" --strict-mcp-config`), Hermes (`-t todo`), Oh My Pi (`--no-tools`) and pi (`--no-tools --no-mcp`).
+    GitHub Copilot (MCP servers of your own Copilot settings cannot all be switched off), Codex (its read-only
+    sandbox can read files), Antigravity, Cursor, Grok and OpenClaw are listed as **Not usable here** and never
+    asked; `AskRunner.run()` and `plugin_ai.ask(external=True)` refuse them before anything is sent.
   - `ssh-keygen -Y verify` (`radio/guides.py` → `verify_signature()`), only after you click Check / Update in
     *Programme guides & stations*: fixed argv (no shell), the index on stdin, the signature and a one-line
     allowed-signers file in a private temporary folder, `PATH=/usr/bin:/bin`, 10 s; its output is not read,
@@ -322,7 +332,9 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     “Scheduled start: …”, “Missed scheduled start: … at …” (one per check) and “Scheduled start failed: …” while
     the window is hidden; a scheduled start never shows or raises the window.
   - `systemctl --user` (`radio/schedules.py` → `default_systemctl_runner()`, 15 s each, output discarded):
-    `daemon-reload`, `enable` and `restart omarchy-earth-radio-map-schedule.timer` when the unit files change, and
+    `daemon-reload`, `enable` and `restart omarchy-earth-radio-map-schedule.timer` when the unit files change or
+    `is-enabled --quiet` / `is-active --quiet` say the timer is not running; any step that fails is reported on the
+    Scheduled starts page (and as one notification at quit) and retried every minute, never taken for armed; and
     `disable --now` of that timer plus `daemon-reload` when no start is left. It runs when the app starts, after
     every schedule change or start (debounced) and at quit when a sync is still pending, only for the installed
     plugin. No other unit is ever touched by it.

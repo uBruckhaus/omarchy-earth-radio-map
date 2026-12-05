@@ -564,5 +564,9 @@
   "{0} is not signed in. Sign in or choose another helper above.": "{0} is niet aangemeld. Meld je aan of kies hierboven een andere helper.",
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} kan je vraag doorgeven aan andere diensten (bijvoorbeeld een cloudmodel); {app} kan dat niet controleren.",
   "{name} at {address}": "{name} op {address}",
-  "Cannot undo: this scheduled start was changed in the meantime.": "Ongedaan maken niet mogelijk: deze geplande start is intussen gewijzigd."
+  "Cannot undo: this scheduled start was changed in the meantime.": "Ongedaan maken niet mogelijk: deze geplande start is intussen gewijzigd.",
+  "Not usable here": "Hier niet bruikbaar",
+  "{0} keeps tools (file reads, MCP servers) that Earth Radio Map cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another helper above.": "{0} houdt hulpmiddelen (bestanden lezen, MCP-servers) die Earth Radio Map niet kan uitschakelen, en elke vraag bevat zender- en programmagegevens van het web: hij wordt niet gebruikt. Kies hierboven een andere helper.",
+  "The system timer for scheduled starts could not be set up: starts happen only while Earth Radio Map is running. It is tried again every minute.": "De systeemtimer voor geplande starts kon niet worden ingesteld: starts gebeuren alleen zolang Earth Radio Map draait. Elke minuut wordt het opnieuw geprobeerd.",
+  "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up.": "Geplande starts gebeuren niet zolang Earth Radio Map gesloten is: de systeemtimer kon niet worden ingesteld."
 }

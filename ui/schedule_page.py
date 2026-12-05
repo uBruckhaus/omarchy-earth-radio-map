@@ -21,7 +21,7 @@ from radio.schedule_text import (
     repeat_label,
     status_label,
 )
-from radio.schedules import ScheduleEntry
+from radio.schedules import TIMER_FAILED_TEXT, ScheduleEntry
 
 UNDO_AUTO_DISMISS_MS = 7000
 GROUPS = (
@@ -145,6 +145,12 @@ class SchedulePage(Gtk.ScrolledWindow):
         self._hint_lbl.set_wrap(True)
         self._hint_lbl.set_margin_top(4)
         outer.append(self._hint_lbl)
+        self._timer_err_lbl = Gtk.Label(label=_(TIMER_FAILED_TEXT))
+        self._timer_err_lbl.add_css_class("erm-err-text")
+        self._timer_err_lbl.set_xalign(0.0)
+        self._timer_err_lbl.set_wrap(True)
+        self._timer_err_lbl.set_visible(False)
+        outer.append(self._timer_err_lbl)
         self.set_timer_available(True)
 
         self.set_child(outer)
@@ -157,6 +163,11 @@ class SchedulePage(Gtk.ScrolledWindow):
             if available
             else _("Starts work while Earth Radio Map is running (closed-app starts need the installed plugin). A sleeping PC is not woken.")
         )
+
+    def set_timer_failed(self, failed: bool) -> None:
+        """The systemd timer could not be armed (TimerSync.sync() "failed"/"conflict"): say that
+        closed-app starts will not happen, until a later sync arms it."""
+        self._timer_err_lbl.set_visible(bool(failed))
 
     def set_entries(self, entries: list[ScheduleEntry], *, paused: bool, now: int,
                     tz: _dt.tzinfo | None = None) -> None:

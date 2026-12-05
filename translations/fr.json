@@ -564,5 +564,9 @@
   "{0} is not signed in. Sign in or choose another helper above.": "{0} n'est pas connecté. Connectez-vous ou choisissez un autre assistant ci-dessus.",
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} peut transmettre votre question à d'autres services (par exemple un modèle cloud) ; {app} ne peut pas le vérifier.",
   "{name} at {address}": "{name} à {address}",
-  "Cannot undo: this scheduled start was changed in the meantime.": "Impossible d’annuler : ce démarrage programmé a été modifié entre-temps."
+  "Cannot undo: this scheduled start was changed in the meantime.": "Impossible d’annuler : ce démarrage programmé a été modifié entre-temps.",
+  "Not usable here": "Non utilisable ici",
+  "{0} keeps tools (file reads, MCP servers) that Earth Radio Map cannot switch off, and every question carries station and programme data from the web: it is not used. Choose another helper above.": "{0} conserve des outils (lecture de fichiers, serveurs MCP) qu’Earth Radio Map ne peut pas désactiver, et chaque question contient des données de stations et de programmes venues du web : il n’est pas utilisé. Choisissez un autre assistant ci-dessus.",
+  "The system timer for scheduled starts could not be set up: starts happen only while Earth Radio Map is running. It is tried again every minute.": "Le minuteur système des démarrages programmés n’a pas pu être configuré : les démarrages n’ont lieu que tant qu’Earth Radio Map est ouvert. Nouvel essai chaque minute.",
+  "Scheduled starts will not happen while Earth Radio Map is closed: the system timer could not be set up.": "Les démarrages programmés n’auront pas lieu tant qu’Earth Radio Map est fermé : le minuteur système n’a pas pu être configuré."
 }

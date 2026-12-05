@@ -12,9 +12,16 @@ What a plugin can do with it:
 - API 1, online agents with web look-ups (Claude Code, Codex):
   - available() / choose(preferred): the installed agents that can do look-ups;
   - look_up(agent, prompt, schema, plugin=, task=): one web look-up (the web and nothing else: no
-    shell, no files), the answer as text, with its tokens recorded;
+    shell, no files), the answer as text, with its tokens recorded; the prompt goes on the agent's
+    stdin, never into its argv (API 4);
   - task_argv(agent, prompt): the agent started with a first prompt, for a terminal the user watches
-    (it asks before each step itself); record_task() notes that it was started;
+    (it asks before each step itself); record_task() notes that it was started. The prompt waits in
+    a private file (0600 in a 0700 folder); argv only names it (API 4);
+- API 4, no prompt in argv: every local account can read a process's arguments
+  (/proc/<pid>/cmdline), so no prompt text is ever put there. write_prompt_file() /
+  write_private_file() / delete_prompt_file() / prune_prompt_files() / prompt_dir() / task_dir():
+  private prompt files for agents that cannot read stdin; shows_prompt() and fill_prompt_file() for
+  argv templates with "{prompt_file}" / "{prompt_file_instruction}";
 - API 2/3, Ask AI with every installed helper (the Maprisma helper catalog and model servers):
   - helpers(): every installed agent (claude, codex, agy, cursor-agent, copilot, grok, hermes, omp,
     openclaw, pi) and every model of a loopback server (llama-server :8080, Ollama :11434, LM Studio
@@ -36,6 +43,16 @@ What a plugin can do with it:
     model server gets exactly one request (no retry, no second weaker request) over loopback HTTP
     only, after checking that the listening socket belongs to this user or a system service; Ollama
     is never started for an ask; release_local() unloads the models an ask loaded itself;
+- API 5, bound to who answers and to what a helper can do:
+  - every request to a model server is checked on the connection itself, after connect() and before
+    the first byte: the socket that accepted it (/proc/net/tcp(6), accepting_owners()) belongs to
+    this user or a system service; with approved= (private data) to this user only
+    (NOT_OWN_LISTENER_ERROR). Whoever listens on the port at send time is checked, not a listener
+    seen earlier;
+  - ask(external=True): the prompt carries text from third parties (web pages, programme guides,
+    station metadata …). Only helpers without tools take it: model servers and the agents whose argv
+    switches off every tool and MCP server (HelperFacts.sealed, Helper.sealed); any other agent, and
+    web=True, fail with TOOLS_ERROR before anything runs;
 - runs() / totals() / per_day(): what was done, its results and tokens (Smart Check in AI Agents
   Map shows all plugins' runs).
 
@@ -48,6 +65,7 @@ from __future__ import annotations
 
 import datetime as dt
 import fcntl
+import ipaddress
 import json
 import math
 import os
@@ -58,13 +76,14 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-API = 3
+API = 5
 MAX_RUNS = 500
 MAX_ANSWER = 512 * 1024
 MAX_LOG = 2 * 1024 * 1024        # the run log (500 short runs are far below this)
@@ -73,26 +92,37 @@ OUTPUTS = ("text", "claude-json", "codex-jsonl", "agy-stream-json")
 STDIN_FORMATS = ("text", "agy-stream-json")   # how the prompt is written to a helper's stdin
 
 
+# Placeholders of an argv template. "{prompt}" (the text itself) is never filled into argv since API 4:
+# every local account can read a process's arguments in /proc/<pid>/cmdline. A look-up's prompt goes on
+# its stdin; a task's (its stdin is the terminal) waits in a private file that "{prompt_file}" (its path)
+# or "{prompt_file_instruction}" (a fixed sentence naming it) points to.
+PROMPT, PROMPT_FILE, PROMPT_FILE_INSTRUCTION = "{prompt}", "{prompt_file}", "{prompt_file_instruction}"
+PROMPT_FILES = (PROMPT_FILE, PROMPT_FILE_INSTRUCTION)
+
+
 @dataclass(frozen=True)
 class AgentFacts:
     name: str
-    research: tuple          # argv: "{prompt}" and "{schema}" (a JSON schema file) where they go
+    research: tuple          # argv of a look-up: "{schema}" (a JSON schema file) where it goes; the prompt
+                             # goes on stdin (an argv with "{prompt}" or a prompt file is refused, API 4)
     output: str              # how the answer and its tokens come back (OUTPUTS)
-    task: tuple = ()         # argv: started with "{prompt}" as its first message
+    task: tuple = ()         # argv: started with "{prompt_file_instruction}" or "{prompt_file}" once, as a
+                             # word of its own ("{prompt}" of older facts: the instruction, never the text)
 
 
 # The agents every plugin knows; AI Agents Map passes its own adapters' facts instead (facts=).
+# claude -p without a prompt argument reads it from stdin; codex exec reads stdin for "-" (`--help`).
 AGENTS = {
     "claude": AgentFacts(
         "Claude Code",
-        ("claude", "-p", "{prompt}", "--tools", "WebSearch", "WebFetch", "--allowedTools", "WebSearch", "WebFetch",
+        ("claude", "-p", "--tools", "WebSearch", "WebFetch", "--allowedTools", "WebSearch", "WebFetch",
          "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--output-format", "json"),
-        "claude-json", ("claude", "{prompt}")),
+        "claude-json", ("claude", PROMPT_FILE_INSTRUCTION)),
     "codex": AgentFacts(
         "Codex",
         ("codex", "--search", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--json", "--output-schema",
-         "{schema}", "{prompt}"),
-        "codex-jsonl", ("codex", "{prompt}")),
+         "{schema}", "-"),
+        "codex-jsonl", ("codex", PROMPT_FILE_INSTRUCTION)),
 }
 
 # Variables an agent session sets for what runs inside it: a look-up started from inside one must
@@ -154,8 +184,29 @@ def _cost(value) -> float | None:
     return value if math.isfinite(value) and value >= 0 else None
 
 
+def _scrub(text: str) -> str:
+    """text without lone UTF-16 surrogates (JSON "\\ud800" decodes to one): they would make every
+    later .encode("utf-8") fail."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _clean_text(text: str) -> str:
+    """text without NULs and lone surrogates (e.g. a non-UTF-8 file name decoded with surrogateescape),
+    so it always encodes as UTF-8 (each surrogate becomes "?")."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
 def parse_output(kind: str, text: str) -> tuple[str, Usage | None]:
-    """(answer text, token use or None) from what the agent printed."""
+    """(answer text, token use or None) from what the agent printed; answer and error text never hold
+    a lone surrogate."""
+    try:
+        answer, usage = _parse_output(kind, text)
+    except RuntimeError as error:
+        raise RuntimeError(_scrub(str(error))) from None
+    return _scrub(answer), usage
+
+
+def _parse_output(kind: str, text: str) -> tuple[str, Usage | None]:
     if kind == "claude-json":
         data = None
         for chunk in [text.strip()] + text.strip().splitlines()[::-1]:
@@ -227,11 +278,28 @@ def clean_env(environ=None) -> dict:
     return env
 
 
+def _feed(pipe, data: bytes) -> None:
+    """Write data to a child's stdin and close it (a child that stops reading ends the write)."""
+    try:
+        pipe.write(data)
+    except (BrokenPipeError, OSError, ValueError):
+        pass
+    finally:
+        try:
+            pipe.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+
 def run_bounded(argv: list[str], max_bytes: int = MAX_ANSWER, timeout: float = TIMEOUT, cwd: str | None = None,
-                env: dict | None = None) -> tuple[bytes, bool]:
-    """argv (no shell), its output up to max_bytes, within one deadline; (output, ended with 0)."""
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                env: dict | None = None, stdin: bytes | None = None) -> tuple[bytes, bool]:
+    """argv (no shell), its output up to max_bytes, within one deadline; (output, ended with 0).
+    stdin: bytes written to its stdin (the prompt: never in argv), else it reads nothing."""
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             cwd=cwd, env=env if env is not None else clean_env(), start_new_session=True)
+    if stdin is not None:
+        threading.Thread(target=_feed, args=(proc.stdin, bytes(stdin)), daemon=True).start()
     out, deadline = bytearray(), time.monotonic() + timeout
     os.set_blocking(proc.stdout.fileno(), False)
     try:
@@ -260,12 +328,14 @@ def run_bounded(argv: list[str], max_bytes: int = MAX_ANSWER, timeout: float = T
 
 
 def look_up_argv(argv, output: str, *, plugin: str, task: str, agent: str, run=None, cwd: str | None = None,
-                 result_of=None) -> str:
+                 result_of=None, stdin: bytes | None = None) -> str:
     """Run a look-up command (argv as the agent's facts give it, filled in) and return its answer;
-    the run, its tokens and its result (result_of(answer) -> short text) are recorded, ok or not."""
+    the run, its tokens and its result (result_of(answer) -> short text) are recorded, ok or not.
+    stdin: the prompt for the agent's stdin (passed to run as stdin=, only when given)."""
     usage, ok, result = None, False, ""
     try:
-        out, done = (run or run_bounded)(list(argv), max_bytes=MAX_ANSWER, timeout=TIMEOUT, cwd=cwd)
+        more = {} if stdin is None else {"stdin": stdin}
+        out, done = (run or run_bounded)(list(argv), max_bytes=MAX_ANSWER, timeout=TIMEOUT, cwd=cwd, **more)
         text = out.decode("utf-8", "replace")
         answer, usage = parse_output(output, text)
         if not done:
@@ -285,17 +355,26 @@ def look_up_argv(argv, output: str, *, plugin: str, task: str, agent: str, run=N
         record(plugin, task, agent, usage, ok, result)
 
 
+def shows_prompt(argv) -> bool:
+    """argv would carry a prompt or a prompt file: "{prompt}" anywhere, or a prompt-file placeholder."""
+    return any(PROMPT in a or any(f in a for f in PROMPT_FILES) for a in argv)
+
+
 def look_up(agent: str, prompt: str, schema: dict, *, plugin: str, task: str, facts: dict | None = None,
             run=None, result_of=None) -> str:
-    """One web look-up by `agent` for `plugin` (its `task`, a short id such as "updates")."""
+    """One web look-up by `agent` for `plugin` (its `task`, a short id such as "updates"). The prompt
+    goes on the agent's stdin (NULs dropped), never into its argv: facts whose research argv would
+    carry it raise ValueError before anything runs (API 4). A custom run gets stdin= as well."""
     f = (AGENTS if facts is None else facts)[agent]
+    if not f.research or shows_prompt(f.research):
+        raise ValueError("The look-up would show its prompt")
     with tempfile.TemporaryDirectory(prefix="plugin-ai-") as work:
         schema_file = Path(work) / "schema.json"
         schema_file.write_text(json.dumps(schema))
         binary = shutil.which(agent) or agent
-        argv = [binary] + [{"{prompt}": prompt, "{schema}": str(schema_file)}.get(a, a) for a in f.research[1:]]
+        argv = [binary] + [str(schema_file) if a == "{schema}" else a for a in f.research[1:]]
         return look_up_argv(argv, f.output, plugin=plugin, task=task, agent=agent, run=run, cwd=work,
-                            result_of=result_of)
+                            result_of=result_of, stdin=_clean_text(prompt).encode("utf-8"))
 
 
 FIRST_JSON_TRIES = 256   # "{" positions first_json() tries at most (each try may read the whole text)
@@ -327,18 +406,201 @@ def first_json(text: str, key: str) -> dict:
 
 # --- a task in a terminal ------------------------------------------------------------------------
 
-def task_argv(agent: str, prompt: str, facts: dict | None = None) -> list[str] | None:
-    """The agent started with `prompt` as its first message (one argument), or None."""
+TASK_PLACEHOLDERS = (PROMPT, *PROMPT_FILES)
+
+
+def task_argv(agent: str, prompt: str, facts: dict | None = None, *, prompt_file=None) -> list[str] | None:
+    """The agent started with `prompt` as its first message, or None (no task fact, not installed, or
+    a task argv without exactly one placeholder as a word of its own). The prompt is never in argv
+    (API 4): it waits in a private file, `prompt_file` when the caller wrote it already (e.g. with
+    write_private_file()), else a new one in task_dir() (0600, 0700 folder, removed a day later by
+    the next task); argv holds its path ("{prompt_file}") or the sentence naming it
+    ("{prompt_file_instruction}", and "{prompt}" of older facts)."""
     f = (AGENTS if facts is None else facts).get(agent)
     binary = shutil.which(agent)
     if f is None or not f.task or binary is None:
         return None
-    return [binary] + [prompt if a == "{prompt}" else a for a in f.task[1:]]
+    words = f.task[1:]
+    if sum(a in TASK_PLACEHOLDERS for a in words) != 1 \
+            or any(a not in TASK_PLACEHOLDERS and any(p in a for p in TASK_PLACEHOLDERS) for a in words):
+        return None
+    path = str(prompt_file) if prompt_file is not None else str(write_prompt_file(prompt, task_dir()))
+    return [binary] + fill_prompt_file([PROMPT_FILE_INSTRUCTION if a == PROMPT else a for a in words], path)
 
 
 def record_task(plugin: str, task: str, agent: str, result: str = "started") -> None:
     """A task given to an agent in a terminal: its tokens are its own session's (not known here)."""
     record(plugin, task, agent, None, True, result, kind="task")
+
+
+# --- private prompt files (API 4) ----------------------------------------------------------------
+
+PROMPT_FILE_AGE = 24 * 3600      # a prompt file left behind (a run that never ended, a task) goes after a day
+
+
+def prompt_file_instruction(path) -> str:
+    """The fixed sentence a "{prompt_file_instruction}" becomes: no word of the prompt, only where it is."""
+    return f"Your task is in {path}. Read that file and follow it."
+
+
+def fill_prompt_file(argv, path) -> list[str]:
+    """argv with "{prompt_file}" and "{prompt_file_instruction}" filled in for the file at path."""
+    return [str(path) if a == PROMPT_FILE else prompt_file_instruction(path) if a == PROMPT_FILE_INSTRUCTION
+            else a for a in argv]
+
+
+def _dir_path(path) -> str:
+    """path without a trailing "/": with one, lstat() and O_NOFOLLOW would follow a link."""
+    return os.fspath(Path(path))
+
+
+def _private_dir_ok(path: str) -> bool:
+    try:
+        st = os.lstat(_dir_path(path))
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700
+
+
+def prompt_dir(environ=None, *, app: str = "omarchy-plugin-ai", fallback=None) -> Path:
+    """Where private prompt files of runs without a terminal wait: $XDG_RUNTIME_DIR/<app>/prompts when
+    that runtime folder is a real 0700 folder of this account (tmpfs, gone at logout), else fallback
+    (an app's private state folder), else ($XDG_STATE_HOME or ~/.local/state)/omarchy-plugin-ai/prompts."""
+    env = os.environ if environ is None else environ
+    runtime = env.get("XDG_RUNTIME_DIR") or ""
+    if os.path.isabs(runtime) and _private_dir_ok(runtime) and app and "/" not in app and app not in (".", ".."):
+        return Path(runtime) / app / "prompts"
+    if fallback is not None:
+        return Path(fallback)
+    state = env.get("XDG_STATE_HOME") or ""
+    state = state if os.path.isabs(state) else str(Path.home() / ".local/state")    # relative: ignored (XDG)
+    return Path(state) / "omarchy-plugin-ai/prompts"
+
+
+def task_dir(environ=None) -> Path:
+    """Where a task's prompt file waits for the agent in a terminal: inside the home folder the
+    session starts in, so the agent reads it without asking ($XDG_CACHE_HOME or ~/.cache)."""
+    env = os.environ if environ is None else environ
+    cache = env.get("XDG_CACHE_HOME") or ""
+    cache = cache if os.path.isabs(cache) else str(Path.home() / ".cache")          # relative: ignored (XDG)
+    return Path(cache) / "omarchy-plugin-ai/tasks"
+
+
+def pin_private_dir(folder) -> int:
+    """folder as a private prompt folder: created 0700 when missing (its parents as they are), never a
+    link itself, this account's, made 0700 through its descriptor; that descriptor (the caller closes
+    it). Raises OSError otherwise: nothing is written, made 0700 or removed through another folder."""
+    folder = _dir_path(folder)
+    Path(folder).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    before = os.lstat(folder)
+    if not stat.S_ISDIR(before.st_mode) or before.st_uid != os.geteuid():
+        raise PermissionError(f"Unsafe prompt folder: {folder}")
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        pinned = os.fstat(fd)
+        if not stat.S_ISDIR(pinned.st_mode) or pinned.st_uid != os.geteuid() \
+                or (pinned.st_dev, pinned.st_ino) != (before.st_dev, before.st_ino):
+            raise PermissionError(f"Unsafe prompt folder: {folder}")
+        os.fchmod(fd, 0o700)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _prune_at(fd: int, age: float = PROMPT_FILE_AGE) -> None:
+    """This account's regular .md files older than age in the pinned folder fd, looked at without
+    following links and removed through the descriptor."""
+    cutoff = time.time() - age
+    try:
+        names = os.listdir(fd)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        try:
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_mtime < cutoff:
+                os.unlink(name, dir_fd=fd)
+        except OSError:
+            continue
+
+
+def write_private_file(folder, name: str, text: str, *, prune: bool = True) -> Path:
+    """text (NULs dropped) in a fresh 0600 file `name` in the pinned private folder (pin_private_dir),
+    never through a link (O_EXCL | O_NOFOLLOW; one by that name is replaced); old prompt files there
+    are pruned first. Its path."""
+    if not name or "/" in name or name in (".", ".."):
+        raise ValueError("bad prompt file name")
+    fd = pin_private_dir(folder)
+    try:
+        if prune:
+            _prune_at(fd)
+        try:
+            os.unlink(name, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=fd)
+        try:
+            os.fchmod(out, 0o600)
+            data = _clean_text(text).encode("utf-8")
+            while data:
+                data = data[os.write(out, data):]
+        except BaseException:
+            os.close(out)
+            try:
+                os.unlink(name, dir_fd=fd)
+            except OSError:
+                pass
+            raise
+        os.close(out)
+        return Path(folder) / name
+    finally:
+        os.close(fd)
+
+
+def write_prompt_file(prompt: str, folder=None) -> Path:
+    """The prompt in a new private file with a random name (0600, never through a link) in folder
+    (prompt_dir() when None; pinned, old prompt files pruned first); its path. The caller deletes it
+    with delete_prompt_file() when the run has ended."""
+    import secrets
+    return write_private_file(prompt_dir() if folder is None else folder, secrets.token_hex(16) + ".md", prompt)
+
+
+def delete_prompt_file(path) -> None:
+    """Remove a prompt file of write_prompt_file() (a regular file only; gone already: fine)."""
+    if path is None:
+        return
+    try:
+        if stat.S_ISREG(os.lstat(path).st_mode):
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def prune_prompt_files(folder, age: float = PROMPT_FILE_AGE) -> None:
+    """Prompt files older than age in folder, when it is a real private folder of this account;
+    nothing when it is missing or not one."""
+    folder = _dir_path(folder)
+    try:
+        st = os.lstat(folder)
+    except OSError:
+        return
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        return
+    try:
+        fd = pin_private_dir(folder)
+    except OSError:
+        return
+    try:
+        _prune_at(fd, age)
+    finally:
+        os.close(fd)
 
 
 # --- the log -------------------------------------------------------------------------------------
@@ -557,6 +819,9 @@ class HelperFacts:
     schema: tuple = ()           # argv for a JSON schema file "{schema}", put before a final "-"
     signed_in: bool = False      # installed counts as signed in (its sign-in is not visible from here)
     verified: bool = False       # its one-shot mode was tried with Ask AI
+    sealed: bool = False         # its argv leaves it no tool at all: no file reads, shell, web, MCP servers or
+                                 # connectors (each flag as its --help documents it); only a sealed agent
+                                 # takes text from third parties (ask(external=True), API 5)
 
 
 _KEYRING = ("DBUS_SESSION_BUS_ADDRESS",)
@@ -573,8 +838,10 @@ HELPERS = {
         passed=("CLAUDE_CONFIG_DIR", "OMARCHY_AGENT_CLAUDE_HOME"), login="claude auth login",
         note="No tools: it only reads the question.",
         web=((("--tools", ""), ("--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch")),),
-        verified=True),
+        verified=True, sealed=True),     # --tools "": no built-in tool; --strict-mcp-config without --mcp-config: no MCP
     "codex": HelperFacts(
+        # Not sealed: its read-only sandbox lets it read files, and its --help does not show that no
+        # tool other than the shell can read them.
         "Codex",
         ("codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
          "--ignore-rules", "-c", 'web_search="disabled"', *[a for f in CODEX_OFF for a in ("--disable", f)],
@@ -597,11 +864,13 @@ HELPERS = {
         stdin=True, keys=("CURSOR_API_KEY",), passed=_KEYRING, login="cursor-agent login", signed_in=True,
         note="Ask mode in its sandbox."),
     "copilot": HelperFacts(
+        # Not sealed: the MCP servers of the user's own Copilot settings (~/.copilot/mcp-config.json,
+        # plugins) can only be switched off by name (--disable-mcp-server <name>), not all at once.
         "GitHub Copilot",
-        ("copilot", "-s", "--no-ask-user", "--deny-tool=shell", "--deny-tool=write",
-         "--deny-tool=url", "--deny-tool=memory"),
+        ("copilot", "-s", "--no-ask-user", "--deny-tool=shell", "--deny-tool=write", "--deny-tool=read",
+         "--deny-tool=url", "--deny-tool=memory", "--disable-builtin-mcps"),
         stdin=True, keys=("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"), passed=_KEYRING, login="copilot",
-        signed_in=True, note="Shell, file writes, web and memory denied."),
+        signed_in=True, note="Shell, file reads and writes, web, memory and its GitHub MCP server denied."),
     "grok": HelperFacts(
         "Grok",
         ("grok", "--no-auto-update", "-p", "--output-format", "plain", "--permission-mode", "dontAsk",
@@ -611,11 +880,13 @@ HELPERS = {
     "hermes": HelperFacts(
         "Hermes", ("hermes", "chat", "--query-file", "-", "--oneshot", "-t", "todo", "--ignore-rules"),
         stdin=True, files=(".hermes/auth.json",), keys=("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"),
-        login="hermes", note="In-memory task list only: no files, terminal, web or MCP.", verified=True),
+        login="hermes", note="In-memory task list only: no files, terminal, web or MCP.", verified=True,
+        sealed=True),     # -t todo: only that toolset (MCP servers are toolsets too, left out)
     "omp": HelperFacts(
         "Oh My Pi", ("omp", "-p", "--no-tools", "--no-extensions"),
         stdin=True, keys=("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"), login="omp",
-        signed_in=True, note="No tools or extensions."),
+        signed_in=True, note="No tools or extensions.",
+        sealed=True),     # --no-tools: "load no MCP, LSP, extensions, custom tools or memory"
     "openclaw": HelperFacts(
         "OpenClaw",
         ("openclaw", "agent", "exec", "--config-override", '{"tools":{"deny":["*"]}}', "--message-file", "-"),
@@ -625,7 +896,8 @@ HELPERS = {
         "pi", ("pi", "-p", "--no-session", "--no-tools", "--no-mcp", "--no-extensions", "--no-context-files",
                "--no-approve"),
         stdin=True, files=(".pi/agent/auth.json",), keys=("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"),
-        login="pi", note="No tools, MCP servers, extensions or project files.", verified=True),
+        login="pi", note="No tools, MCP servers, extensions or project files.", verified=True,
+        sealed=True),
 }
 
 
@@ -643,6 +915,8 @@ class Helper:
     login: str = ""          # how to sign in (agents)
     verified: bool = True    # its one-shot mode was tried with Ask AI
     local: bool = False      # is_first_tier(id): llama-server / LM Studio (an ordering tier, no promise)
+    sealed: bool = False     # no tools at all (a server model, or HelperFacts.sealed): may take third-party
+                             # text (ask(external=True), API 5)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -810,6 +1084,88 @@ def port_is_trusted(port: int, *, files=None, uid: int | None = None) -> bool | 
     return all(owner == mine or owner <= SYSTEM_UID_MAX for owner in found)
 
 
+# The server side of one loopback connection in /proc/net/tcp(6): ESTABLISHED (01, an accepted socket
+# carries its listener's owner, copied by the kernel when it accepted the connection) or SYN_RECV (03,
+# printed with the listener's owner). Other states (TIME_WAIT prints uid 0) never count.
+ACCEPTED_STATES = ("01", "03")
+PEER_TRIES = 25                      # 25 × 20 ms for the kernel to list the accepted side (it is at once)
+
+
+def _proc_ip(text: str):
+    """An address of /proc/net/tcp(6) (hex, 32-bit words in host byte order); an IPv4-mapped IPv6
+    address (a dual-stack listener) as its IPv4 address."""
+    raw = bytes.fromhex(text)
+    if len(raw) not in (4, 16):
+        raise ValueError("not an address")
+    if sys.byteorder == "little":
+        raw = b"".join(raw[i:i + 4][::-1] for i in range(0, len(raw), 4))
+    ip = ipaddress.ip_address(raw)
+    return ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped is not None else ip
+
+
+def accepting_owners(port: int, peer, files=None) -> list[int] | None:
+    """The owners (uids) of the sockets that accepted the loopback connection from `peer` (our socket's
+    (address, port), getsockname()) to 127.0.0.1:`port`: the server side of exactly that connection,
+    so the owner of whichever listener took it, not of one seen before. [] : not listed (yet);
+    None: unreadable."""
+    try:
+        host, want_ip, want_port = ipaddress.ip_address(LOCAL_HOST), ipaddress.ip_address(peer[0]), int(peer[1])
+    except (ValueError, TypeError, IndexError):
+        return None
+    found = []
+    for n, name in enumerate(PROC_NET if files is None else files):
+        try:
+            with open(name, encoding="ascii", errors="replace") as handle:
+                next(handle, None)
+                for count, line in enumerate(handle):
+                    if count > MAX_SOCKETS:
+                        return None
+                    parts = line.split()
+                    if len(parts) < 8 or parts[3] not in ACCEPTED_STATES:
+                        continue
+                    local, remote = parts[1].rsplit(":", 1), parts[2].rsplit(":", 1)
+                    if int(local[1], 16) != port or int(remote[1], 16) != want_port:
+                        continue
+                    if _proc_ip(local[0]) == host and _proc_ip(remote[0]) == want_ip:
+                        found.append(int(parts[7]))
+        except FileNotFoundError:
+            if n == 0:
+                return None          # no /proc/net/tcp: cannot tell (tcp6 is missing without IPv6)
+        except (OSError, ValueError, IndexError):
+            return None
+    return found
+
+
+# ask(approved=…) (private data) to a model server whose accepting socket is not this account's own
+NOT_OWN_LISTENER_ERROR = "the program answering at this address does not run under your account: saved data is not sent to it"
+
+
+def check_peer(sock, port: int, *, own_only: bool = False, files=None, uid: int | None = None,
+               sleep=time.sleep) -> None:
+    """On a connected socket, before any byte is sent: the socket that accepted this very connection
+    belongs to this user or a system service (uid ≤ 999); own_only (private data): to this user only.
+    AskError otherwise, also when it cannot be told. Binds the check to the listener that answers,
+    not to one that listened on the port before (a replacement listener is checked itself)."""
+    try:
+        peer = sock.getsockname()
+    except OSError as error:
+        raise AskError(f"cannot tell who answers at {LOCAL_HOST}:{port}") from error
+    owners: list[int] | None = []
+    for _ in range(PEER_TRIES):
+        owners = accepting_owners(port, peer, files)
+        if owners is None or owners:
+            break
+        sleep(0.02)
+    if not owners:
+        raise AskError(f"cannot tell who answers at {LOCAL_HOST}:{port}")
+    mine = os.getuid() if uid is None else uid
+    if own_only:
+        if any(owner != mine for owner in owners):
+            raise AskError(NOT_OWN_LISTENER_ERROR)
+    elif not all(owner == mine or owner <= SYSTEM_UID_MAX for owner in owners):
+        raise AskError(f"port {port} is not your model server")
+
+
 # --- loopback HTTP to a model server -------------------------------------------------------------
 
 def _stopper(cancel):
@@ -855,10 +1211,13 @@ def _connect(port: int, timeout: float) -> socket.socket:
 
 
 def local_http(method: str, port: int, path: str, body=None, *, timeout: float = PROBE_TIMEOUT, cancel=None,
-               max_bytes: int = MAX_LOCAL_REPLY) -> tuple[int, object]:
+               max_bytes: int = MAX_LOCAL_REPLY, private: bool = False) -> tuple[int, object]:
     """(HTTP status, JSON reply or None) of one request to a local model server: only to 127.0.0.1
-    (LOCAL_HOST, the address destination() names), only on the ports in LOCAL_PORTS, only when port_is_trusted(); no proxy (a plain socket),
-    bounded in time and size; cancel (an Event or callable) closes the request."""
+    (LOCAL_HOST, the address destination() names), only on the ports in LOCAL_PORTS; no proxy (a plain
+    socket), bounded in time and size; cancel (an Event or callable) closes the request. Nothing is
+    sent before check_peer() found that the socket which accepted this connection belongs to this
+    user or a system service (private=True, private data: to this user only); port_is_trusted() before
+    connecting only spares a connection to a listener that is someone else's anyway."""
     if port not in LOCAL_PORTS.values() or not path.startswith("/"):
         raise AskError("not a model server port")
     if port_is_trusted(port) is not True:
@@ -873,6 +1232,7 @@ def local_http(method: str, port: int, path: str, body=None, *, timeout: float =
     sock = _connect(port, min(CONNECT_TIMEOUT, timeout))
     reply = bytearray()
     try:
+        check_peer(sock, port, own_only=private)     # the listener that accepted it, before the first byte
         sock.settimeout(max(0.1, min(5.0, timeout)))
         sock.sendall(head + data)
         sock.settimeout(0.2)
@@ -991,7 +1351,7 @@ def helpers(*, home=None, env=None, probe_local=True, app: str = "") -> list[Hel
         if not facts.verified and ready:
             note = f"{note} Not tried with Ask AI yet."
         out.append(Helper(hid, name, "agent", "plan", ready, note.strip(), bool(facts.web), facts.login,
-                          facts.verified))
+                          facts.verified, sealed=facts.sealed))
     if probe_local:
         seen = set()
         for kind, port in LOCAL_PORTS.items():
@@ -1010,7 +1370,7 @@ def helpers(*, home=None, env=None, probe_local=True, app: str = "") -> list[Hel
                     seen.add((port, model))
                     note = f"{name} at {where}. " + FORWARDING_WARNING.format(helper=name, app=app or "this plugin")
                     out.append(Helper(f"{kind}:{model}", f"{LOCAL_TITLES[kind]} · {model}", entry_kind, tokens, True,
-                                      note, local=local))
+                                      note, local=local, sealed=True))
                 if not models:
                     out.append(Helper(f"{kind}:", name, entry_kind, tokens, False,
                                       f"{name} is running without a chat model.", local=local))
@@ -1366,12 +1726,6 @@ def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False,
     return [program] + parts, stdin_bytes(facts.stdin_format, _clean_text(prompt))
 
 
-def _clean_text(text: str) -> str:
-    """text without NULs and lone surrogates (e.g. a non-UTF-8 file name decoded with surrogateescape),
-    so it always encodes as UTF-8 (each surrogate becomes "?")."""
-    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
-
-
 def stdin_bytes(fmt: str, prompt: str) -> bytes:
     """The prompt as a helper reads it on stdin: plain text, or agy's one NDJSON user message."""
     if fmt == "agy-stream-json":
@@ -1385,6 +1739,20 @@ def stdin_bytes(fmt: str, prompt: str) -> bytes:
 # ask(approved=…) to a helper id that is not in it: the user did not approve that helper for this data.
 NOT_APPROVED_ERROR = "this helper is not approved for this data"
 LOCAL_DRIFT_ERROR = NOT_APPROVED_ERROR      # the old name (API 2)
+# ask(external=True) to an agent that keeps tools (HelperFacts.sealed is False), or with web=True
+TOOLS_ERROR = "this helper keeps tools that cannot be switched off: text from other sources is not sent to it"
+
+
+def is_sealed(helper_id) -> bool:
+    """Whether the helper runs without any tool: a server model (a chat request, no tools), or an agent
+    whose argv switches off every tool and MCP server (HelperFacts.sealed). Only these take text from
+    third parties (ask(external=True))."""
+    if not isinstance(helper_id, str):
+        return False
+    if _local_id(helper_id)[0]:
+        return True
+    facts = HELPERS.get(helper_id)
+    return bool(facts and facts.sealed)
 
 
 def _ask_agent(helper_id, prompt, schema, timeout, web, stopped, home, env) -> tuple[str, Usage | None]:
@@ -1450,7 +1818,7 @@ def _server_body(kind, model, messages, schema) -> tuple[str, dict]:
     return "/v1/chat/completions", body
 
 
-def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str, Usage | None]:
+def _ask_server(kind, model, prompt, schema, timeout, stopped, env, private=False) -> tuple[str, Usage | None]:
     if not _NAME.match(model or ""):
         raise AskError("unknown server model")
     port = LOCAL_PORTS[kind]
@@ -1472,7 +1840,7 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
             raise AskError("no answer in time")
         # Exactly one request: any failure (also 503 "still loading", or 400 for a schema the server
         # does not take) is an error, never a second or weaker request.
-        code, data = local_http("POST", port, path, body, timeout=left, cancel=stopped)
+        code, data = local_http("POST", port, path, body, timeout=left, cancel=stopped, private=private)
     finally:
         _remember(local, before)
     if stopped():
@@ -1507,7 +1875,7 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
 
 def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str, task: str,
         timeout: float = TIMEOUT, web: bool = False, cancel=None, result_of=None, home=None,
-        env=None, approved=None) -> str:
+        env=None, approved=None, external: bool = False) -> str:
     """One answer as text from any helper id of helpers(): an agent through its one-shot argv
     without tools (prompt content is always passed on stdin, never in process arguments; web=True:
     web search/fetch for the agents that can, Helper.web), or a server model through its server's
@@ -1521,7 +1889,11 @@ def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str,
     for it (the plugin stores that consent per helper id, names the destination and shows the
     forwarding warning when it asks, and lets the user take it back); a helper id not in it raises
     AskError(NOT_APPROVED_ERROR) before anything runs. None: no such limit (data the user sends
-    with a click that names the destination). Raises AskError."""
+    with a click that names the destination). With approved, a server model gets the request only
+    when the socket that accepted the connection is this user's own (NOT_OWN_LISTENER_ERROR).
+    external: the prompt carries text from third parties (web pages, guides, metadata): only a
+    helper without tools (is_sealed()) and no web search; anything else raises
+    AskError(TOOLS_ERROR) before anything runs (API 5). Raises AskError."""
     if not isinstance(helper_id, str) or not _ID.match(helper_id):
         raise AskError("unknown helper")
     home, env = _home_env(home, env)
@@ -1540,9 +1912,12 @@ def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str,
             allowed = {approved} if isinstance(approved, str) else set(approved)
             if helper_id not in allowed:
                 raise AskError(NOT_APPROVED_ERROR)
+        if external and (web or not is_sealed(helper_id)):
+            raise AskError(TOOLS_ERROR)
         try:
             if kind:
-                answer, usage = _ask_server(kind, model, prompt, schema, timeout, stopped, env)
+                answer, usage = _ask_server(kind, model, prompt, schema, timeout, stopped, env,
+                                            private=approved is not None)
             else:
                 answer, usage = _ask_agent(helper_id, prompt, schema, timeout, web, stopped, home, env)
         except AskError:

@@ -1,6 +1,6 @@
 """Ask AI runner and safe response parser for Earth Radio Map.
 
-Built on top of the vendored ``plugin_ai.py`` (API 3) using Python standard library only.
+Built on top of the vendored ``plugin_ai.py`` (API 5) using Python standard library only.
 Discovers installed AI coding agents and the loopback model servers (llama-server, LM Studio, Ollama),
 lists them in one "model servers first" order (llama-server / LM Studio, then Ollama, AI agents last:
 an order only), runs one cancellable tool-free prompt at a time, and parses optional structured action
@@ -10,7 +10,15 @@ No promise where a question ends up: every helper, a model server on a loopback 
 it on (an agent to its provider, a server or a proxy behind its port to a cloud model), and the app
 cannot check that. So every send names its destination (``destination()``) and shows
 ``FORWARDING_WARNING`` before the user sends, always; saved favorites go only to a helper the user
-approved for them by id (``AskRunner.run(approved=...)`` refuses any other before anything is sent).
+approved for them by id (``AskRunner.run(approved=...)`` refuses any other before anything is sent),
+and to a model server only when the socket that accepted the connection runs under the user's own
+account (``plugin_ai.check_peer``, after connecting, before the first byte).
+
+Every prompt of this app carries text from third parties (station names and stream titles from the
+radio directory, programme guide descriptions), so every send is ``external``: only helpers without
+any tool take it (model servers, and agents whose tools and MCP servers are all switched off,
+``plugin_ai.is_sealed``). Agents that keep tools (Copilot, Codex, agy, Cursor, Grok, OpenClaw) are
+listed but never ready here, and ``AskRunner.run`` refuses them before anything is sent.
 """
 
 from __future__ import annotations
@@ -46,6 +54,10 @@ __all__ = [
     "FAVORITES_CONSENT_HINT",
     "FORWARDING_WARNING",
     "NOT_APPROVED_ERROR",
+    "NOT_OWN_LISTENER_ERROR",
+    "TOOLS_ERROR",
+    "TOOLS_NOTE",
+    "TOOLS_TAG",
     "MAX_ANSWER_BYTES",
     "MAX_ANSWER_CHARS",
     "MAX_PROMPT_CHARS",
@@ -71,6 +83,7 @@ __all__ = [
     "helper_for",
     "helper_states",
     "helper_tag",
+    "has_tools",
     "is_agent_helper",
     "is_local_helper",
     "is_ollama_helper",
@@ -179,6 +192,13 @@ def is_ollama_helper(helper: dict[str, Any] | str | None) -> bool:
     return isinstance(hid, str) and plugin_ai.helper_tier(hid) == 1
 
 
+def has_tools(helper: dict[str, Any] | str | None) -> bool:
+    """Whether the helper is a catalog agent that keeps tools it cannot be told to drop
+    (``plugin_ai.is_sealed`` is False): never ready in this app, whose prompts all carry web data."""
+    hid = helper.get("id") if isinstance(helper, dict) else helper
+    return isinstance(hid, str) and hid in plugin_ai.HELPERS and not plugin_ai.is_sealed(hid)
+
+
 def is_agent_helper(helper: dict[str, Any] | str | None) -> bool:
     """Whether the helper (a dict or an id) is an AI agent (anything that is not a server model)."""
     hid = helper.get("id") if isinstance(helper, dict) else helper
@@ -199,6 +219,14 @@ FAVORITES_CONSENT_HINT = N_(
     "the approval names where they go and holds for that helper only."
 )
 APP_NAME = "Earth Radio Map"
+# An agent that keeps tools (file reads, MCP servers) is never used here (every prompt carries web data).
+TOOLS_TAG = N_("Not usable here")
+TOOLS_NOTE = N_(
+    "{0} keeps tools (file reads, MCP servers) that Earth Radio Map cannot switch off, and every question "
+    "carries station and programme data from the web: it is not used. Choose another helper above."
+)
+TOOLS_ERROR = plugin_ai.TOOLS_ERROR
+NOT_OWN_LISTENER_ERROR = plugin_ai.NOT_OWN_LISTENER_ERROR
 
 
 def destination(helper: dict[str, Any] | str | None, *, address: bool = True) -> str:
@@ -246,6 +274,8 @@ def helper_tag(helper: dict[str, Any]) -> str:
     ready = helper.get("ready", helper.get("signed_in")) is True
     if ready:
         return _("Ready")
+    if has_tools(helper):
+        return _(TOOLS_TAG)
     return _("Not signed in") if is_agent_helper(helper) else _("Not running")
 
 
@@ -257,6 +287,8 @@ def offline_choice_text(selected_id: str, states: list[dict[str, Any]] | None = 
         return None
     found = next((h for h in states or () if isinstance(h, dict) and h.get("id") == hid), None)
     name = destination(found if found is not None else hid, address=False)
+    if has_tools(found if found is not None else hid):
+        return _(TOOLS_NOTE).format(name)
     if is_agent_helper(hid) and not hid.startswith("pi:"):
         return _("{0} is not signed in. Sign in or choose another helper above.").format(name)
     return _("{0} is not running. Start it or choose another helper above.").format(name)
@@ -303,7 +335,9 @@ def helper_states(
     for h in plugin_ai.automatic_order(plugin_ai.helpers(home=home, env=env, probe_local=probe_local,
                                                          app="Earth Radio Map")):
         state = h.as_dict()
-        state.update(installed=True, signed_in=h.ready, local=is_local_helper(h.id))
+        # an agent with tools is signed in but never ready here: every prompt carries web data
+        state.update(installed=True, signed_in=h.ready, ready=h.ready and not has_tools(h.id),
+                     local=is_local_helper(h.id))
         out.append(state)
     return out
 
@@ -403,9 +437,15 @@ class AskRunner:
 
         approved: for private data (saved favorites), the helper ids the user explicitly approved for
         it; any other helper raises AskError(NOT_APPROVED_ERROR) before anything is sent. None: no such
-        limit (the question the user typed, sent with a click that names the destination)."""
+        limit (the question the user typed, sent with a click that names the destination).
+        Every prompt here carries third-party text (station metadata, programme guides): it is sent
+        as ``external`` (plugin_ai: only helpers without tools) and never with web search (``web`` is
+        kept for the signature only); an agent that keeps tools raises AskError(TOOLS_ERROR) before
+        anything is sent."""
         if approved is not None and helper_id not in set(approved):
             raise AskError(NOT_APPROVED_ERROR)
+        if has_tools(helper_id):
+            raise AskError(TOOLS_ERROR)
         with self.session() as cancel:
             if cancel.is_set():
                 raise AskError("cancelled")
@@ -426,10 +466,11 @@ class AskRunner:
                     plugin=PLUGIN,
                     task=task,
                     timeout=self.timeout,
-                    web=web and can_search_web(helper_id),
+                    web=False,
                     cancel=cancel,
                     result_of=checked,
                     approved=None if approved is None else tuple(approved),
+                    external=True,
                 )
             except AskError:
                 raise

@@ -60,6 +60,8 @@ from radio import notify
 from radio.radio_browser import RadioBrowserClient, merge_continent
 from radio.schedule_text import format_short_when, format_time
 from radio.schedules import (
+    TIMER_FAILED_QUIT_TEXT,
+    TIMER_RETRY_SEC,
     DispatchResult,
     ScheduleEntry,
     ScheduleError,
@@ -68,6 +70,7 @@ from radio.schedules import (
     installed_exec_path,
     local_zone,
     pending_entries,
+    timer_not_armed,
 )
 from radio.seed_stations import build_seed_stations
 from radio.station import RadioStation, is_safe_stream_url
@@ -207,6 +210,8 @@ class EarthRadioApp(Gtk.Application):
         self._timer_sync_id: int = 0
         self._timer_sync_busy: bool = False
         self._timer_sync_again: bool = False
+        self._timer_retry_id: int = 0
+        self._timer_failed: bool = False
         self._sched_quit_id: int = 0         # delayed quit of a hidden schedule-only process
         self._last_schedule_sig: tuple = ()
         self._last_snapshot: PlaybackSnapshot = self.player.snapshot()
@@ -759,6 +764,7 @@ class EarthRadioApp(Gtk.Application):
             on_undo=self._undo_delete_schedule_entry,
         )
         self._schedule_page.set_timer_available(self._timer_sync.enabled)
+        self._schedule_page.set_timer_failed(self._timer_failed)
         main_stack.add_named(self._schedule_page, "schedule")
         root.append(main_stack)
 
@@ -2867,7 +2873,13 @@ class EarthRadioApp(Gtk.Application):
         "agent" for an AI agent) and "|approved", stored when the user approved exactly this helper in
         a dialog that named its destination and the forwarding warning. Any helper can be approved (no
         locality test). Older keys ("<id>|local" of 0.7.10 and before, "<id>|approved" of 0.7.11 to
-        0.7.13, not bound to an endpoint) never match: asked again."""
+        0.7.13, not bound to an endpoint) never match: asked again.
+        The consent does not follow the address alone (0.7.15): a send with saved favorites
+        (approved=) reaches a model server only when the socket that accepted that very connection
+        runs under the user's own account (plugin_ai.check_peer, after connecting, before the first
+        byte); any other listener at the address, a replacement included, gets nothing
+        (NOT_OWN_LISTENER_ERROR). A program of the user's own account could read the favorites file
+        itself, so no other identity is checked."""
         hid = str(helper.get("id") or "").strip() if isinstance(helper, dict) else ""
         return f"{hid}|{helper_endpoint(helper)}|approved" if hid else ""
 
@@ -3480,7 +3492,7 @@ class EarthRadioApp(Gtk.Application):
         self._arm_exact_schedule_check()
 
     def _stop_schedule_watch(self) -> None:
-        for attr in ("_sched_tick_id", "_sched_exact_id", "_timer_sync_id"):
+        for attr in ("_sched_tick_id", "_sched_exact_id", "_timer_sync_id", "_timer_retry_id"):
             sid = getattr(self, attr)
             if sid:
                 GLib.source_remove(sid)
@@ -3681,20 +3693,34 @@ class EarthRadioApp(Gtk.Application):
 
         def worker() -> None:
             try:
-                self._timer_sync.sync(self.schedule_store.earliest_fire())
+                result = self._timer_sync.sync(self.schedule_store.earliest_fire())
             except Exception:
-                pass
-            GLib.idle_add(self._timer_sync_done)
+                result = "failed"            # never taken for armed
+            GLib.idle_add(self._timer_sync_done, result)
 
         threading.Thread(target=worker, daemon=True).start()
         return False
 
-    def _timer_sync_done(self) -> bool:
+    def _timer_sync_done(self, result: str = "") -> bool:
         self._timer_sync_busy = False
+        self._set_timer_result(result)
         if self._timer_sync_again:
             self._timer_sync_again = False
             self._request_timer_sync()
         return False
+
+    def _set_timer_result(self, result: str) -> None:
+        """A timer that could not be armed is shown on the schedule page and tried again every
+        TIMER_RETRY_SEC (TimerSync re-activates it: matching files alone never count as armed)."""
+        self._timer_failed = timer_not_armed(result)
+        if self._schedule_page is not None:
+            self._schedule_page.set_timer_failed(self._timer_failed)
+        if self._timer_failed and not self._timer_retry_id:
+            def retry() -> bool:
+                self._timer_retry_id = 0
+                self._request_timer_sync()
+                return False
+            self._timer_retry_id = GLib.timeout_add_seconds(TIMER_RETRY_SEC, retry)
 
     def _flush_timer_sync(self) -> None:
         """On quit: a debounced or queued timer sync runs now (a running one finishes first: TimerSync locks),
@@ -3711,9 +3737,12 @@ class EarthRadioApp(Gtk.Application):
         if not self._timer_sync.enabled:
             return
         try:
-            self._timer_sync.sync(self.schedule_store.earliest_fire())
+            result = self._timer_sync.sync(self.schedule_store.earliest_fire())
         except Exception:
-            pass
+            result = "failed"
+        if timer_not_armed(result) and self.schedule_store.earliest_fire() > 0:
+            # the app is quitting and no timer will start it: say so once (a desktop notification)
+            notify.send(_(TIMER_FAILED_QUIT_TEXT), background=False)
 
     # --- Settings & Theme ---
 
