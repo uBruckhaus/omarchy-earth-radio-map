@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable
 
 import gi
@@ -21,6 +22,13 @@ from radio.ask_ai import (
 )
 from radio.i18n import SUPPORTED_LANGUAGES, _, language_name, system_language
 from radio.map_skins import MAP_SKINS
+from radio.translation_models import (
+    TRANSLATION_MODEL_CATALOG,
+    TranslationModelPullProgress,
+    TranslationModelSpec,
+    pull_ollama_translation_model,
+    search_translation_models,
+)
 
 
 def _ai_mode_from_setting(val: Any) -> str:
@@ -64,6 +72,10 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._ai_helper_ids: list[str] = [""]
         self._ai_helper_sig: tuple[tuple[str, ...], tuple[str, ...]] | None = None
         self._active_helper: dict[str, Any] | None = None
+        self._installed_ollama_ids: set[str] = set()
+        self._trans_model_results: list[TranslationModelSpec] = list(TRANSLATION_MODEL_CATALOG)
+        self._installing_model_id: str | None = None
+        self._install_cancel: threading.Event | None = None
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         outer.set_margin_top(16)
@@ -355,6 +367,69 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._ai_status_lbl.set_wrap(True)
         self._ai_status_lbl.set_xalign(0.0)
         card_ai.append(self._ai_status_lbl)
+
+        # Search & install local translation model (Ollama / Hugging Face GGUF)
+        trans_title = Gtk.Label(
+            label=_("Search & install local translation model (Ollama / Hugging Face GGUF)")
+        )
+        trans_title.add_css_class("erm-station-name")
+        trans_title.set_xalign(0.0)
+        trans_title.set_wrap(True)
+        card_ai.append(trans_title)
+
+        trans_search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._trans_search_entry = Gtk.Entry()
+        self._trans_search_entry.set_hexpand(True)
+        self._trans_search_entry.set_placeholder_text(
+            _("Search e.g. translategemma, qwen2.5, gemma3, or Hugging Face GGUF…")
+        )
+        self._trans_search_entry.connect("activate", lambda _e: self._on_search_trans_models())
+        self._trans_search_entry.connect("changed", self._on_trans_search_changed)
+        trans_search_row.append(self._trans_search_entry)
+
+        self._trans_search_btn = Gtk.Button(label=_("Search"))
+        self._trans_search_btn.add_css_class("erm-btn")
+        self._trans_search_btn.set_focus_on_click(False)
+        self._trans_search_btn.connect("clicked", lambda _b: self._on_search_trans_models())
+        trans_search_row.append(self._trans_search_btn)
+        card_ai.append(trans_search_row)
+
+        self._trans_models_flow = Gtk.FlowBox()
+        self._trans_models_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._trans_models_flow.set_row_spacing(6)
+        self._trans_models_flow.set_column_spacing(8)
+        self._trans_models_flow.set_homogeneous(False)
+        card_ai.append(self._trans_models_flow)
+
+        self._trans_progress_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._trans_progress_row.set_visible(False)
+        progress_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        progress_col.set_hexpand(True)
+        self._trans_progress_lbl = Gtk.Label(label="")
+        self._trans_progress_lbl.set_use_markup(False)
+        self._trans_progress_lbl.add_css_class("erm-station-meta")
+        self._trans_progress_lbl.set_xalign(0.0)
+        self._trans_progress_lbl.set_ellipsize(2)  # Pango.EllipsizeMode.END
+        progress_col.append(self._trans_progress_lbl)
+        self._trans_progress_bar = Gtk.ProgressBar()
+        progress_col.append(self._trans_progress_bar)
+        self._trans_progress_row.append(progress_col)
+        self._trans_cancel_btn = Gtk.Button(label=_("Cancel"))
+        self._trans_cancel_btn.add_css_class("erm-btn")
+        self._trans_cancel_btn.set_focus_on_click(False)
+        self._trans_cancel_btn.connect("clicked", lambda _b: self._cancel_trans_install())
+        self._trans_progress_row.append(self._trans_cancel_btn)
+        card_ai.append(self._trans_progress_row)
+
+        self._trans_error_lbl = Gtk.Label(label="")
+        self._trans_error_lbl.set_use_markup(False)
+        self._trans_error_lbl.add_css_class("erm-station-meta")
+        self._trans_error_lbl.set_wrap(True)
+        self._trans_error_lbl.set_xalign(0.0)
+        self._trans_error_lbl.set_visible(False)
+        card_ai.append(self._trans_error_lbl)
+
+        self._rebuild_trans_model_chips()
         outer.append(card_ai)
 
         self.set_child(outer)
@@ -497,8 +572,123 @@ class SettingsPage(Gtk.ScrolledWindow):
                 self._ai_status_lbl.set_text(
                     _("No ready AI helper detected. Sign in to an agent, or start llama-server, LM Studio or Ollama.")
                 )
+            self._installed_ollama_ids = {
+                str(h.get("id") or "")[7:].lower()
+                for h in helpers
+                if isinstance(h, dict) and str(h.get("id") or "").startswith("ollama:")
+            }
+            self._rebuild_trans_model_chips()
         finally:
             self._ready = True
+
+    def _on_trans_search_changed(self, entry: Gtk.Entry) -> None:
+        if not entry.get_text().strip():
+            self._trans_model_results = list(TRANSLATION_MODEL_CATALOG)
+            self._rebuild_trans_model_chips()
+
+    def _on_search_trans_models(self) -> None:
+        query = self._trans_search_entry.get_text().strip()
+        if not query:
+            self._trans_model_results = list(TRANSLATION_MODEL_CATALOG)
+            self._rebuild_trans_model_chips()
+            return
+        self._trans_search_btn.set_sensitive(False)
+
+        def _worker() -> None:
+            results = search_translation_models(query)
+            GLib.idle_add(self._apply_trans_search_results, results)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_trans_search_results(self, results: list[TranslationModelSpec]) -> bool:
+        self._trans_search_btn.set_sensitive(True)
+        self._trans_model_results = results
+        self._rebuild_trans_model_chips()
+        return False
+
+    def _rebuild_trans_model_chips(self) -> None:
+        while True:
+            child = self._trans_models_flow.get_first_child()
+            if child is None:
+                break
+            self._trans_models_flow.remove(child)
+        for spec in self._trans_model_results[:8]:
+            installed = spec.id.lower() in self._installed_ollama_ids
+            if installed:
+                text = f"✓ {spec.label} ({_('Installed')})"
+            else:
+                text = f"↓ {spec.label} ({spec.size_label})"
+            btn = Gtk.Button(label=text)
+            btn.add_css_class("erm-btn")
+            btn.set_focus_on_click(False)
+            btn.set_tooltip_text(f"{spec.id}\n{spec.description}")
+            btn.set_sensitive(self._installing_model_id is None)
+            if installed:
+                btn.connect(
+                    "clicked",
+                    lambda _b, mid=spec.id: self._emit("ai_helper", f"ollama:{mid}"),
+                )
+            else:
+                btn.connect("clicked", lambda _b, s=spec: self._start_trans_install(s))
+            self._trans_models_flow.append(btn)
+
+    def _start_trans_install(self, spec: TranslationModelSpec) -> None:
+        if self._installing_model_id is not None:
+            return
+        cancel = threading.Event()
+        self._installing_model_id = spec.id
+        self._install_cancel = cancel
+        self._trans_error_lbl.set_visible(False)
+        self._trans_progress_lbl.set_text(f"{spec.id} · {_('Connecting to Ollama…')}")
+        self._trans_progress_bar.set_fraction(0.0)
+        self._trans_progress_row.set_visible(True)
+        self._rebuild_trans_model_chips()
+
+        def _on_progress(prog: TranslationModelPullProgress) -> None:
+            GLib.idle_add(self._update_trans_progress, spec.id, prog)
+
+        def _worker() -> None:
+            err: str | None = None
+            try:
+                pull_ollama_translation_model(
+                    spec.id,
+                    on_progress=_on_progress,
+                    cancel=cancel,
+                )
+            except Exception as exc:
+                if not cancel.is_set():
+                    err = str(exc)
+            GLib.idle_add(self._finish_trans_install, spec.id, err)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _update_trans_progress(self, model_id: str, prog: TranslationModelPullProgress) -> bool:
+        if self._installing_model_id != model_id:
+            return False
+        self._trans_progress_lbl.set_text(f"{model_id} · {prog.status}")
+        if prog.fraction is not None:
+            self._trans_progress_bar.set_fraction(prog.fraction)
+        else:
+            self._trans_progress_bar.pulse()
+        return False
+
+    def _cancel_trans_install(self) -> None:
+        if self._install_cancel is not None:
+            self._install_cancel.set()
+
+    def _finish_trans_install(self, model_id: str, error: str | None) -> bool:
+        self._installing_model_id = None
+        self._install_cancel = None
+        self._trans_progress_row.set_visible(False)
+        if error:
+            self._trans_error_lbl.set_text(error)
+            self._trans_error_lbl.set_visible(True)
+        else:
+            self._trans_error_lbl.set_visible(False)
+            if self._on_refresh_ai_helpers is not None:
+                self._on_refresh_ai_helpers()
+        self._rebuild_trans_model_chips()
+        return False
 
     def sync_toggles(
         self,

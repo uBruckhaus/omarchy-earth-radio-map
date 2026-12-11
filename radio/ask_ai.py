@@ -30,6 +30,7 @@ import contextlib
 import json
 import os
 import re
+import stat
 import sys
 import threading
 import time
@@ -79,6 +80,7 @@ __all__ = [
     "can_search_web",
     "choose_helper",
     "destination",
+    "effective_helper_env",
     "favorites_consent_text",
     "format_context_summary",
     "forwarding_warning",
@@ -336,6 +338,92 @@ def can_search_web(helper_id: str) -> bool:
     return bool(facts and facts.web)
 
 
+_ENV_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def effective_helper_env(
+    env: dict[str, str] | None = None,
+    *,
+    home: str | None = None,
+) -> dict[str, str]:
+    """Enrich ``env`` with ``PATH`` entries declared in ``~/.config/environment.d/*.conf``.
+
+    Desktop/bar sessions launched before ``environment.d`` changes (or without sourcing shell
+    profiles) often miss custom AI bin folders such as ``/mnt/Data/Ai/bin`` where ``agy`` and
+    ``pi`` live. Pure filesystem read (never runs a shell), bounded to 32 files x 64 KiB,
+    accepting only absolute paths without control characters.
+    """
+    base = dict(os.environ if env is None else env)
+    resolved_home = str(home or base.get("HOME") or os.path.expanduser("~") or "")
+    xdg_cfg = base.get("XDG_CONFIG_HOME") or ""
+    cfg_home = xdg_cfg if xdg_cfg.startswith("/") else (os.path.join(resolved_home, ".config") if resolved_home else "")
+    if not cfg_home:
+        return base
+
+    env_dir = os.path.join(cfg_home, "environment.d")
+    if not os.path.isdir(env_dir):
+        return base
+
+    try:
+        names = sorted(n for n in os.listdir(env_dir) if n.endswith(".conf"))[:32]
+    except OSError:
+        return base
+
+    current_path = base.get("PATH") or ""
+    changed = False
+    uid = os.getuid()
+    for name in names:
+        fpath = os.path.join(env_dir, name)
+        try:
+            fd = os.open(fpath, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_size > 64 * 1024:
+                continue
+            data = os.read(fd, 64 * 1024 + 1)
+            if len(data) > 64 * 1024:
+                continue
+            text = data.decode("utf-8", "replace")
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key.strip() != "PATH":
+                continue
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            expanded = (
+                val.replace("${PATH}", current_path)
+                .replace("$PATH", current_path)
+                .replace("${HOME}", resolved_home)
+                .replace("$HOME", resolved_home)
+            )
+            seen: set[str] = set()
+            clean: list[str] = []
+            for seg in expanded.split(":"):
+                d = seg.strip()
+                if not d or not d.startswith("/") or _ENV_CTRL_RE.search(d):
+                    continue
+                if d not in seen:
+                    seen.add(d)
+                    clean.append(d)
+            if clean:
+                current_path = ":".join(clean)
+                changed = True
+
+    if changed:
+        base["PATH"] = current_path
+    return base
+
+
 def helper_states(
     home: str | None = None,
     env: dict[str, str] | None = None,
@@ -344,8 +432,9 @@ def helper_states(
     """Every installed agent and loopback model server model, in the one order the list,
     Automatic and the sender share (``plugin_ai.automatic_order``): llama-server / LM Studio,
     then Ollama, AI agents last. ``local`` is ``is_local_helper`` (an ordering tier, no promise)."""
+    eff_env = effective_helper_env(env, home=home)
     out: list[dict[str, Any]] = []
-    for h in plugin_ai.automatic_order(plugin_ai.helpers(home=home, env=env, probe_local=probe_local,
+    for h in plugin_ai.automatic_order(plugin_ai.helpers(home=home, env=eff_env, probe_local=probe_local,
                                                          app="Earth Radio Map")):
         state = h.as_dict()
         # an agent with tools is signed in but never ready here: every prompt carries web data
@@ -472,19 +561,20 @@ class AskRunner:
                     raise
 
             try:
-                return self._ask(
-                    helper_id,
-                    prompt,
-                    schema=schema,
-                    plugin=PLUGIN,
-                    task=task,
-                    timeout=self.timeout,
-                    web=False,
-                    cancel=cancel,
-                    result_of=checked,
-                    approved=None if approved is None else tuple(approved),
-                    external=True,
-                )
+                kwargs: dict[str, Any] = {
+                    "schema": schema,
+                    "plugin": PLUGIN,
+                    "task": task,
+                    "timeout": self.timeout,
+                    "web": False,
+                    "cancel": cancel,
+                    "result_of": checked,
+                    "approved": None if approved is None else tuple(approved),
+                    "external": True,
+                }
+                if self._ask is plugin_ai.ask:
+                    kwargs["env"] = effective_helper_env()
+                return self._ask(helper_id, prompt, **kwargs)
             except AskError:
                 raise
             except Exception as error:
