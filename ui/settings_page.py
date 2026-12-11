@@ -86,6 +86,7 @@ class SettingsPage(Gtk.Box):
         self._session_installed_models: set[str] = set()
         self._trans_model_results: list[TranslationModelSpec] = list(TRANSLATION_MODEL_CATALOG)
         self._trans_search_seq = 0
+        self._trans_search_in_flight = False
         self._installing_model_id: str | None = None
         self._install_cancel: threading.Event | None = None
         self._progress_lock = threading.Lock()
@@ -709,7 +710,7 @@ class SettingsPage(Gtk.Box):
     def _on_trans_search_changed(self, entry: Gtk.Entry) -> None:
         query = entry.get_text().strip()
         self._trans_search_seq += 1
-        self._trans_search_btn.set_sensitive(True)
+        self._trans_search_btn.set_sensitive(not self._trans_search_in_flight)
         self._trans_model_results = search_translation_models(query, include_huggingface=False)
         self._rebuild_trans_model_chips()
 
@@ -717,12 +718,13 @@ class SettingsPage(Gtk.Box):
         query = self._trans_search_entry.get_text().strip()
         if not query or not online:
             self._trans_search_seq += 1
-            self._trans_search_btn.set_sensitive(True)
+            self._trans_search_btn.set_sensitive(not self._trans_search_in_flight)
             self._trans_model_results = search_translation_models(query, include_huggingface=False)
             self._rebuild_trans_model_chips()
             return
-        if not self._trans_search_btn.get_sensitive():
+        if self._trans_search_in_flight:
             return
+        self._trans_search_in_flight = True
         self._trans_search_seq += 1
         seq = self._trans_search_seq
         self._trans_search_btn.set_sensitive(False)
@@ -744,9 +746,10 @@ class SettingsPage(Gtk.Box):
         query: str,
         results: list[TranslationModelSpec] | None,
     ) -> bool:
+        self._trans_search_in_flight = False
+        self._trans_search_btn.set_sensitive(True)
         if seq != self._trans_search_seq:
             return False
-        self._trans_search_btn.set_sensitive(True)
         if self._trans_search_entry.get_text().strip() != query:
             return False
         if results is not None:
@@ -821,6 +824,7 @@ class SettingsPage(Gtk.Box):
 
         def _worker() -> None:
             err: str | None = None
+            cancelled = False
             try:
                 pull_ollama_translation_model(
                     spec.id,
@@ -828,9 +832,11 @@ class SettingsPage(Gtk.Box):
                     cancel=cancel,
                 )
             except Exception as exc:
-                if not cancel.is_set():
+                if cancel.is_set():
+                    cancelled = True
+                else:
                     err = str(exc)
-            GLib.idle_add(self._finish_trans_install, spec.id, err)
+            GLib.idle_add(self._finish_trans_install, spec.id, err, cancelled)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -854,13 +860,20 @@ class SettingsPage(Gtk.Box):
         if self._install_cancel is not None:
             self._install_cancel.set()
 
-    def _finish_trans_install(self, model_id: str, error: str | None) -> bool:
+    def _finish_trans_install(
+        self,
+        model_id: str,
+        error: str | None,
+        cancelled: bool = False,
+    ) -> bool:
         self._installing_model_id = None
         self._install_cancel = None
         self._trans_progress_row.set_visible(False)
         if error:
             self._trans_error_lbl.set_text(error)
             self._trans_error_lbl.set_visible(True)
+        elif cancelled:
+            self._trans_error_lbl.set_visible(False)
         else:
             self._session_installed_models.add(model_id.lower())
             self._trans_error_lbl.set_visible(False)

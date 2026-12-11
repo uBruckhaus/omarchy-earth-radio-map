@@ -15,9 +15,7 @@ import socket
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -26,6 +24,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import plugin_ai  # noqa: E402
+from .net import FetchError, fetch as net_fetch  # noqa: E402
 
 DEFAULT_OLLAMA_PORT = 11434
 _OLLAMA_SIMPLE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$")
@@ -37,11 +36,6 @@ _MAX_PULL_LINE_BYTES = 64 * 1024
 _MAX_PULL_TOTAL_BYTES = 16 * 1024 * 1024
 _MAX_PULL_LINES = 200_000
 _MAX_PULL_SECONDS = 1800.0
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
-        return None
 
 
 def _clean_text(value: str, max_chars: int = 120) -> str:
@@ -156,49 +150,49 @@ def search_translation_models(
             }
         )
         url = f"https://huggingface.co/api/models?{params}"
-        req = urllib.request.Request(
-            url,
-            headers={"Accept": "application/json", "User-Agent": "Omarchy-Audio-Atlas/1.0"},
-        )
-        opener = urllib.request.build_opener(_NoRedirect())
         try:
-            with opener.open(req, timeout=timeout) as resp:
-                if getattr(resp, "status", 200) == 200:
-                    raw = resp.read(512 * 1024).decode("utf-8", "replace")
-                    decoded = json.loads(raw)
-                    if isinstance(decoded, list):
-                        for item in decoded:
-                            if not isinstance(item, dict):
-                                continue
-                            repo_id = _clean_text(str(item.get("id") or ""), 140)
-                            if not repo_id or "/" not in repo_id:
-                                continue
-                            pull_id = f"hf.co/{repo_id}"
-                            if not is_valid_translation_model_id(pull_id):
-                                continue
-                            key = pull_id.lower()
-                            if key in seen:
-                                continue
-                            seen.add(key)
-                            downloads = item.get("downloads")
-                            if isinstance(downloads, int) and downloads > 0:
-                                dl_text = (
-                                    f"{downloads / 1000:.1f}k downloads"
-                                    if downloads >= 1000
-                                    else f"{downloads} downloads"
-                                )
-                            else:
-                                dl_text = "Hugging Face GGUF"
-                            out.append(
-                                TranslationModelSpec(
-                                    id=pull_id,
-                                    label=_clean_text(repo_id.split("/")[-1], 80),
-                                    description=_clean_text(f"{repo_id} · {dl_text}", 140),
-                                    size_label="GGUF",
-                                    source="huggingface",
-                                )
-                            )
-        except (OSError, urllib.error.URLError, ValueError):
+            body = net_fetch(
+                url,
+                headers={"Accept": "application/json", "User-Agent": "Omarchy-Audio-Atlas/1.0"},
+                max_bytes=512 * 1024,
+                timeout=timeout,
+                max_redirects=0,
+                allow_host=lambda host: host == "huggingface.co",
+            )
+            decoded = json.loads(body.decode("utf-8", "replace"))
+            if isinstance(decoded, list):
+                for item in decoded:
+                    if not isinstance(item, dict):
+                        continue
+                    repo_id = _clean_text(str(item.get("id") or ""), 120)
+                    if not repo_id or "/" not in repo_id:
+                        continue
+                    pull_id = f"hf.co/{repo_id}"
+                    if not is_valid_translation_model_id(pull_id):
+                        continue
+                    key = pull_id.lower()
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    downloads = item.get("downloads")
+                    if isinstance(downloads, int) and downloads > 0:
+                        dl_text = (
+                            f"{downloads / 1000:.1f}k downloads"
+                            if downloads >= 1000
+                            else f"{downloads} downloads"
+                        )
+                    else:
+                        dl_text = "Hugging Face GGUF"
+                    out.append(
+                        TranslationModelSpec(
+                            id=pull_id,
+                            label=_clean_text(repo_id.split("/")[-1], 80),
+                            description=_clean_text(f"{repo_id} · {dl_text}", 140),
+                            size_label="GGUF",
+                            source="huggingface",
+                        )
+                    )
+        except (FetchError, OSError, ValueError):
             pass
 
     if q and is_valid_translation_model_id(q) and q.lower() not in seen:

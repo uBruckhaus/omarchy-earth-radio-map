@@ -346,12 +346,14 @@ _MAX_PATH_BYTES = 8192
 
 
 def _is_safe_path_dir(path: str, uid: int) -> bool:
-    """True when ``path`` and every ancestor component from ``/`` down is a real directory
-    (no symlinks), owned by ``uid`` or root, and not group- or world-writable."""
-    norm = os.path.normpath(path)
-    if not norm.startswith("/"):
+    """True when ``path`` is a clean canonical absolute path (no ``.``/``..`` segments),
+    and every component from ``/`` down is a real directory (no symlinks), owned by
+    ``uid`` or root, and not group- or world-writable."""
+    if not path.startswith("/") or "//" in path:
         return False
-    parts = [p for p in norm.split("/") if p]
+    parts = [p for p in path.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        return False
     cur = "/"
     for part in parts:
         cur = os.path.join(cur, part)
@@ -475,7 +477,10 @@ def effective_helper_env(
                     next_segments.append(d)
                     total_bytes += add_bytes
             if next_segments:
-                current_segments = next_segments
+                # Keep existing system PATH segments first so infrastructure commands
+                # (mise, prlimit, systemctl) never resolve from recovered directories first.
+                ordered = [d for d in base_segments if d in seen] + [d for d in next_segments if d not in base_set]
+                current_segments = ordered[:_MAX_PATH_SEGMENTS]
                 changed = True
 
     if changed:

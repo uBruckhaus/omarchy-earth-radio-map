@@ -10,7 +10,7 @@ import threading
 import unittest
 from pathlib import Path
 
-from radio.ask_ai import effective_helper_env, helper_states
+from radio.ask_ai import _is_safe_path_dir, effective_helper_env, helper_states
 from radio.translation_models import (
     TRANSLATION_MODEL_CATALOG,
     TranslationModelPullProgress,
@@ -21,16 +21,20 @@ from radio.translation_models import (
 
 
 def _safe_temp_parent() -> str | None:
-    """Return a non-world-writable parent dir for tests that exercise strict ancestor PATH checks."""
+    """Return a verified non-world-writable parent dir for tests that exercise strict ancestor PATH checks."""
+    uid = os.getuid()
     for cand in (os.environ.get("XDG_RUNTIME_DIR"), os.path.expanduser("~/.cache")):
-        if cand and os.path.isdir(cand):
+        if cand and _is_safe_path_dir(cand, uid):
             return cand
     return None
 
 
 class EnvironmentDHelperDiscoveryTests(unittest.TestCase):
     def test_effective_helper_env_reads_environment_d_and_discovers_pi_and_agy(self) -> None:
-        with tempfile.TemporaryDirectory(dir=_safe_temp_parent()) as tmp:
+        parent = _safe_temp_parent()
+        if parent is None:
+            self.skipTest("No verified safe parent directory available")
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
             root = Path(tmp)
             ai_bin = root / "ai-bin"
             ai_bin.mkdir()
@@ -56,7 +60,8 @@ class EnvironmentDHelperDiscoveryTests(unittest.TestCase):
 
             base_env = {"HOME": str(root), "PATH": "/usr/bin"}
             eff = effective_helper_env(base_env, home=str(root))
-            self.assertTrue(eff["PATH"].startswith(f"{ai_bin}:"))
+            self.assertEqual(eff["PATH"].split(":")[0], "/usr/bin")
+            self.assertIn(str(ai_bin), eff["PATH"].split(":"))
 
             states = helper_states(home=str(root), env=base_env, probe_local=False)
             by_id = {h["id"]: h for h in states}
@@ -67,7 +72,10 @@ class EnvironmentDHelperDiscoveryTests(unittest.TestCase):
             self.assertTrue(by_id["agy"]["installed"])
 
     def test_effective_helper_env_rejects_writable_conf_and_writable_dir(self) -> None:
-        with tempfile.TemporaryDirectory(dir=_safe_temp_parent()) as tmp:
+        parent = _safe_temp_parent()
+        if parent is None:
+            self.skipTest("No verified safe parent directory available")
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
             root = Path(tmp)
             bad_dir = root / "world-writable"
             bad_dir.mkdir()
@@ -85,16 +93,23 @@ class EnvironmentDHelperDiscoveryTests(unittest.TestCase):
             good_dir.mkdir()
             good_dir.chmod(0o755)
 
+            # Symlink + parent traversal (..) must be rejected
+            sym_dir = root / "sym-link"
+            sym_dir.symlink_to(bad_dir)
+            traversal_path = f"{sym_dir}/../safe-bin"
+
             env_dir = root / ".config" / "environment.d"
             env_dir.mkdir(parents=True)
             conf = env_dir / "10-test.conf"
-            conf.write_text(f"PATH={bad_dir}:{nested_bin}:{good_dir}:$PATH\n", encoding="utf-8")
+            conf.write_text(f"PATH={bad_dir}:{nested_bin}:{traversal_path}:{good_dir}:$PATH\n", encoding="utf-8")
             conf.chmod(0o644)
 
             eff = effective_helper_env({"HOME": str(root), "PATH": "/usr/bin"}, home=str(root))
-            self.assertNotIn(str(bad_dir), eff["PATH"])
-            self.assertNotIn(str(nested_bin), eff["PATH"])
-            self.assertIn(str(good_dir), eff["PATH"])
+            segs = eff["PATH"].split(":")
+            self.assertNotIn(str(bad_dir), segs)
+            self.assertNotIn(str(nested_bin), segs)
+            self.assertNotIn(traversal_path, segs)
+            self.assertIn(str(good_dir), segs)
 
             # Group/world-writable .conf is ignored completely
             conf.chmod(0o666)
@@ -290,6 +305,12 @@ class SettingsLayoutTests(unittest.TestCase):
         self.assertEqual(sp._stack.get_visible_child_name(), "ai")
         sp.select_category("map")
         self.assertEqual(sp._stack.get_visible_child_name(), "map")
+
+        # Cancelled pull must NOT mark model as installed
+        sp._finish_trans_install("translategemma:4b", None, cancelled=True)
+        self.assertNotIn("translategemma:4b", sp._session_installed_models)
+        sp._finish_trans_install("translategemma:4b", None, cancelled=False)
+        self.assertIn("translategemma:4b", sp._session_installed_models)
 
 
 if __name__ == "__main__":
