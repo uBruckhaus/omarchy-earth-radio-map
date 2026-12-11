@@ -339,6 +339,25 @@ def can_search_web(helper_id: str) -> bool:
 
 
 _ENV_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_ENVD_SCAN = 128
+_MAX_ENVD_FILES = 32
+_MAX_PATH_SEGMENTS = 64
+_MAX_PATH_BYTES = 8192
+
+
+def _is_safe_path_dir(path: str, uid: int) -> bool:
+    """True when ``path`` is an existing directory owned by ``uid`` or root and not group/world writable."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    if st.st_uid not in (uid, 0):
+        return False
+    if (st.st_mode & 0o022) != 0:
+        return False
+    return True
 
 
 def effective_helper_env(
@@ -346,12 +365,17 @@ def effective_helper_env(
     *,
     home: str | None = None,
 ) -> dict[str, str]:
-    """Enrich ``env`` with ``PATH`` entries declared in ``~/.config/environment.d/*.conf``.
+    """Enrich ``env`` with safe ``PATH`` entries declared in ``~/.config/environment.d/*.conf``.
 
     Desktop/bar sessions launched before ``environment.d`` changes (or without sourcing shell
     profiles) often miss custom AI bin folders such as ``/mnt/Data/Ai/bin`` where ``agy`` and
-    ``pi`` live. Pure filesystem read (never runs a shell), bounded to 32 files x 64 KiB,
-    accepting only absolute paths without control characters.
+    ``pi`` live. Pure filesystem read (never runs a shell):
+    - Scans at most 128 entries and reads at most 32 regular, user-owned, non-group/world-writable
+      ``.conf`` files (<= 64 KiB each, opened with ``O_NOFOLLOW``).
+    - Expands ``$PATH`` / ``${PATH}`` segment-by-segment (capped at 64 segments and 8 KiB) so
+      repeated ``$PATH`` references cannot cause memory amplification.
+    - Accepts only existing absolute directories owned by the current user or root that are not
+      group- or world-writable.
     """
     base = dict(os.environ if env is None else env)
     resolved_home = str(home or base.get("HOME") or os.path.expanduser("~") or "")
@@ -364,12 +388,22 @@ def effective_helper_env(
     if not os.path.isdir(env_dir):
         return base
 
+    names: list[str] = []
     try:
-        names = sorted(n for n in os.listdir(env_dir) if n.endswith(".conf"))[:32]
+        with os.scandir(env_dir) as it:
+            for idx, entry in enumerate(it):
+                if idx >= _MAX_ENVD_SCAN:
+                    break
+                if entry.name.endswith(".conf"):
+                    names.append(entry.name)
     except OSError:
         return base
+    names.sort()
+    names = names[:_MAX_ENVD_FILES]
 
-    current_path = base.get("PATH") or ""
+    base_segments = [s for s in (base.get("PATH") or "").split(":") if s.startswith("/") and not _ENV_CTRL_RE.search(s)]
+    base_set = set(base_segments)
+    current_segments = list(base_segments[:_MAX_PATH_SEGMENTS])
     changed = False
     uid = os.getuid()
     for name in names:
@@ -380,7 +414,12 @@ def effective_helper_env(
             continue
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_size > 64 * 1024:
+            if (
+                not stat.S_ISREG(st.st_mode)
+                or st.st_uid != uid
+                or (st.st_mode & 0o022) != 0
+                or st.st_size > 64 * 1024
+            ):
                 continue
             data = os.read(fd, 64 * 1024 + 1)
             if len(data) > 64 * 1024:
@@ -400,27 +439,39 @@ def effective_helper_env(
             val = val.strip()
             if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
                 val = val[1:-1]
-            expanded = (
-                val.replace("${PATH}", current_path)
-                .replace("$PATH", current_path)
-                .replace("${HOME}", resolved_home)
-                .replace("$HOME", resolved_home)
-            )
             seen: set[str] = set()
-            clean: list[str] = []
-            for seg in expanded.split(":"):
-                d = seg.strip()
-                if not d or not d.startswith("/") or _ENV_CTRL_RE.search(d):
-                    continue
-                if d not in seen:
+            next_segments: list[str] = []
+            total_bytes = 0
+            for raw_seg in val.split(":"):
+                seg = raw_seg.strip()
+                if seg in ("$PATH", "${PATH}"):
+                    candidates = current_segments
+                else:
+                    seg = seg.replace("${HOME}", resolved_home).replace("$HOME", resolved_home)
+                    if "$PATH" in seg or "${PATH}" in seg:
+                        continue
+                    candidates = [seg]
+                for d in candidates:
+                    if not d or not d.startswith("/") or _ENV_CTRL_RE.search(d):
+                        continue
+                    if d in seen:
+                        continue
+                    if d not in base_set and not _is_safe_path_dir(d, uid):
+                        continue
+                    if len(next_segments) >= _MAX_PATH_SEGMENTS:
+                        break
+                    add_bytes = len(d) + (1 if next_segments else 0)
+                    if total_bytes + add_bytes > _MAX_PATH_BYTES:
+                        break
                     seen.add(d)
-                    clean.append(d)
-            if clean:
-                current_path = ":".join(clean)
+                    next_segments.append(d)
+                    total_bytes += add_bytes
+            if next_segments:
+                current_segments = next_segments
                 changed = True
 
     if changed:
-        base["PATH"] = current_path
+        base["PATH"] = ":".join(current_segments)
     return base
 
 

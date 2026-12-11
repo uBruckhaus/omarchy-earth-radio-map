@@ -58,14 +58,44 @@ class EnvironmentDHelperDiscoveryTests(unittest.TestCase):
             self.assertIn("agy", by_id)
             self.assertTrue(by_id["agy"]["installed"])
 
+    def test_effective_helper_env_rejects_writable_conf_and_writable_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_dir = root / "world-writable"
+            bad_dir.mkdir()
+            bad_dir.chmod(0o777)
+
+            good_dir = root / "safe-bin"
+            good_dir.mkdir()
+            good_dir.chmod(0o755)
+
+            env_dir = root / ".config" / "environment.d"
+            env_dir.mkdir(parents=True)
+            conf = env_dir / "10-test.conf"
+            conf.write_text(f"PATH={bad_dir}:{good_dir}:$PATH\n", encoding="utf-8")
+            conf.chmod(0o644)
+
+            eff = effective_helper_env({"HOME": str(root), "PATH": "/usr/bin"}, home=str(root))
+            self.assertNotIn(str(bad_dir), eff["PATH"])
+            self.assertIn(str(good_dir), eff["PATH"])
+
+            # Group/world-writable .conf is ignored completely
+            conf.chmod(0o666)
+            eff2 = effective_helper_env({"HOME": str(root), "PATH": "/usr/bin"}, home=str(root))
+            self.assertEqual(eff2["PATH"], "/usr/bin")
+
 
 class TranslationModelsTests(unittest.TestCase):
     def test_validates_and_searches_models(self) -> None:
         self.assertTrue(is_valid_translation_model_id("translategemma:4b"))
+        self.assertTrue(is_valid_translation_model_id("library/gemma3:4b"))
         self.assertTrue(is_valid_translation_model_id("hf.co/bartowski/gemma-3-4b-GGUF"))
         self.assertFalse(is_valid_translation_model_id(""))
         self.assertFalse(is_valid_translation_model_id("../evil"))
         self.assertFalse(is_valid_translation_model_id("bad model name"))
+        self.assertFalse(is_valid_translation_model_id("evil.example.com/model:latest"))
+        self.assertFalse(is_valid_translation_model_id("localhost:5000/model"))
+        self.assertFalse(is_valid_translation_model_id("a/b/c"))
 
         all_models = search_translation_models("", include_huggingface=False)
         self.assertEqual(len(all_models), len(TRANSLATION_MODEL_CATALOG))
@@ -110,11 +140,90 @@ class TranslationModelsTests(unittest.TestCase):
             self.assertEqual(updates[-1].fraction, 1.0)
             self.assertIn(b"translategemma:4b", received[0])
 
+            # Peer check rejection happens before any POST bytes are sent.
+            before_count = len(received)
+
+            def _deny_peer(_sock, _port: int) -> None:
+                raise RuntimeError("peer refused")
+
+            with self.assertRaisesRegex(RuntimeError, "peer refused"):
+                pull_ollama_translation_model(
+                    "translategemma:4b",
+                    ollama_port=port,
+                    check_peer=_deny_peer,
+                )
+            self.assertEqual(len(received), before_count)
+
             with self.assertRaises(ValueError):
                 pull_ollama_translation_model("../bad", ollama_port=port)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_pull_ollama_truncated_stream_fails_without_success(self) -> None:
+        class TruncatedHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.end_headers()
+                self.wfile.write(b'{"status":"pulling manifest"}\n')
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), TruncatedHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "before completion"):
+                pull_ollama_translation_model("translategemma:4b", ollama_port=port)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+class SettingsLayoutTests(unittest.TestCase):
+    def test_settings_page_sidebar_and_compact_switch(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gtk
+        except Exception as exc:  # pragma: no cover
+            self.skipTest(f"GTK4 unavailable: {exc}")
+        if not Gtk.init_check():
+            self.skipTest("No display available for GTK4")
+
+        from ui.settings_page import SettingsPage
+
+        sp = SettingsPage(
+            settings={},
+            on_back=lambda: None,
+            on_change=lambda _k, _v: None,
+            on_refresh_catalog=lambda: None,
+        )
+        # Wide / max view: left sidebar visible, compact top bar hidden
+        self.assertTrue(sp._sidebar.get_visible())
+        self.assertFalse(sp._compact_nav_scroll.get_visible())
+
+        # Small / compact view: left sidebar hidden, compact top bar visible
+        sp.set_compact(True)
+        self.assertFalse(sp._sidebar.get_visible())
+        self.assertTrue(sp._compact_nav_scroll.get_visible())
+
+        # Back to wide / max view
+        sp.set_compact(False)
+        self.assertTrue(sp._sidebar.get_visible())
+        self.assertFalse(sp._compact_nav_scroll.get_visible())
+
+        # Category switching updates stack
+        sp.select_category("ai")
+        self.assertEqual(sp._stack.get_visible_child_name(), "ai")
+        sp.select_category("map")
+        self.assertEqual(sp._stack.get_visible_child_name(), "map")
 
 
 if __name__ == "__main__":

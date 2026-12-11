@@ -11,8 +11,10 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,10 +28,15 @@ if _ROOT not in sys.path:
 import plugin_ai  # noqa: E402
 
 DEFAULT_OLLAMA_PORT = 11434
-_VALID_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
+_OLLAMA_SIMPLE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$")
+_OLLAMA_NS_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}/[a-z0-9][a-z0-9._-]{0,63}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$")
+_HF_MODEL_RE = re.compile(r"^hf\.co/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_QUERY_CHARS = 160
 _MAX_PULL_LINE_BYTES = 64 * 1024
+_MAX_PULL_TOTAL_BYTES = 16 * 1024 * 1024
 _MAX_PULL_LINES = 200_000
+_MAX_PULL_SECONDS = 1800.0
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -97,11 +104,20 @@ class TranslationModelPullProgress:
 
 
 def is_valid_translation_model_id(model_id: str) -> bool:
-    """Validate an Ollama tag or ``hf.co/<owner>/<repo>`` identifier."""
+    """Validate an Ollama library name (``model[:tag]`` or ``namespace/model[:tag]``)
+    or Hugging Face GGUF reference (``hf.co/owner/repo[:quant]``).
+
+    Explicitly rejects arbitrary third-party registries (e.g. ``evil.com/model`` or
+    ``localhost:5000/model``).
+    """
     trimmed = (model_id or "").strip()
-    if not trimmed or ".." in trimmed:
+    if not trimmed or len(trimmed) > 160 or ".." in trimmed:
         return False
-    return bool(_VALID_MODEL_ID_RE.match(trimmed))
+    return bool(
+        _OLLAMA_SIMPLE_RE.match(trimmed)
+        or _OLLAMA_NS_RE.match(trimmed)
+        or _HF_MODEL_RE.match(trimmed)
+    )
 
 
 def search_translation_models(
@@ -111,7 +127,7 @@ def search_translation_models(
     timeout: float = 8.0,
 ) -> list[TranslationModelSpec]:
     """Search curated Ollama translation models and optionally Hugging Face GGUF models."""
-    q = (query or "").strip()
+    q = _clean_text(query or "", _MAX_QUERY_CHARS)
     q_lower = q.lower()
     out: list[TranslationModelSpec] = []
     seen: set[str] = set()
@@ -206,12 +222,14 @@ def pull_ollama_translation_model(
     on_progress: Callable[[TranslationModelPullProgress], None] | None = None,
     cancel: threading.Event | Callable[[], bool] | None = None,
     timeout: float = 30.0,
+    max_duration: float = _MAX_PULL_SECONDS,
     check_peer: Callable[[Any, int], None] | None = None,
 ) -> None:
     """Pull ``model_id`` into loopback Ollama (``127.0.0.1:<ollama_port>``) with NDJSON progress.
 
     Verifies the connected loopback socket owner via ``plugin_ai.check_peer`` before sending
-    any bytes, and bounds every NDJSON line to 64 KiB.
+    any bytes, interrupts the active socket immediately on ``cancel``, enforces an overall
+    deadline and cumulative response budget, and requires Ollama's terminal ``status: "success"``.
     """
     clean_id = (model_id or "").strip()
     if not is_valid_translation_model_id(clean_id):
@@ -229,7 +247,37 @@ def pull_ollama_translation_model(
 
     peer_checker = plugin_ai.check_peer if check_peer is None else check_peer
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    done = threading.Event()
+    deadline = time.monotonic() + max(1.0, float(max_duration))
+
+    def _close_sock() -> None:
+        sock = conn.sock
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+    def _watch_cancel() -> None:
+        while not done.is_set():
+            if _is_cancelled() or time.monotonic() >= deadline:
+                _close_sock()
+                return
+            if isinstance(cancel, threading.Event):
+                cancel.wait(0.25)
+            else:
+                done.wait(0.25)
+
+    watcher = threading.Thread(target=_watch_cancel, daemon=True)
+    watcher.start()
     try:
+        if _is_cancelled():
+            raise RuntimeError("Install cancelled.")
         conn.connect()
         if peer_checker is not None:
             peer_checker(conn.sock, port)
@@ -246,13 +294,20 @@ def pull_ollama_translation_model(
             raise RuntimeError(f"Ollama pull failed (HTTP {resp.status}): {err_body}")
 
         lines_seen = 0
-        while lines_seen < _MAX_PULL_LINES:
+        total_bytes = 0
+        saw_success = False
+        while True:
             if _is_cancelled():
                 raise RuntimeError("Install cancelled.")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Ollama pull timed out.")
+            if lines_seen >= _MAX_PULL_LINES or total_bytes >= _MAX_PULL_TOTAL_BYTES:
+                raise RuntimeError("Ollama pull exceeded response limit.")
             raw_line = resp.readline(_MAX_PULL_LINE_BYTES + 1)
             if not raw_line:
                 break
             lines_seen += 1
+            total_bytes += len(raw_line)
             if len(raw_line) > _MAX_PULL_LINE_BYTES:
                 raise RuntimeError("Ollama returned an unexpectedly large response line.")
             line = raw_line.decode("utf-8", "replace").strip()
@@ -268,6 +323,8 @@ def pull_ollama_translation_model(
             if isinstance(err, str) and err.strip():
                 raise RuntimeError(_clean_text(err, 200))
             status = _clean_text(str(parsed.get("status") or ""), 120)
+            if status.lower() == "success":
+                saw_success = True
             completed = parsed.get("completed")
             total = parsed.get("total")
             frac: float | None = None
@@ -280,12 +337,21 @@ def pull_ollama_translation_model(
             if status and on_progress is not None:
                 on_progress(TranslationModelPullProgress(status=status, fraction=frac))
 
+        if _is_cancelled():
+            raise RuntimeError("Install cancelled.")
+        if not saw_success:
+            raise RuntimeError("Ollama pull ended before completion.")
         if on_progress is not None:
             on_progress(TranslationModelPullProgress(status="Installed", fraction=1.0))
     except OSError as exc:
+        if _is_cancelled():
+            raise RuntimeError("Install cancelled.") from exc
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Ollama pull timed out.") from exc
         raise RuntimeError(
             f"Ollama is not running on 127.0.0.1:{port}. "
             "Start Ollama first to install local translation models."
         ) from exc
     finally:
+        done.set()
         conn.close()

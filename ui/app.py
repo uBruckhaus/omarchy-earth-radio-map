@@ -104,7 +104,7 @@ from .programme_answer import ProgrammeCardActions, build_card as build_programm
 from .programme_dialog import STOP_AT_END_KEY, ProgrammeDialog, run_guarded
 from .schedule_editor import ScheduleEditor
 from .schedule_page import SchedulePage
-from .settings_page import SettingsPage
+from .settings_page import SETTINGS_COMPACT_WIDTH, SettingsPage
 from .responsive import WidthWatcher, make_scroll_strip
 from .station_drawer import MIN_WIDTH as DRAWER_MIN_WIDTH
 from .station_drawer import StationDrawer
@@ -2793,6 +2793,8 @@ class EarthRadioApp(Gtk.Application):
         """Window width changed (also below the content's natural width): compact layouts."""
         if self._now_bar is not None:
             self._now_bar.set_compact(width < NOW_BAR_COMPACT_WIDTH)
+        if self._settings_page is not None:
+            self._settings_page.set_compact(width < SETTINGS_COMPACT_WIDTH)
         self._schedule_column_apply()
 
     def _on_window_pointer_event(self, ctrl: Gtk.EventControllerLegacy, _event) -> bool:

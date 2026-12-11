@@ -1,4 +1,4 @@
-"""Settings page matching Omarchy & Maprisma conventions."""
+"""Settings page with responsive left navigation sidebar (wide) and top strip (small view)."""
 
 from __future__ import annotations
 
@@ -29,6 +29,9 @@ from radio.translation_models import (
     pull_ollama_translation_model,
     search_translation_models,
 )
+from .input_guard import guard_text_field
+
+SETTINGS_COMPACT_WIDTH = 700
 
 
 def _ai_mode_from_setting(val: Any) -> str:
@@ -47,7 +50,7 @@ def _setting_from_ai_mode(mode: str) -> bool | None:
     return None
 
 
-class SettingsPage(Gtk.ScrolledWindow):
+class SettingsPage(Gtk.Box):
     def __init__(
         self,
         *,
@@ -59,31 +62,31 @@ class SettingsPage(Gtk.ScrolledWindow):
         on_refresh_ai_helpers: Callable[[], None] | None = None,
         guides_section: Gtk.Widget | None = None,
     ) -> None:
-        super().__init__()
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.set_vexpand(True)
         self.set_hexpand(True)
-        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.set_margin_top(14)
+        self.set_margin_bottom(16)
+        self.set_margin_start(16)
+        self.set_margin_end(16)
 
         self._on_back = on_back
         self._on_change = on_change
         self._on_refresh_catalog = on_refresh_catalog
         self._on_refresh_ai_helpers = on_refresh_ai_helpers
         self._ready = False
+        self._compact = False
+        self._selected_category = "window"
         self._ai_helper_ids: list[str] = [""]
         self._ai_helper_sig: tuple[tuple[str, ...], tuple[str, ...]] | None = None
         self._active_helper: dict[str, Any] | None = None
-        self._installed_ollama_ids: set[str] = set()
+        self._ai_helpers_loading = False
+        self._pending_ai_refresh = False
+        self._installed_ollama_map: dict[str, str] = {}
         self._trans_model_results: list[TranslationModelSpec] = list(TRANSLATION_MODEL_CATALOG)
+        self._trans_search_seq = 0
         self._installing_model_id: str | None = None
         self._install_cancel: threading.Event | None = None
-
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        outer.set_margin_top(16)
-        outer.set_margin_bottom(24)
-        outer.set_margin_start(20)
-        outer.set_margin_end(20)
-        outer.set_halign(Gtk.Align.FILL)
-        outer.set_hexpand(True)
 
         # Header row: [← Back · ⌫]  SETTINGS
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -98,14 +101,70 @@ class SettingsPage(Gtk.ScrolledWindow):
         title.set_xalign(0.0)
         title.set_hexpand(True)
         hdr.append(title)
-        outer.append(hdr)
+        self.append(hdr)
 
-        # Card 1: Window & Language
+        categories: list[tuple[str, str]] = [
+            ("window", _("Window & Interface")),
+            ("map", _("Map & 3D Atlas")),
+            ("radio", _("Radio & Guides")),
+            ("ai", _("AI & Models")),
+        ]
+
+        # Compact horizontal category bar (shown in small / narrow view)
+        self._compact_nav_scroll = Gtk.ScrolledWindow()
+        self._compact_nav_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self._compact_nav_scroll.set_vexpand(False)
+        self._compact_nav_scroll.set_visible(False)
+        compact_nav_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._compact_nav_buttons: dict[str, Gtk.Button] = {}
+        for cid, label in categories:
+            btn = Gtk.Button(label=label)
+            btn.add_css_class("erm-btn")
+            btn.set_focus_on_click(False)
+            btn.connect("clicked", lambda _b, cat=cid: self.select_category(cat))
+            compact_nav_box.append(btn)
+            self._compact_nav_buttons[cid] = btn
+        self._compact_nav_scroll.set_child(compact_nav_box)
+        self.append(self._compact_nav_scroll)
+
+        # Main split body: Left navigation sidebar + Right scrollable category content
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        body.set_vexpand(True)
+        body.set_hexpand(True)
+
+        self._sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._sidebar.add_css_class("erm-card")
+        self._sidebar.set_size_request(196, -1)
+        self._sidebar.set_valign(Gtk.Align.START)
+        self._sidebar_buttons: dict[str, Gtk.Button] = {}
+        for cid, label in categories:
+            btn = Gtk.Button()
+            lbl = Gtk.Label(label=label)
+            lbl.set_xalign(0.0)
+            btn.set_child(lbl)
+            btn.add_css_class("erm-btn")
+            btn.set_focus_on_click(False)
+            btn.connect("clicked", lambda _b, cat=cid: self.select_category(cat))
+            self._sidebar.append(btn)
+            self._sidebar_buttons[cid] = btn
+        body.append(self._sidebar)
+
+        self._content_scroll = Gtk.ScrolledWindow()
+        self._content_scroll.set_vexpand(True)
+        self._content_scroll.set_hexpand(True)
+        self._content_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        self._stack = Gtk.Stack()
+        self._stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        self._stack.set_vhomogeneous(False)
+        self._stack.set_hhomogeneous(False)
+
+        # Category 1: Window & Interface
+        page_win = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         card_win = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card_win.add_css_class("erm-card")
         card_win.append(self._heading(_("Window & Interface")))
 
-        # Language (first row per Omarchy conventions)
         lang_ids = ["auto"] + [c for c, _n in SUPPORTED_LANGUAGES]
         lang_labels = [_("System ({0})").format(language_name(system_language()))] + [
             n for _c, n in SUPPORTED_LANGUAGES
@@ -113,19 +172,16 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._lang_dd = self._dropdown(lang_ids, lang_labels, settings.get("language", "auto"), "language")
         card_win.append(self._row(_("Language"), self._lang_dd, _("Interface language (restarts window)")))
 
-        # Appearance
         app_ids = ["system", "dark", "light"]
         app_labels = [_("Follow the desktop"), _("Dark"), _("Light")]
         self._app_dd = self._dropdown(app_ids, app_labels, settings.get("appearance", "system"), "appearance")
         card_win.append(self._row(_("Appearance"), self._app_dd, _("Color scheme")))
 
-        # Corners
         cor_ids = ["windows", "rounded", "slight", "square"]
         cor_labels = [_("Follow the desktop"), _("Rounded"), _("Slightly rounded"), _("Square")]
         self._cor_dd = self._dropdown(cor_ids, cor_labels, settings.get("corners", "windows"), "corners")
         card_win.append(self._row(_("Corners"), self._cor_dd, _("Button and panel corner rounding")))
 
-        # F12 screenshots
         self._shot_sw = self._switch(bool(settings.get("screenshots", True)), "screenshots")
         card_win.append(
             self._row(
@@ -135,7 +191,6 @@ class SettingsPage(Gtk.ScrolledWindow):
             )
         )
 
-        # Startup small view & hide map column
         self._small_view_sw = self._switch(bool(settings.get("start_small_view", False)), "start_small_view")
         card_win.append(
             self._row(
@@ -152,9 +207,11 @@ class SettingsPage(Gtk.ScrolledWindow):
                 _("Hide the center map and 3D globe column and show Favorites and Stations side by side"),
             )
         )
-        outer.append(card_win)
+        page_win.append(card_win)
+        self._stack.add_named(page_win, "window")
 
-        # Card 2: Map & 3D Atlas
+        # Category 2: Map & 3D Atlas
+        page_map = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         card_map = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card_map.add_css_class("erm-card")
         card_map.append(self._heading(_("Map & 3D Atlas")))
@@ -190,9 +247,11 @@ class SettingsPage(Gtk.ScrolledWindow):
                 _("Shade the 3D Earth Atlas using the real-time UTC sun position"),
             )
         )
-        outer.append(card_map)
+        page_map.append(card_map)
+        self._stack.add_named(page_map, "map")
 
-        # Card 3: Radio Directory & Sync
+        # Category 3: Radio Directory, Sync & Programme Guides
+        page_radio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         card_dir = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card_dir.add_css_class("erm-card")
         card_dir.append(self._heading(_("Radio Directory")))
@@ -233,13 +292,14 @@ class SettingsPage(Gtk.ScrolledWindow):
         note.set_wrap(True)
         note.set_xalign(0.0)
         card_dir.append(note)
-        outer.append(card_dir)
+        page_radio.append(card_dir)
 
-        # Card 3b: Programme guides & stations per continent (ui/guides_section.py)
         if guides_section is not None:
-            outer.append(guides_section)
+            page_radio.append(guides_section)
+        self._stack.add_named(page_radio, "radio")
 
-        # Card 4: AI
+        # Category 4: AI & Local Translation Models
+        page_ai = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         card_ai = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card_ai.add_css_class("erm-card")
         card_ai.append(self._heading(_("AI")))
@@ -286,7 +346,6 @@ class SettingsPage(Gtk.ScrolledWindow):
             )
         )
 
-        # Where Ask AI sends questions + the forwarding warning: always shown while a helper is active
         self._ai_dest_lbl = Gtk.Label(label="")
         self._ai_dest_lbl.set_use_markup(False)
         self._ai_dest_lbl.add_css_class("erm-station-meta")
@@ -326,7 +385,6 @@ class SettingsPage(Gtk.ScrolledWindow):
             )
         )
 
-        # Inline confirmation box before enabling saved favorites sharing from Settings
         self._ai_fav_confirm_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self._ai_fav_confirm_box.add_css_class("erm-ask-card-accent")
         self._ai_fav_confirm_box.set_visible(False)
@@ -363,26 +421,35 @@ class SettingsPage(Gtk.ScrolledWindow):
         card_ai.append(self._ai_fav_confirm_box)
 
         self._ai_status_lbl = Gtk.Label(label="")
+        self._ai_status_lbl.set_use_markup(False)
         self._ai_status_lbl.add_css_class("erm-station-meta")
         self._ai_status_lbl.set_wrap(True)
         self._ai_status_lbl.set_xalign(0.0)
         card_ai.append(self._ai_status_lbl)
+        page_ai.append(card_ai)
 
-        # Search & install local translation model (Ollama / Hugging Face GGUF)
+        # Card 4b: Search & install local translation model (Ollama / Hugging Face GGUF)
+        card_models = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_models.add_css_class("erm-card")
+        card_models.append(self._heading(_("Local Translation Models")))
+
         trans_title = Gtk.Label(
             label=_("Search & install local translation model (Ollama / Hugging Face GGUF)")
         )
-        trans_title.add_css_class("erm-station-name")
+        trans_title.set_use_markup(False)
+        trans_title.add_css_class("erm-station-meta")
         trans_title.set_xalign(0.0)
         trans_title.set_wrap(True)
-        card_ai.append(trans_title)
+        card_models.append(trans_title)
 
         trans_search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._trans_search_entry = Gtk.Entry()
         self._trans_search_entry.set_hexpand(True)
+        self._trans_search_entry.set_max_length(160)
         self._trans_search_entry.set_placeholder_text(
             _("Search e.g. translategemma, qwen2.5, gemma3, or Hugging Face GGUF…")
         )
+        guard_text_field(self._trans_search_entry)
         self._trans_search_entry.connect("activate", lambda _e: self._on_search_trans_models())
         self._trans_search_entry.connect("changed", self._on_trans_search_changed)
         trans_search_row.append(self._trans_search_entry)
@@ -392,14 +459,14 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._trans_search_btn.set_focus_on_click(False)
         self._trans_search_btn.connect("clicked", lambda _b: self._on_search_trans_models())
         trans_search_row.append(self._trans_search_btn)
-        card_ai.append(trans_search_row)
+        card_models.append(trans_search_row)
 
         self._trans_models_flow = Gtk.FlowBox()
         self._trans_models_flow.set_selection_mode(Gtk.SelectionMode.NONE)
         self._trans_models_flow.set_row_spacing(6)
         self._trans_models_flow.set_column_spacing(8)
         self._trans_models_flow.set_homogeneous(False)
-        card_ai.append(self._trans_models_flow)
+        card_models.append(self._trans_models_flow)
 
         self._trans_progress_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._trans_progress_row.set_visible(False)
@@ -419,7 +486,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._trans_cancel_btn.set_focus_on_click(False)
         self._trans_cancel_btn.connect("clicked", lambda _b: self._cancel_trans_install())
         self._trans_progress_row.append(self._trans_cancel_btn)
-        card_ai.append(self._trans_progress_row)
+        card_models.append(self._trans_progress_row)
 
         self._trans_error_lbl = Gtk.Label(label="")
         self._trans_error_lbl.set_use_markup(False)
@@ -427,13 +494,43 @@ class SettingsPage(Gtk.ScrolledWindow):
         self._trans_error_lbl.set_wrap(True)
         self._trans_error_lbl.set_xalign(0.0)
         self._trans_error_lbl.set_visible(False)
-        card_ai.append(self._trans_error_lbl)
+        card_models.append(self._trans_error_lbl)
 
         self._rebuild_trans_model_chips()
-        outer.append(card_ai)
+        page_ai.append(card_models)
+        self._stack.add_named(page_ai, "ai")
 
-        self.set_child(outer)
+        self._content_scroll.set_child(self._stack)
+        body.append(self._content_scroll)
+        self.append(body)
+
+        self.select_category("window")
         self._ready = True
+
+    def set_compact(self, compact: bool) -> None:
+        """Switch between left sidebar (wide/max view) and top pill strip (small view)."""
+        flag = bool(compact)
+        if flag == self._compact:
+            return
+        self._compact = flag
+        self._sidebar.set_visible(not flag)
+        self._compact_nav_scroll.set_visible(flag)
+
+    def select_category(self, category_id: str) -> None:
+        if category_id not in self._sidebar_buttons:
+            return
+        self._selected_category = category_id
+        self._stack.set_visible_child_name(category_id)
+        for cid, btn in self._sidebar_buttons.items():
+            if cid == category_id:
+                btn.add_css_class("accent")
+            else:
+                btn.remove_css_class("accent")
+        for cid, btn in self._compact_nav_buttons.items():
+            if cid == category_id:
+                btn.add_css_class("accent")
+            else:
+                btn.remove_css_class("accent")
 
     def set_catalog_info(self, count: int, source_label: str, loading: bool) -> None:
         self._catalog_lbl.set_text(_("{0} stations · {1}").format(count, source_label))
@@ -458,7 +555,7 @@ class SettingsPage(Gtk.ScrolledWindow):
             finally:
                 self._ready = True
             helper = self._active_helper
-            if helper is None or not can_share_favorites(helper):   # nobody to approve (never a server)
+            if helper is None or not can_share_favorites(helper):
                 self._ai_fav_confirm_box.set_visible(False)
                 return True
             self._ai_fav_confirm_title.set_text(_("Send saved favorites to {0}?").format(destination(helper)))
@@ -501,6 +598,7 @@ class SettingsPage(Gtk.ScrolledWindow):
         active_helper: dict[str, Any] | None = None,
     ) -> None:
         self._ready = False
+        self._ai_helpers_loading = bool(loading)
         try:
             prev_sig = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
             self._active_helper = dict(active_helper) if isinstance(active_helper, dict) else None
@@ -541,22 +639,26 @@ class SettingsPage(Gtk.ScrolledWindow):
                 self._ai_helper_dd.set_selected(target_idx)
             self._ai_token_hint_sw.set_active(bool(token_hint))
             self._ai_typed_only_sw.set_active(bool(typed_only))
-            # favorites only ever go to the helper the user approved for them (any helper, by consent)
             has_helper = self._active_helper is not None
-            fav_ok = has_helper and can_share_favorites(self._active_helper)   # never a model server
+            fav_ok = has_helper and can_share_favorites(self._active_helper)
             eff_fav = bool(share_favorites) and fav_ok
             self._ai_share_fav_sw.set_active(eff_fav)
             self._ai_share_fav_sw.set_state(eff_fav)
             self._ai_share_fav_sw.set_sensitive(not bool(typed_only) and fav_ok)
             self._ai_share_fav_sw.set_tooltip_text(
-                _(SERVER_FAVORITES_NOTE) if has_helper and not fav_ok else _(FAVORITES_CONSENT_HINT))
+                _(SERVER_FAVORITES_NOTE) if has_helper and not fav_ok else _(FAVORITES_CONSENT_HINT)
+            )
             if eff_fav or typed_only or not fav_ok:
                 self._ai_fav_confirm_box.set_visible(False)
             if has_helper:
-                self._ai_dest_lbl.set_text(" ".join((
-                    _("Ask AI sends your questions to {0}.").format(destination(self._active_helper)),
-                    forwarding_warning(self._active_helper),
-                )))
+                self._ai_dest_lbl.set_text(
+                    " ".join(
+                        (
+                            _("Ask AI sends your questions to {0}.").format(destination(self._active_helper)),
+                            forwarding_warning(self._active_helper),
+                        )
+                    )
+                )
             self._ai_dest_lbl.set_visible(has_helper)
             self._ai_refresh_btn.set_sensitive(not loading)
 
@@ -572,39 +674,90 @@ class SettingsPage(Gtk.ScrolledWindow):
                 self._ai_status_lbl.set_text(
                     _("No ready AI helper detected. Sign in to an agent, or start llama-server, LM Studio or Ollama.")
                 )
-            self._installed_ollama_ids = {
-                str(h.get("id") or "")[7:].lower()
-                for h in helpers
-                if isinstance(h, dict) and str(h.get("id") or "").startswith("ollama:")
-            }
+
+            ollama_map: dict[str, str] = {}
+            for h in helpers:
+                if not isinstance(h, dict):
+                    continue
+                hid = str(h.get("id") or "")
+                if not hid.startswith("ollama:"):
+                    continue
+                model_part = hid[7:]
+                key = model_part.lower()
+                ollama_map.setdefault(key, hid)
+                if key.endswith(":latest"):
+                    ollama_map.setdefault(key[:-7], hid)
+            self._installed_ollama_map = ollama_map
             self._rebuild_trans_model_chips()
         finally:
             self._ready = True
 
+        if not loading and self._pending_ai_refresh and self._on_refresh_ai_helpers is not None:
+            self._pending_ai_refresh = False
+            GLib.idle_add(self._trigger_pending_ai_refresh)
+
+    def _trigger_pending_ai_refresh(self) -> bool:
+        if self._on_refresh_ai_helpers is not None:
+            self._on_refresh_ai_helpers()
+        return False
+
     def _on_trans_search_changed(self, entry: Gtk.Entry) -> None:
         if not entry.get_text().strip():
+            self._trans_search_seq += 1
+            self._trans_search_btn.set_sensitive(True)
             self._trans_model_results = list(TRANSLATION_MODEL_CATALOG)
             self._rebuild_trans_model_chips()
 
     def _on_search_trans_models(self) -> None:
+        if not self._trans_search_btn.get_sensitive():
+            return
         query = self._trans_search_entry.get_text().strip()
         if not query:
+            self._trans_search_seq += 1
             self._trans_model_results = list(TRANSLATION_MODEL_CATALOG)
             self._rebuild_trans_model_chips()
             return
+        self._trans_search_seq += 1
+        seq = self._trans_search_seq
         self._trans_search_btn.set_sensitive(False)
 
         def _worker() -> None:
-            results = search_translation_models(query)
-            GLib.idle_add(self._apply_trans_search_results, results)
+            results: list[TranslationModelSpec] | None = None
+            try:
+                results = search_translation_models(query)
+            except Exception:
+                results = None
+            finally:
+                GLib.idle_add(self._apply_trans_search_results, seq, query, results)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _apply_trans_search_results(self, results: list[TranslationModelSpec]) -> bool:
+    def _apply_trans_search_results(
+        self,
+        seq: int,
+        query: str,
+        results: list[TranslationModelSpec] | None,
+    ) -> bool:
+        if seq != self._trans_search_seq:
+            return False
         self._trans_search_btn.set_sensitive(True)
-        self._trans_model_results = results
-        self._rebuild_trans_model_chips()
+        if self._trans_search_entry.get_text().strip() != query:
+            return False
+        if results is not None:
+            self._trans_model_results = results
+            self._rebuild_trans_model_chips()
         return False
+
+    def _canonical_installed_ollama_id(self, spec_id: str) -> str | None:
+        key = spec_id.lower()
+        found = self._installed_ollama_map.get(key)
+        if found is not None:
+            return found
+        if ":" not in key:
+            return self._installed_ollama_map.get(f"{key}:latest")
+        if key.endswith(":latest"):
+            return self._installed_ollama_map.get(key[:-7])
+        return None
 
     def _rebuild_trans_model_chips(self) -> None:
         while True:
@@ -613,8 +766,8 @@ class SettingsPage(Gtk.ScrolledWindow):
                 break
             self._trans_models_flow.remove(child)
         for spec in self._trans_model_results[:8]:
-            installed = spec.id.lower() in self._installed_ollama_ids
-            if installed:
+            canonical_id = self._canonical_installed_ollama_id(spec.id)
+            if canonical_id is not None:
                 text = f"✓ {spec.label} ({_('Installed')})"
             else:
                 text = f"↓ {spec.label} ({spec.size_label})"
@@ -623,10 +776,10 @@ class SettingsPage(Gtk.ScrolledWindow):
             btn.set_focus_on_click(False)
             btn.set_tooltip_text(f"{spec.id}\n{spec.description}")
             btn.set_sensitive(self._installing_model_id is None)
-            if installed:
+            if canonical_id is not None:
                 btn.connect(
                     "clicked",
-                    lambda _b, mid=spec.id: self._emit("ai_helper", f"ollama:{mid}"),
+                    lambda _b, hid=canonical_id: self._emit("ai_helper", hid),
                 )
             else:
                 btn.connect("clicked", lambda _b, s=spec: self._start_trans_install(s))
@@ -685,7 +838,9 @@ class SettingsPage(Gtk.ScrolledWindow):
             self._trans_error_lbl.set_visible(True)
         else:
             self._trans_error_lbl.set_visible(False)
-            if self._on_refresh_ai_helpers is not None:
+            if self._ai_helpers_loading:
+                self._pending_ai_refresh = True
+            elif self._on_refresh_ai_helpers is not None:
                 self._on_refresh_ai_helpers()
         self._rebuild_trans_model_chips()
         return False
