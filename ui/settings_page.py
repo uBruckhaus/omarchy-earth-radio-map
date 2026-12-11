@@ -13,6 +13,7 @@ from gi.repository import GLib, Gtk
 from radio.ask_ai import (
     FAVORITES_CONSENT_HINT,
     SERVER_FAVORITES_NOTE,
+    AskRunner,
     can_share_favorites,
     destination,
     favorites_consent_text,
@@ -24,8 +25,12 @@ from radio.i18n import SUPPORTED_LANGUAGES, _, language_name, system_language
 from radio.map_skins import MAP_SKINS
 from radio.translation_models import (
     TRANSLATION_MODEL_CATALOG,
+    TranslationAdvisorAction,
+    TranslationAdvisorAnswer,
     TranslationModelPullProgress,
     TranslationModelSpec,
+    build_translation_advisor_prompt,
+    parse_translation_advisor_answer,
     pull_ollama_translation_model,
     search_translation_models,
 )
@@ -79,6 +84,7 @@ class SettingsPage(Gtk.Box):
         self._selected_category = "window"
         self._ai_helper_ids: list[str] = [""]
         self._ai_helper_sig: tuple[tuple[str, ...], tuple[str, ...]] | None = None
+        self._ai_ready_helpers: list[dict[str, Any]] = []
         self._active_helper: dict[str, Any] | None = None
         self._ai_helpers_loading = False
         self._pending_ai_refresh = False
@@ -92,6 +98,16 @@ class SettingsPage(Gtk.Box):
         self._progress_lock = threading.Lock()
         self._latest_progress: tuple[str, TranslationModelPullProgress] | None = None
         self._progress_idle_pending = False
+        self._trans_ask_runner = AskRunner()
+        self._trans_ask_seq = 0
+        self._trans_ask_busy = False
+        self._trans_ask_running = False
+        self._trans_ask_cancelling = False
+        self._trans_ask_open = False
+        self._trans_ask_thread: threading.Thread | None = None
+        self._ai_enabled_setting: Any = settings.get("ai_enabled")
+        self._ai_typed_only: bool = bool(settings.get("ai_typed_only"))
+        self._settings_lang = str(settings.get("language") or "auto")
 
         # Header row: [← Back · ⌫]  SETTINGS
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -465,7 +481,66 @@ class SettingsPage(Gtk.Box):
         self._trans_search_btn.set_tooltip_text(_("Send query to huggingface.co to find GGUF models"))
         self._trans_search_btn.connect("clicked", lambda _b: self._on_search_trans_models(online=True))
         trans_search_row.append(self._trans_search_btn)
+
+        self._trans_ask_btn = Gtk.Button(label=_("Ask AI"))
+        self._trans_ask_btn.add_css_class("erm-btn")
+        self._trans_ask_btn.set_focus_on_click(False)
+        self._trans_ask_btn.set_visible(False)
+        self._trans_ask_btn.set_tooltip_text(_("Ask your installed AI helper to recommend and install a translation model"))
+        self._trans_ask_btn.connect("clicked", lambda _b: self._toggle_trans_ask())
+        trans_search_row.append(self._trans_ask_btn)
         card_models.append(trans_search_row)
+
+        # Inline Ask AI model advisor (shown only when an AI helper is ready and user opens it)
+        self._trans_ask_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self._trans_ask_box.set_visible(False)
+
+        self._trans_ask_dest_lbl = Gtk.Label(label="")
+        self._trans_ask_dest_lbl.set_use_markup(False)
+        self._trans_ask_dest_lbl.add_css_class("erm-station-meta")
+        self._trans_ask_dest_lbl.set_wrap(True)
+        self._trans_ask_dest_lbl.set_xalign(0.0)
+        self._trans_ask_box.append(self._trans_ask_dest_lbl)
+
+        ask_input_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._trans_ask_entry = Gtk.Entry()
+        self._trans_ask_entry.set_hexpand(True)
+        self._trans_ask_entry.set_max_length(240)
+        self._trans_ask_entry.set_placeholder_text(_("Ask for faster, smaller, or language-specific models…"))
+        guard_text_field(self._trans_ask_entry)
+        self._trans_ask_entry.connect("activate", lambda _e: self._on_submit_trans_ask())
+        ask_input_row.append(self._trans_ask_entry)
+
+        self._trans_ask_submit_btn = Gtk.Button(label=_("Ask"))
+        self._trans_ask_submit_btn.add_css_class("erm-btn")
+        self._trans_ask_submit_btn.set_focus_on_click(False)
+        self._trans_ask_submit_btn.connect("clicked", lambda _b: self._on_submit_trans_ask())
+        ask_input_row.append(self._trans_ask_submit_btn)
+
+        self._trans_ask_cancel_btn = Gtk.Button(label=_("Cancel"))
+        self._trans_ask_cancel_btn.add_css_class("erm-btn")
+        self._trans_ask_cancel_btn.set_focus_on_click(False)
+        self._trans_ask_cancel_btn.set_visible(False)
+        self._trans_ask_cancel_btn.connect("clicked", lambda _b: self._on_cancel_trans_ask())
+        ask_input_row.append(self._trans_ask_cancel_btn)
+        self._trans_ask_box.append(ask_input_row)
+
+        self._trans_ask_answer_lbl = Gtk.Label(label="")
+        self._trans_ask_answer_lbl.set_use_markup(False)
+        self._trans_ask_answer_lbl.set_wrap(True)
+        self._trans_ask_answer_lbl.set_selectable(True)
+        self._trans_ask_answer_lbl.set_xalign(0.0)
+        self._trans_ask_answer_lbl.set_visible(False)
+        self._trans_ask_box.append(self._trans_ask_answer_lbl)
+
+        self._trans_ask_actions_flow = Gtk.FlowBox()
+        self._trans_ask_actions_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self._trans_ask_actions_flow.set_row_spacing(6)
+        self._trans_ask_actions_flow.set_column_spacing(8)
+        self._trans_ask_actions_flow.set_homogeneous(False)
+        self._trans_ask_actions_flow.set_visible(False)
+        self._trans_ask_box.append(self._trans_ask_actions_flow)
+        card_models.append(self._trans_ask_box)
 
         self._trans_models_flow = Gtk.FlowBox()
         self._trans_models_flow.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -611,9 +686,13 @@ class SettingsPage(Gtk.Box):
             new_sig = self._active_helper.get("id") if isinstance(self._active_helper, dict) else None
             if prev_sig != new_sig:
                 self._ai_fav_confirm_box.set_visible(False)
+            self._ai_enabled_setting = ai_enabled
+            self._ai_typed_only = bool(typed_only)
             mode = _ai_mode_from_setting(ai_enabled)
             if mode in self._ai_mode_ids:
                 self._ai_mode_dd.set_selected(self._ai_mode_ids.index(mode))
+            if ai_enabled is False and self._trans_ask_busy:
+                self._on_cancel_trans_ask()
 
             ids: list[str] = [""]
             labels: list[str] = [_("Automatic")]
@@ -693,11 +772,17 @@ class SettingsPage(Gtk.Box):
                 ollama_map.setdefault(key, hid)
                 if key.endswith(":latest"):
                     ollama_map.setdefault(key[:-7], hid)
+            self._ai_ready_helpers = [
+                h
+                for h in selectable_helpers(helpers)
+                if h.get("installed") is True and h.get("ready", h.get("signed_in")) is True
+            ]
             self._installed_ollama_map = ollama_map
             if not loading:
                 # Expire optimistic markers once a fresh inventory finishes; keep only those
                 # not eligible for the capped helper list if they were just installed in this pass.
                 self._session_installed_models.intersection_update(ollama_map.keys())
+            self._update_trans_ask_ui()
             self._rebuild_trans_model_chips()
         finally:
             self._ready = True
@@ -863,6 +948,177 @@ class SettingsPage(Gtk.Box):
     def _cancel_trans_install(self) -> None:
         if self._install_cancel is not None:
             self._install_cancel.set()
+
+    def shutdown(self) -> None:
+        """Cancel any active advisor or model pull worker and wait briefly for cleanup."""
+        if self._install_cancel is not None:
+            self._install_cancel.set()
+        self._trans_ask_seq += 1
+        if self._trans_ask_running:
+            self._trans_ask_runner.cancel()
+        worker = self._trans_ask_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=1.5)
+        self._trans_ask_thread = None
+        self._trans_ask_busy = False
+        self._trans_ask_running = False
+        self._trans_ask_cancelling = False
+        self._trans_ask_runner.release()
+
+    def _toggle_trans_ask(self) -> None:
+        if self._ai_enabled_setting is False:
+            self._trans_ask_open = False
+            self._update_trans_ask_ui()
+            return
+        self._trans_ask_open = not self._trans_ask_open
+        if not self._trans_ask_open and self._trans_ask_busy:
+            self._on_cancel_trans_ask()
+        self._update_trans_ask_ui()
+
+    def _update_trans_ask_ui(self) -> None:
+        allowed = self._ai_enabled_setting is not False and bool(self._ai_ready_helpers)
+        self._trans_ask_btn.set_visible(allowed)
+        if not allowed:
+            self._trans_ask_open = False
+        self._trans_ask_box.set_visible(allowed and self._trans_ask_open)
+        helper = self._active_helper
+        if helper is not None:
+            self._trans_ask_dest_lbl.set_text(
+                " ".join(
+                    (
+                        _("Ask AI sends your question to {0}.").format(destination(helper)),
+                        forwarding_warning(helper),
+                    )
+                )
+            )
+        else:
+            self._trans_ask_dest_lbl.set_text(
+                _("Your configured AI helper is not available right now. Choose an available helper above to continue.")
+            )
+        can_ask = allowed and helper is not None and not self._trans_ask_busy and not self._trans_ask_cancelling
+        self._trans_ask_entry.set_sensitive(can_ask)
+        self._trans_ask_submit_btn.set_visible(not (self._trans_ask_busy or self._trans_ask_cancelling))
+        self._trans_ask_submit_btn.set_sensitive(can_ask)
+        self._trans_ask_cancel_btn.set_visible(self._trans_ask_busy or self._trans_ask_cancelling)
+        self._trans_ask_cancel_btn.set_sensitive(not self._trans_ask_cancelling)
+        self._trans_ask_cancel_btn.set_label(_("Cancelling…") if self._trans_ask_cancelling else _("Cancel"))
+
+    def _on_cancel_trans_ask(self) -> None:
+        if not self._trans_ask_busy:
+            return
+        self._trans_ask_seq += 1
+        self._trans_ask_cancelling = True
+        if self._trans_ask_running:
+            self._trans_ask_runner.cancel()
+        self._update_trans_ask_ui()
+
+    def _on_submit_trans_ask(self) -> None:
+        helper = self._active_helper
+        if (
+            self._ai_enabled_setting is False
+            or helper is None
+            or self._trans_ask_busy
+            or self._trans_ask_cancelling
+        ):
+            return
+        helper_id = str(helper.get("id") or "").strip()
+        helper_name = str(helper.get("name") or helper_id).strip()
+        if not helper_id:
+            return
+        query = self._trans_ask_entry.get_text().strip()
+        if not query:
+            query = _("Recommend and install the best local translation model for live radio captions.")
+        lang_code = system_language() if self._settings_lang == "auto" else self._settings_lang
+        prompt = build_translation_advisor_prompt(
+            query,
+            language_code=lang_code,
+        )
+        self._trans_ask_seq += 1
+        seq = self._trans_ask_seq
+        self._trans_ask_busy = True
+        self._trans_ask_running = True
+        self._trans_ask_cancelling = False
+        self._trans_ask_answer_lbl.set_text(_("Asking {0}…").format(helper_name))
+        self._trans_ask_answer_lbl.set_visible(True)
+        self._trans_ask_actions_flow.set_visible(False)
+        self._update_trans_ask_ui()
+
+        def _worker() -> None:
+            ans: TranslationAdvisorAnswer | None = None
+            err: str | None = None
+            try:
+                try:
+                    raw = self._trans_ask_runner.run(helper_id, prompt, task="ask-translation-advisor")
+                finally:
+                    # Clear before parsing so a late Cancel never calls runner.cancel() on an idle runner.
+                    self._trans_ask_running = False
+                ans = parse_translation_advisor_answer(raw, helper_name=helper_name)
+            except Exception as exc:
+                err = str(exc)
+            GLib.idle_add(self._finish_trans_ask, seq, ans, err)
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        self._trans_ask_thread = worker
+        worker.start()
+
+    def _finish_trans_ask(
+        self,
+        seq: int,
+        answer: TranslationAdvisorAnswer | None,
+        err: str | None,
+    ) -> bool:
+        self._trans_ask_busy = False
+        self._trans_ask_cancelling = False
+        self._trans_ask_thread = None
+        if seq != self._trans_ask_seq:
+            self._trans_ask_answer_lbl.set_text("")
+            self._trans_ask_answer_lbl.set_visible(False)
+            self._update_trans_ask_ui()
+            return False
+        while (child := self._trans_ask_actions_flow.get_first_child()) is not None:
+            self._trans_ask_actions_flow.remove(child)
+        if err is not None:
+            self._trans_ask_answer_lbl.set_text(err)
+            self._trans_ask_answer_lbl.set_visible(True)
+            self._trans_ask_actions_flow.set_visible(False)
+        elif answer is not None:
+            self._trans_ask_answer_lbl.set_text(answer.text)
+            self._trans_ask_answer_lbl.set_visible(bool(answer.text))
+            for action in answer.actions:
+                btn = Gtk.Button()
+                lbl = Gtk.Label(label=action.label)
+                lbl.set_use_markup(False)
+                lbl.set_ellipsize(2)
+                lbl.set_max_width_chars(32)
+                btn.set_child(lbl)
+                btn.add_css_class("erm-btn")
+                btn.set_focus_on_click(False)
+                btn.set_tooltip_text(action.value)
+                btn.connect("clicked", lambda _b, a=action: self._apply_trans_advisor_action(a))
+                self._trans_ask_actions_flow.append(btn)
+            self._trans_ask_actions_flow.set_visible(bool(answer.actions))
+        self._update_trans_ask_ui()
+        return False
+
+    def _apply_trans_advisor_action(self, action: TranslationAdvisorAction) -> None:
+        if action.action_type == "install_translation_model":
+            key = action.value.lower()
+            canonical = self._installed_ollama_map.get(key)
+            if canonical is not None:
+                self._emit("ai_helper", canonical)
+                return
+            if key in self._session_installed_models:
+                return
+            spec = next(
+                (s for s in TRANSLATION_MODEL_CATALOG if s.id.lower() == key),
+                TranslationModelSpec(
+                    id=action.value,
+                    label=action.value,
+                    description=_("Pull directly from Ollama / Hugging Face"),
+                    size_label="",
+                ),
+            )
+            self._start_trans_install(spec)
 
     def _finish_trans_install(
         self,

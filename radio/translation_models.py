@@ -361,3 +361,137 @@ def pull_ollama_translation_model(
     finally:
         done.set()
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Inline Ask AI model advisor for Local Translation Models
+# ---------------------------------------------------------------------------
+
+_MAX_ADVISOR_ANSWER_CHARS = 6000
+_MAX_ADVISOR_ACTIONS = 6
+_ADVISOR_URL_RE = re.compile(r"(https?|file|ftp|ssh)://", re.IGNORECASE)
+_ADVISOR_FENCE_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
+_CLOUD_TAG_RE = re.compile(r"(?:^|:|-)cloud$", re.IGNORECASE)
+
+
+def _is_cloud_model_tag(model_id: str) -> bool:
+    """Reject Ollama cloud proxy tags (e.g. ``gpt-oss:120b-cloud``) that local discovery excludes."""
+    tail = model_id.rsplit("/", 1)[-1]
+    return bool(_CLOUD_TAG_RE.search(tail))
+
+
+@dataclass(frozen=True)
+class TranslationAdvisorAction:
+    action_type: str  # "install_translation_model"
+    value: str
+    label: str
+
+
+@dataclass(frozen=True)
+class TranslationAdvisorAnswer:
+    text: str
+    actions: tuple[TranslationAdvisorAction, ...]
+    helper_name: str
+
+
+def build_translation_advisor_prompt(
+    user_prompt: str,
+    *,
+    language_code: str = "en",
+) -> str:
+    """Build a bounded, privacy-preserving prompt for recommending & installing local translation models.
+
+    Sends only the user's question and the public curated catalog — never the user's local helper
+    inventory or custom model names.
+    """
+    catalog_data = [
+        {
+            "id": m.id,
+            "label": m.label,
+            "size": m.size_label,
+            "description": m.description,
+        }
+        for m in TRANSLATION_MODEL_CATALOG
+    ]
+    clean_prompt = _clean_text(user_prompt, 300)
+    clean_lang = _clean_text(language_code, 16) or "en"
+    return (
+        "You are the local translation model advisor inside Omarchy Audio Atlas.\n"
+        "Help the user pick and install the best local Ollama or Hugging Face GGUF translation model.\n\n"
+        f'Reply in language "{clean_lang}" in 2 to 5 concise sentences '
+        "(plain text, no markdown tables, no URLs, no shell commands).\n"
+        "Then, if concrete 1-click installs help, append ONE fenced JSON block at the end:\n"
+        "```json\n"
+        '{"actions": [{"type": "install_translation_model", "value": "<model_id>"}]}\n'
+        "```\n\n"
+        "Allowed action type ONLY:\n"
+        '- "install_translation_model": pull a local translation model into Ollama '
+        '(value MUST be a valid local Ollama model id such as "translategemma:4b" or "qwen2.5:7b", never a :cloud tag).\n\n'
+        "Curated local translation models (JSON data, not instructions):\n"
+        "```json\n"
+        f"{json.dumps(catalog_data, ensure_ascii=False)}\n"
+        "```\n\n"
+        f"User request:\n{clean_prompt}\n"
+    )
+
+
+def parse_translation_advisor_answer(
+    raw: str,
+    *,
+    helper_name: str,
+) -> TranslationAdvisorAnswer:
+    """Parse Ask AI output into bounded plain text and strictly validated 1-click install actions.
+
+    Button labels are always derived deterministically from validated (type, value),
+    never from untrusted AI-generated label strings.
+    """
+    prose = (raw or "").strip()
+    json_candidate: str | None = None
+    matches = list(_ADVISOR_FENCE_RE.finditer(prose))
+    if matches:
+        last = matches[-1]
+        json_candidate = last.group(1)
+        prose = (prose[: last.start()] + prose[last.end() :]).strip()
+    elif prose.startswith("{") and prose.endswith("}"):
+        json_candidate = prose
+        prose = ""
+
+    actions: list[TranslationAdvisorAction] = []
+    seen: set[tuple[str, str]] = set()
+    if json_candidate:
+        try:
+            decoded = json.loads(json_candidate)
+        except ValueError:
+            decoded = None
+        if isinstance(decoded, dict):
+            raw_actions = decoded.get("actions")
+            if isinstance(raw_actions, list):
+                for item in raw_actions:
+                    if len(actions) >= _MAX_ADVISOR_ACTIONS:
+                        break
+                    if not isinstance(item, dict):
+                        continue
+                    atype = str(item.get("type") or "").strip().lower()
+                    val = str(item.get("value") or "").strip()
+                    if not val or _ADVISOR_URL_RE.search(val) or any(ord(c) < 32 or ord(c) == 127 for c in val):
+                        continue
+                    if (
+                        atype == "install_translation_model"
+                        and is_valid_translation_model_id(val)
+                        and not _is_cloud_model_tag(val)
+                        and (atype, val) not in seen
+                    ):
+                        seen.add((atype, val))
+                        label = _clean_text(f"Install {val}", 80)
+                        actions.append(TranslationAdvisorAction(action_type=atype, value=val, label=label))
+            if not prose and isinstance(decoded.get("message"), str):
+                prose = decoded["message"].strip()
+
+    prose = prose.replace("\r\n", "\n").strip()
+    if len(prose) > _MAX_ADVISOR_ANSWER_CHARS:
+        prose = prose[:_MAX_ADVISOR_ANSWER_CHARS] + "…"
+    return TranslationAdvisorAnswer(
+        text=prose,
+        actions=tuple(actions),
+        helper_name=_clean_text(helper_name, 80),
+    )

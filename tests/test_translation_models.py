@@ -14,7 +14,9 @@ from radio.ask_ai import _is_safe_path_dir, effective_helper_env, helper_states
 from radio.translation_models import (
     TRANSLATION_MODEL_CATALOG,
     TranslationModelPullProgress,
+    build_translation_advisor_prompt,
     is_valid_translation_model_id,
+    parse_translation_advisor_answer,
     pull_ollama_translation_model,
     search_translation_models,
 )
@@ -311,6 +313,95 @@ class SettingsLayoutTests(unittest.TestCase):
         self.assertNotIn("translategemma:4b", sp._session_installed_models)
         sp._finish_trans_install("translategemma:4b", None, cancelled=False)
         self.assertIn("translategemma:4b", sp._session_installed_models)
+
+    def test_translation_advisor_validates_actions_and_derives_labels(self) -> None:
+        prompt = build_translation_advisor_prompt(
+            "Best Japanese to German model\x00",
+            language_code="de",
+        )
+        self.assertNotIn("\x00", prompt)
+        self.assertIn("translategemma:4b", prompt)
+        self.assertNotIn("ready_helpers", prompt)
+
+        raw = """Use TranslateGemma 4B for fast local captions.
+```json
+{
+  "actions": [
+    {"type": "install_translation_model", "value": "translategemma:4b", "label": "<b>Spoofed</b>"},
+    {"type": "install_translation_model", "value": "gpt-oss:120b-cloud"},
+    {"type": "select_helper", "value": "ollama:qwen2.5:7b"},
+    {"type": "install_translation_model", "value": "../evil"},
+    {"type": "install_translation_model", "value": "https://evil.example/m"},
+    {"type": "run_shell", "value": "rm -rf /"}
+  ]
+}
+```"""
+        ans = parse_translation_advisor_answer(raw, helper_name="Pi")
+        self.assertEqual(ans.text, "Use TranslateGemma 4B for fast local captions.")
+        self.assertEqual(len(ans.actions), 1)
+        self.assertEqual(ans.actions[0].action_type, "install_translation_model")
+        self.assertEqual(ans.actions[0].value, "translategemma:4b")
+        self.assertEqual(ans.actions[0].label, "Install translategemma:4b")
+
+    def test_advisor_respects_ai_off_and_passes_task_keyword(self) -> None:
+        try:
+            import gi
+
+            gi.require_version("Gtk", "4.0")
+            from gi.repository import Gtk
+
+            if not Gtk.init_check():
+                self.skipTest("No display available for GTK4 test")
+        except Exception as exc:
+            self.skipTest(f"GTK4 unavailable: {exc}")
+
+        from ui.settings_page import SettingsPage
+
+        sp = SettingsPage(
+            settings={"ai_enabled": False},
+            on_back=lambda: None,
+            on_change=lambda _k, _v: None,
+            on_refresh_catalog=lambda: None,
+        )
+        ready_helper = {"id": "ollama:qwen2.5:7b", "name": "Ollama · qwen2.5:7b", "installed": True, "signed_in": True}
+        offline_helper = {"id": "claude", "name": "Claude", "installed": True, "signed_in": False}
+        sp.set_ai_state(
+            helpers=[ready_helper, offline_helper],
+            loading=False,
+            ai_enabled=False,
+            current_helper="",
+            token_hint=True,
+            active_helper=ready_helper,
+        )
+        # Only truly ready helpers kept, and Ask AI Off hides advisor button
+        self.assertEqual([h["id"] for h in sp._ai_ready_helpers], ["ollama:qwen2.5:7b"])
+        self.assertFalse(sp._trans_ask_btn.get_visible())
+
+        # Enable Ask AI -> button visible; verify submit calls runner.run with task keyword
+        sp.set_ai_state(
+            helpers=[ready_helper, offline_helper],
+            loading=False,
+            ai_enabled=True,
+            current_helper="",
+            token_hint=True,
+            active_helper=ready_helper,
+        )
+        self.assertTrue(sp._trans_ask_btn.get_visible())
+        calls: list[tuple[str, str, str]] = []
+        done = threading.Event()
+
+        def fake_run(helper_id: str, prompt: str, *, task: str, **_kw) -> str:
+            calls.append((helper_id, prompt, task))
+            done.set()
+            return "Use translategemma:4b."
+
+        sp._trans_ask_runner.run = fake_run  # type: ignore[method-assign]
+        sp._on_submit_trans_ask()
+        self.assertTrue(done.wait(timeout=3.0))
+        sp.shutdown()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "ollama:qwen2.5:7b")
+        self.assertEqual(calls[0][2], "ask-translation-advisor")
 
 
 if __name__ == "__main__":

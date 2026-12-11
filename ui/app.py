@@ -3268,6 +3268,8 @@ class EarthRadioApp(Gtk.Application):
             worker.join(timeout=1.5)
         self._ask_worker_thread = None
         self._ask_cancelling = False
+        if self._settings_page is not None:
+            self._settings_page.shutdown()
         self._ask_runner.release()
 
     def _run_ai_topic_search(self, action: TopicSearchAction) -> None:
