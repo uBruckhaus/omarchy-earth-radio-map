@@ -4,7 +4,7 @@ var SUPPORTED = ["en", "de", "fr", "es", "it", "pt", "nl", "pl"];
 
 var STRINGS = {
   en: {
-    tip: "Earth Radio Map — Click to open · Right-click to play/pause · Middle-click for settings",
+    tip: "Omarchy Audio Atlas — Click to open · Right-click to play/pause · Middle-click for settings",
     playing: "Playing: {0}",
     connecting: "Connecting: {0}",
     error: "Stream unavailable: {0}",
@@ -13,7 +13,7 @@ var STRINGS = {
     days: "Mon,Tue,Wed,Thu,Fri,Sat,Sun"
   },
   de: {
-    tip: "Earth Radio Map — Klicken zum Öffnen · Rechtsklick für Wiedergabe/Pause · Mittelklick für Einstellungen",
+    tip: "Omarchy Audio Atlas — Klicken zum Öffnen · Rechtsklick für Wiedergabe/Pause · Mittelklick für Einstellungen",
     playing: "Wiedergabe: {0}",
     connecting: "Verbinde: {0}",
     error: "Stream nicht erreichbar: {0}",
@@ -22,7 +22,7 @@ var STRINGS = {
     days: "Mo,Di,Mi,Do,Fr,Sa,So"
   },
   fr: {
-    tip: "Earth Radio Map — Cliquer pour ouvrir · Clic droit : lecture/pause · Clic milieu : paramètres",
+    tip: "Omarchy Audio Atlas — Cliquer pour ouvrir · Clic droit : lecture/pause · Clic milieu : paramètres",
     playing: "Lecture : {0}",
     connecting: "Connexion : {0}",
     error: "Flux indisponible : {0}",
@@ -31,7 +31,7 @@ var STRINGS = {
     days: "lun.,mar.,mer.,jeu.,ven.,sam.,dim."
   },
   es: {
-    tip: "Earth Radio Map — Clic para abrir · Clic derecho: reproducir/pausar · Clic central: ajustes",
+    tip: "Omarchy Audio Atlas — Clic para abrir · Clic derecho: reproducir/pausar · Clic central: ajustes",
     playing: "Reproduciendo: {0}",
     connecting: "Conectando: {0}",
     error: "Emisión no disponible: {0}",
@@ -40,7 +40,7 @@ var STRINGS = {
     days: "lun,mar,mié,jue,vie,sáb,dom"
   },
   it: {
-    tip: "Earth Radio Map — Clicca per aprire · Clic destro: riproduci/pausa · Clic centrale: impostazioni",
+    tip: "Omarchy Audio Atlas — Clicca per aprire · Clic destro: riproduci/pausa · Clic centrale: impostazioni",
     playing: "In riproduzione: {0}",
     connecting: "Connessione: {0}",
     error: "Streaming non disponibile: {0}",
@@ -49,7 +49,7 @@ var STRINGS = {
     days: "lun,mar,mer,gio,ven,sab,dom"
   },
   pt: {
-    tip: "Earth Radio Map — Clique para abrir · Botão direito: tocar/pausar · Clique do meio: definições",
+    tip: "Omarchy Audio Atlas — Clique para abrir · Botão direito: tocar/pausar · Clique do meio: definições",
     playing: "Tocando: {0}",
     connecting: "Conectando: {0}",
     error: "Transmissão indisponível: {0}",
@@ -58,7 +58,7 @@ var STRINGS = {
     days: "seg,ter,qua,qui,sex,sáb,dom"
   },
   nl: {
-    tip: "Earth Radio Map — Klik om te openen · Rechtsklik: afspelen/pauzeren · Middelklik: instellingen",
+    tip: "Omarchy Audio Atlas — Klik om te openen · Rechtsklik: afspelen/pauzeren · Middelklik: instellingen",
     playing: "Speelt af: {0}",
     connecting: "Verbinden: {0}",
     error: "Stream niet beschikbaar: {0}",
@@ -67,7 +67,7 @@ var STRINGS = {
     days: "ma,di,wo,do,vr,za,zo"
   },
   pl: {
-    tip: "Earth Radio Map — Kliknij: otwórz · PPM: odtwarzaj/pauza · ŚPM: ustawienia",
+    tip: "Omarchy Audio Atlas — Kliknij: otwórz · PPM: odtwarzaj/pauza · ŚPM: ustawienia",
     playing: "Odtwarzanie: {0}",
     connecting: "Łączenie: {0}",
     error: "Strumień niedostępny: {0}",

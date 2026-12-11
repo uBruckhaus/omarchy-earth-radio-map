@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "id": "ubruckhaus.earth-radio-map",
-  "name": "Earth Radio Map",
-  "version": "0.7.15",
+  "name": "Omarchy Audio Atlas",
+  "version": "0.7.16",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
-  "description": "Live internet radio from around the world on an animated 3D Earth and OpenStreetMap continent maps. New: programme guides for 205 stations (ARD, Dlf, BBC, ORF, NPO, SR, ABC, NPR …) with signed list updates; scheduled starts that also run while the app is closed, the bar icon shows the next one; Ask AI finds programmes and schedules starts, with or without an AI helper. Also favorites, songs heard, sleep timer, scan, MPRIS keys and Topic Search on demand.",
+  "description": "Live world radio and on-demand topic & podcast search on an interactive 3D Earth Atlas and OpenStreetMap continent maps (formerly Earth Radio Map). Features programme guides for 205 public stations with signed updates, background scheduled starts with live bar status, Ask AI programme & schedule finder, favorites, songs heard, sleep timer, scan mode, MPRIS media keys, and 8 languages — pure Python + QML.",
   "kinds": ["bar-widget"],
   "keepLoaded": false,
   "entryPoints": { "barWidget": "BarWidget.qml" },
   "barWidget": {
-    "displayName": "Earth Radio Map",
-    "description": "Open Earth Radio Map or toggle radio playback",
+    "displayName": "Omarchy Audio Atlas",
+    "description": "Open Omarchy Audio Atlas or toggle radio playback",
     "category": "Media",
     "allowMultiple": false,
     "defaultSection": "right"

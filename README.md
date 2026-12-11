@@ -1,8 +1,10 @@
-# Earth Radio Map
+# Omarchy Audio Atlas
 
-![Earth Radio Map: 3D Earth Atlas, continent maps, Topic Search and Ask AI](preview.png)
+![Omarchy Audio Atlas: 3D Earth Atlas, continent maps, Topic Search and Ask AI](preview.png)
 
-An Omarchy desktop plugin based on **Maprisma Radio** that lets you explore live internet radio stations across the planet on both an **animated 3D Earth Atlas** and **interactive OpenStreetMap continent tabs** with smooth scroll-zooming, country borders, and switchable map skins.
+**World Radio, On-Demand Topic & Podcast Search, Programme Guides & Ask AI on an interactive 3D Earth Atlas** — formerly *Earth Radio Map*, companion Omarchy shell plugin to **Maprisma Audio Atlas** (pure Python + QML for effortless Omarchy plugin installation).
+
+Explore thousands of live internet radio stations across the planet on both an **animated 3D Earth Atlas** and **interactive OpenStreetMap continent tabs** with smooth scroll-zooming, country borders, switchable map skins, 205 station programme guides, background scheduled starts, and on-demand podcast & topic search.
 
 ## Features
 
