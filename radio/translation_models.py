@@ -105,13 +105,14 @@ class TranslationModelPullProgress:
 
 def is_valid_translation_model_id(model_id: str) -> bool:
     """Validate an Ollama library name (``model[:tag]`` or ``namespace/model[:tag]``)
-    or Hugging Face GGUF reference (``hf.co/owner/repo[:quant]``).
+    or Hugging Face GGUF reference (``hf.co/owner/repo[:quant]``), capped at 128 chars
+    (matching ``plugin_ai``'s helper ID limit).
 
     Explicitly rejects arbitrary third-party registries (e.g. ``evil.com/model`` or
     ``localhost:5000/model``).
     """
     trimmed = (model_id or "").strip()
-    if not trimmed or len(trimmed) > 160 or ".." in trimmed:
+    if not trimmed or len(trimmed) > 128 or ".." in trimmed:
         return False
     return bool(
         _OLLAMA_SIMPLE_RE.match(trimmed)
@@ -249,9 +250,12 @@ def pull_ollama_translation_model(
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     done = threading.Event()
     deadline = time.monotonic() + max(1.0, float(max_duration))
+    sock_lock = threading.Lock()
+    active_sock: list[socket.socket | None] = [None]
 
     def _close_sock() -> None:
-        sock = conn.sock
+        with sock_lock:
+            sock = active_sock[0] or conn.sock
         if sock is None:
             return
         try:
@@ -269,9 +273,9 @@ def pull_ollama_translation_model(
                 _close_sock()
                 return
             if isinstance(cancel, threading.Event):
-                cancel.wait(0.25)
+                cancel.wait(0.1)
             else:
-                done.wait(0.25)
+                done.wait(0.1)
 
     watcher = threading.Thread(target=_watch_cancel, daemon=True)
     watcher.start()
@@ -279,8 +283,12 @@ def pull_ollama_translation_model(
         if _is_cancelled():
             raise RuntimeError("Install cancelled.")
         conn.connect()
+        with sock_lock:
+            active_sock[0] = conn.sock
         if peer_checker is not None:
             peer_checker(conn.sock, port)
+        if _is_cancelled():
+            raise RuntimeError("Install cancelled.")
         payload = json.dumps({"name": clean_id, "stream": True}).encode("utf-8")
         conn.request(
             "POST",

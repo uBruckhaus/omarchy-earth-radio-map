@@ -346,17 +346,25 @@ _MAX_PATH_BYTES = 8192
 
 
 def _is_safe_path_dir(path: str, uid: int) -> bool:
-    """True when ``path`` is an existing directory owned by ``uid`` or root and not group/world writable."""
-    try:
-        st = os.stat(path)
-    except OSError:
+    """True when ``path`` and every ancestor component from ``/`` down is a real directory
+    (no symlinks), owned by ``uid`` or root, and not group- or world-writable."""
+    norm = os.path.normpath(path)
+    if not norm.startswith("/"):
         return False
-    if not stat.S_ISDIR(st.st_mode):
-        return False
-    if st.st_uid not in (uid, 0):
-        return False
-    if (st.st_mode & 0o022) != 0:
-        return False
+    parts = [p for p in norm.split("/") if p]
+    cur = "/"
+    for part in parts:
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if not stat.S_ISDIR(st.st_mode):
+            return False
+        if st.st_uid not in (uid, 0):
+            return False
+        if (st.st_mode & 0o022) != 0:
+            return False
     return True
 
 

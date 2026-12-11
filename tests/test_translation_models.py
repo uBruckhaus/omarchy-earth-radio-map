@@ -20,9 +20,17 @@ from radio.translation_models import (
 )
 
 
+def _safe_temp_parent() -> str | None:
+    """Return a non-world-writable parent dir for tests that exercise strict ancestor PATH checks."""
+    for cand in (os.environ.get("XDG_RUNTIME_DIR"), os.path.expanduser("~/.cache")):
+        if cand and os.path.isdir(cand):
+            return cand
+    return None
+
+
 class EnvironmentDHelperDiscoveryTests(unittest.TestCase):
     def test_effective_helper_env_reads_environment_d_and_discovers_pi_and_agy(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=_safe_temp_parent()) as tmp:
             root = Path(tmp)
             ai_bin = root / "ai-bin"
             ai_bin.mkdir()
@@ -59,11 +67,19 @@ class EnvironmentDHelperDiscoveryTests(unittest.TestCase):
             self.assertTrue(by_id["agy"]["installed"])
 
     def test_effective_helper_env_rejects_writable_conf_and_writable_dir(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=_safe_temp_parent()) as tmp:
             root = Path(tmp)
             bad_dir = root / "world-writable"
             bad_dir.mkdir()
             bad_dir.chmod(0o777)
+
+            # Safe-looking 0755 bin under a world-writable parent must also be rejected
+            untrusted_parent = root / "untrusted-parent"
+            untrusted_parent.mkdir()
+            nested_bin = untrusted_parent / "bin"
+            nested_bin.mkdir()
+            nested_bin.chmod(0o755)
+            untrusted_parent.chmod(0o777)
 
             good_dir = root / "safe-bin"
             good_dir.mkdir()
@@ -72,11 +88,12 @@ class EnvironmentDHelperDiscoveryTests(unittest.TestCase):
             env_dir = root / ".config" / "environment.d"
             env_dir.mkdir(parents=True)
             conf = env_dir / "10-test.conf"
-            conf.write_text(f"PATH={bad_dir}:{good_dir}:$PATH\n", encoding="utf-8")
+            conf.write_text(f"PATH={bad_dir}:{nested_bin}:{good_dir}:$PATH\n", encoding="utf-8")
             conf.chmod(0o644)
 
             eff = effective_helper_env({"HOME": str(root), "PATH": "/usr/bin"}, home=str(root))
             self.assertNotIn(str(bad_dir), eff["PATH"])
+            self.assertNotIn(str(nested_bin), eff["PATH"])
             self.assertIn(str(good_dir), eff["PATH"])
 
             # Group/world-writable .conf is ignored completely
@@ -181,6 +198,55 @@ class TranslationModelsTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "before completion"):
                 pull_ollama_translation_model("translategemma:4b", ollama_port=port)
         finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_pull_ollama_cancel_interrupts_stalled_close_delimited_response(self) -> None:
+        import time
+
+        started = threading.Event()
+        release = threading.Event()
+
+        class StalledHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Connection", "close")
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.end_headers()
+                self.wfile.write(b'{"status":"pulling manifest"}\n')
+                self.wfile.flush()
+                started.set()
+                release.wait(10.0)
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), StalledHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cancel = threading.Event()
+        try:
+            def _cancel_soon() -> None:
+                started.wait(3.0)
+                cancel.set()
+
+            threading.Thread(target=_cancel_soon, daemon=True).start()
+            t0 = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                pull_ollama_translation_model(
+                    "translategemma:4b",
+                    ollama_port=port,
+                    cancel=cancel,
+                    timeout=10.0,
+                )
+            self.assertLess(time.monotonic() - t0, 3.0)
+        finally:
+            release.set()
             server.shutdown()
             server.server_close()
 

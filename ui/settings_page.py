@@ -83,10 +83,14 @@ class SettingsPage(Gtk.Box):
         self._ai_helpers_loading = False
         self._pending_ai_refresh = False
         self._installed_ollama_map: dict[str, str] = {}
+        self._session_installed_models: set[str] = set()
         self._trans_model_results: list[TranslationModelSpec] = list(TRANSLATION_MODEL_CATALOG)
         self._trans_search_seq = 0
         self._installing_model_id: str | None = None
         self._install_cancel: threading.Event | None = None
+        self._progress_lock = threading.Lock()
+        self._latest_progress: tuple[str, TranslationModelPullProgress] | None = None
+        self._progress_idle_pending = False
 
         # Header row: [← Back · ⌫]  SETTINGS
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -445,19 +449,20 @@ class SettingsPage(Gtk.Box):
         trans_search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._trans_search_entry = Gtk.Entry()
         self._trans_search_entry.set_hexpand(True)
-        self._trans_search_entry.set_max_length(160)
+        self._trans_search_entry.set_max_length(128)
         self._trans_search_entry.set_placeholder_text(
-            _("Search e.g. translategemma, qwen2.5, gemma3, or Hugging Face GGUF…")
+            _("Filter local models or enter an Ollama / hf.co tag…")
         )
         guard_text_field(self._trans_search_entry)
-        self._trans_search_entry.connect("activate", lambda _e: self._on_search_trans_models())
+        self._trans_search_entry.connect("activate", lambda _e: self._on_search_trans_models(online=False))
         self._trans_search_entry.connect("changed", self._on_trans_search_changed)
         trans_search_row.append(self._trans_search_entry)
 
-        self._trans_search_btn = Gtk.Button(label=_("Search"))
+        self._trans_search_btn = Gtk.Button(label=_("Search Hugging Face"))
         self._trans_search_btn.add_css_class("erm-btn")
         self._trans_search_btn.set_focus_on_click(False)
-        self._trans_search_btn.connect("clicked", lambda _b: self._on_search_trans_models())
+        self._trans_search_btn.set_tooltip_text(_("Send query to huggingface.co to find GGUF models"))
+        self._trans_search_btn.connect("clicked", lambda _b: self._on_search_trans_models(online=True))
         trans_search_row.append(self._trans_search_btn)
         card_models.append(trans_search_row)
 
@@ -702,20 +707,21 @@ class SettingsPage(Gtk.Box):
         return False
 
     def _on_trans_search_changed(self, entry: Gtk.Entry) -> None:
-        if not entry.get_text().strip():
+        query = entry.get_text().strip()
+        self._trans_search_seq += 1
+        self._trans_search_btn.set_sensitive(True)
+        self._trans_model_results = search_translation_models(query, include_huggingface=False)
+        self._rebuild_trans_model_chips()
+
+    def _on_search_trans_models(self, *, online: bool = False) -> None:
+        query = self._trans_search_entry.get_text().strip()
+        if not query or not online:
             self._trans_search_seq += 1
             self._trans_search_btn.set_sensitive(True)
-            self._trans_model_results = list(TRANSLATION_MODEL_CATALOG)
+            self._trans_model_results = search_translation_models(query, include_huggingface=False)
             self._rebuild_trans_model_chips()
-
-    def _on_search_trans_models(self) -> None:
-        if not self._trans_search_btn.get_sensitive():
             return
-        query = self._trans_search_entry.get_text().strip()
-        if not query:
-            self._trans_search_seq += 1
-            self._trans_model_results = list(TRANSLATION_MODEL_CATALOG)
-            self._rebuild_trans_model_chips()
+        if not self._trans_search_btn.get_sensitive():
             return
         self._trans_search_seq += 1
         seq = self._trans_search_seq
@@ -724,7 +730,7 @@ class SettingsPage(Gtk.Box):
         def _worker() -> None:
             results: list[TranslationModelSpec] | None = None
             try:
-                results = search_translation_models(query)
+                results = search_translation_models(query, include_huggingface=True)
             except Exception:
                 results = None
             finally:
@@ -767,21 +773,27 @@ class SettingsPage(Gtk.Box):
             self._trans_models_flow.remove(child)
         for spec in self._trans_model_results[:8]:
             canonical_id = self._canonical_installed_ollama_id(spec.id)
-            if canonical_id is not None:
+            installed = canonical_id is not None or spec.id.lower() in self._session_installed_models
+            if installed:
                 text = f"✓ {spec.label} ({_('Installed')})"
             else:
                 text = f"↓ {spec.label} ({spec.size_label})"
-            btn = Gtk.Button(label=text)
+            btn = Gtk.Button()
+            lbl = Gtk.Label(label=text)
+            lbl.set_use_markup(False)
+            lbl.set_ellipsize(2)  # Pango.EllipsizeMode.END
+            lbl.set_max_width_chars(32)
+            btn.set_child(lbl)
             btn.add_css_class("erm-btn")
             btn.set_focus_on_click(False)
             btn.set_tooltip_text(f"{spec.id}\n{spec.description}")
-            btn.set_sensitive(self._installing_model_id is None)
+            btn.set_sensitive(self._installing_model_id is None and (not installed or canonical_id is not None))
             if canonical_id is not None:
                 btn.connect(
                     "clicked",
                     lambda _b, hid=canonical_id: self._emit("ai_helper", hid),
                 )
-            else:
+            elif not installed:
                 btn.connect("clicked", lambda _b, s=spec: self._start_trans_install(s))
             self._trans_models_flow.append(btn)
 
@@ -798,7 +810,14 @@ class SettingsPage(Gtk.Box):
         self._rebuild_trans_model_chips()
 
         def _on_progress(prog: TranslationModelPullProgress) -> None:
-            GLib.idle_add(self._update_trans_progress, spec.id, prog)
+            schedule = False
+            with self._progress_lock:
+                self._latest_progress = (spec.id, prog)
+                if not self._progress_idle_pending:
+                    self._progress_idle_pending = True
+                    schedule = True
+            if schedule:
+                GLib.idle_add(self._flush_trans_progress)
 
         def _worker() -> None:
             err: str | None = None
@@ -815,7 +834,13 @@ class SettingsPage(Gtk.Box):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _update_trans_progress(self, model_id: str, prog: TranslationModelPullProgress) -> bool:
+    def _flush_trans_progress(self) -> bool:
+        with self._progress_lock:
+            item = self._latest_progress
+            self._progress_idle_pending = False
+        if item is None:
+            return False
+        model_id, prog = item
         if self._installing_model_id != model_id:
             return False
         self._trans_progress_lbl.set_text(f"{model_id} · {prog.status}")
@@ -837,6 +862,7 @@ class SettingsPage(Gtk.Box):
             self._trans_error_lbl.set_text(error)
             self._trans_error_lbl.set_visible(True)
         else:
+            self._session_installed_models.add(model_id.lower())
             self._trans_error_lbl.set_visible(False)
             if self._ai_helpers_loading:
                 self._pending_ai_refresh = True
