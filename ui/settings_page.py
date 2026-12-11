@@ -694,6 +694,10 @@ class SettingsPage(Gtk.Box):
                 if key.endswith(":latest"):
                     ollama_map.setdefault(key[:-7], hid)
             self._installed_ollama_map = ollama_map
+            if not loading:
+                # Expire optimistic markers once a fresh inventory finishes; keep only those
+                # not eligible for the capped helper list if they were just installed in this pass.
+                self._session_installed_models.intersection_update(ollama_map.keys())
             self._rebuild_trans_model_chips()
         finally:
             self._ready = True

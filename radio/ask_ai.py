@@ -462,7 +462,7 @@ def effective_helper_env(
                         continue
                     candidates = [seg]
                 for d in candidates:
-                    if not d or not d.startswith("/") or _ENV_CTRL_RE.search(d):
+                    if not d or not d.startswith("/") or ":" in d or _ENV_CTRL_RE.search(d):
                         continue
                     if d in seen:
                         continue
@@ -477,9 +477,9 @@ def effective_helper_env(
                     next_segments.append(d)
                     total_bytes += add_bytes
             if next_segments:
-                # Keep existing system PATH segments first so infrastructure commands
-                # (mise, prlimit, systemctl) never resolve from recovered directories first.
-                ordered = [d for d in base_segments if d in seen] + [d for d in next_segments if d not in base_set]
+                # Always keep inherited system PATH segments first so infrastructure commands
+                # (mise, prlimit, systemctl) never disappear or resolve from recovered dirs first.
+                ordered = list(base_segments) + [d for d in next_segments if d not in base_set]
                 current_segments = ordered[:_MAX_PATH_SEGMENTS]
                 changed = True
 

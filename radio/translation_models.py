@@ -306,6 +306,10 @@ def pull_ollama_translation_model(
             if lines_seen >= _MAX_PULL_LINES or total_bytes >= _MAX_PULL_TOTAL_BYTES:
                 raise RuntimeError("Ollama pull exceeded response limit.")
             raw_line = resp.readline(_MAX_PULL_LINE_BYTES + 1)
+            if _is_cancelled():
+                raise RuntimeError("Install cancelled.")
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Ollama pull timed out.")
             if not raw_line:
                 break
             lines_seen += 1
