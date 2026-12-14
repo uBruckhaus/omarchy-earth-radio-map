@@ -416,7 +416,7 @@ def build_translation_advisor_prompt(
     clean_prompt = _clean_text(user_prompt, 300)
     clean_lang = _clean_text(language_code, 16) or "en"
     return (
-        "You are the local translation model advisor inside Omarchy Audio Atlas.\n"
+        "You are the local translation model advisor inside Audio Atlas.\n"
         "Help the user pick and install the best local Ollama or Hugging Face GGUF translation model.\n\n"
         f'Reply in language "{clean_lang}" in 2 to 5 concise sentences '
         "(plain text, no markdown tables, no URLs, no shell commands).\n"

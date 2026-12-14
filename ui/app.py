@@ -408,7 +408,7 @@ class EarthRadioApp(Gtk.Application):
 
     def _build_window(self) -> None:
         win = Gtk.ApplicationWindow(application=self)
-        win.set_title("Omarchy Audio Atlas")
+        win.set_title("Audio Atlas")
         win.set_decorated(False)
         win.add_css_class("erm-window")
         w, h = self.settings_store.get("window_size", [1260, 780])
@@ -428,7 +428,7 @@ class EarthRadioApp(Gtk.Application):
         logo = Gtk.Label(label="󰖟")
         logo.add_css_class("erm-title")
         brand.append(logo)
-        title_lbl = Gtk.Label(label="Omarchy Audio Atlas")
+        title_lbl = Gtk.Label(label="Audio Atlas")
         title_lbl.add_css_class("erm-title")
         brand.append(title_lbl)
         topbar.append(brand)

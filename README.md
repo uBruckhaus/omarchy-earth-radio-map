@@ -1,6 +1,6 @@
-# Omarchy Audio Atlas
+# Audio Atlas
 
-![Omarchy Audio Atlas: 3D Earth Atlas, continent maps, Topic Search and Ask AI](preview.png)
+![Audio Atlas: 3D Earth Atlas, continent maps, Topic Search and Ask AI](preview.png)
 
 **World Radio, On-Demand Topic & Podcast Search, Programme Guides & Ask AI on an interactive 3D Earth Atlas** — formerly *Earth Radio Map*, companion Omarchy shell plugin to **Maprisma Audio Atlas** (pure Python + QML for effortless Omarchy plugin installation).
 
