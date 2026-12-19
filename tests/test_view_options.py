@@ -169,42 +169,51 @@ class TestViewOptionsGtk(unittest.TestCase):
     def test_start_small_view_and_expand(self) -> None:
         app = self._build_app(start_small_view=True)
         self.assertTrue(app._small_view)
-        self.assertFalse(app._tabs_scroll.get_visible())
-        self.assertFalse(app._cat_scroll.get_visible())
-        self.assertFalse(app._center_overlay.get_visible())
-        self.assertTrue(app._favorites_panel.get_visible())
-        self.assertFalse(app._station_drawer.get_visible())
+        self.assertFalse(app._nav_rail.get_visible())
+        self.assertTrue(app._small_header.get_visible())
+        self.assertFalse(app._explore_header.get_visible())
+        self.assertTrue(app._center_overlay.get_visible())
+        self.assertEqual(app._main_stack.get_visible_child_name(), "library")
+        self.assertFalse(app._right_stack.get_visible())
         self.assertTrue(app._now_bar.get_visible())
 
         # Switch to Stations inside small view
         app._toggle_station_drawer()
-        self.assertFalse(app._favorites_panel.get_visible())
-        self.assertTrue(app._station_drawer.get_visible())
+        self.assertEqual(app._small_tab, "stations")
+        self.assertEqual(app._main_stack.get_visible_child_name(), "list")
+        self.assertTrue(app._explore_header.get_visible())
         self.assertTrue(app._search_entry.get_visible())
+        self.assertFalse(app._mode_bar.get_visible())
+
+        # Switch to Up Next queue inside small view
+        app._open_queue_panel()
+        self.assertEqual(app._small_tab, "queue")
+        self.assertFalse(app._center_overlay.get_visible())
+        self.assertTrue(app._right_stack.get_visible())
+        self.assertEqual(app._right_stack.get_visible_child_name(), "queue")
 
         # Expand to full view
         app._toggle_small_view()
         self.assertFalse(app._small_view)
-        self.assertTrue(app._tabs_scroll.get_visible())
+        self.assertTrue(app._nav_rail.get_visible())
+        self.assertFalse(app._small_header.get_visible())
         self.assertTrue(app._center_overlay.get_visible())
         self.assertIn("Settings › Window & Interface", app._small_view_btn.get_tooltip_text() or "")
 
-    def test_hide_map_hud_and_toolbar_tooltips_and_focus_restore(self) -> None:
+    def test_explore_mode_list_toggle_and_focus_restore(self) -> None:
         app = self._build_app(start_small_view=False, hide_map=False)
         self.assertTrue(app._center_overlay.get_visible())
-        self.assertIn("Settings › Window & Interface", app._hud_hide_map_btn.get_tooltip_text() or "")
-        self.assertIn("Settings › Window & Interface", app._map_toggle_btn.get_tooltip_text() or "")
+        self.assertEqual(app._main_stack.get_visible_child_name(), "geo")
 
-        # Clicking HUD hide-map hides the center map column and persists hide_map
-        app._hud_hide_map_btn.emit("clicked")
+        # Switching to List mode hides the map column and persists hide_map
+        app._mode_buttons["list"].emit("clicked")
         self.assertTrue(app.settings_store.get("hide_map"))
-        self.assertFalse(app._center_overlay.get_visible())
-        self.assertIn("Settings › Window & Interface", app._map_toggle_btn.get_tooltip_text() or "")
+        self.assertEqual(app._main_stack.get_visible_child_name(), "list")
 
-        # Clicking toolbar map toggle shows the map column again
-        app._map_toggle_btn.emit("clicked")
+        # Switching back to 3D Globe restores the map
+        app._mode_buttons["atlas"].emit("clicked")
         self.assertFalse(app.settings_store.get("hide_map"))
-        self.assertTrue(app._center_overlay.get_visible())
+        self.assertEqual(app._main_stack.get_visible_child_name(), "geo")
 
         # Explicit "Show on map" (_focus_station) reveals the map even from small view + hide_map
         app._toggle_hide_map()
@@ -214,7 +223,7 @@ class TestViewOptionsGtk(unittest.TestCase):
         app._focus_station(_station("s1", "Deutschlandfunk"))
         self.assertFalse(app._small_view)
         self.assertFalse(app._is_map_hidden())
-        self.assertTrue(app._center_overlay.get_visible())
+        self.assertEqual(app._main_stack.get_visible_child_name(), "geo")
 
 
 if __name__ == "__main__":

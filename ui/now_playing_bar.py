@@ -100,6 +100,9 @@ class NowPlayingBar(Gtk.Box):
         on_seek: Callable[[float], None] | None = None,
         on_seek_relative: Callable[[float], None] | None = None,
         on_ask_ai: Callable[[], None] | None = None,
+        on_open_queue: Callable[[], None] | None = None,
+        on_prev_episode: Callable[[], None] | None = None,
+        on_next_episode: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("erm-now-bar")
@@ -112,6 +115,15 @@ class NowPlayingBar(Gtk.Box):
         self._on_seek = on_seek
         self._on_seek_relative = on_seek_relative
         self._on_ask_ai = on_ask_ai
+        self._on_open_queue = on_open_queue
+        self._on_prev = on_prev
+        self._on_next = on_next
+        self._on_prev_episode = on_prev_episode
+        self._on_next_episode = on_next_episode
+        self._is_on_demand = False
+        self._can_prev_episode = False
+        self._can_next_episode = False
+        self._queue_count = 0
         self._ai_enabled = False
         self._syncing_volume = False
         self._is_muted = False
@@ -255,15 +267,14 @@ class NowPlayingBar(Gtk.Box):
             ai_btn.set_visible(False)
             ai_btn.connect("clicked", lambda _b: on_ask_ai())
             self._ask_ai_btn = ai_btn
-            controls.append(ai_btn)
 
         self._prev_btn: Gtk.Button | None = None
-        if on_prev is not None:
+        if on_prev is not None or on_prev_episode is not None:
             prev_btn = Gtk.Button(label="⏮")
             prev_btn.add_css_class("erm-icon-btn")
             prev_btn.set_focus_on_click(False)
             prev_btn.set_tooltip_text(_("Previous station ([)"))
-            prev_btn.connect("clicked", lambda _b: on_prev())
+            prev_btn.connect("clicked", lambda _b: self._handle_prev_click())
             self._prev_btn = prev_btn
             controls.append(prev_btn)
 
@@ -277,12 +288,12 @@ class NowPlayingBar(Gtk.Box):
         controls.append(self._play_btn)
 
         self._next_btn: Gtk.Button | None = None
-        if on_next is not None:
+        if on_next is not None or on_next_episode is not None:
             next_btn = Gtk.Button(label="⏭")
             next_btn.add_css_class("erm-icon-btn")
             next_btn.set_focus_on_click(False)
             next_btn.set_tooltip_text(_("Next station (])"))
-            next_btn.connect("clicked", lambda _b: on_next())
+            next_btn.connect("clicked", lambda _b: self._handle_next_click())
             self._next_btn = next_btn
             controls.append(next_btn)
 
@@ -293,19 +304,37 @@ class NowPlayingBar(Gtk.Box):
         self._stop_btn.connect("clicked", lambda _b: on_stop())
         controls.append(self._stop_btn)
 
-        self._surprise_btn = Gtk.Button(label=_("Surprise me"))
-        self._surprise_btn.add_css_class("erm-btn")
-        self._surprise_btn.set_focus_on_click(False)
-        self._surprise_btn.set_tooltip_text(_("Tune to a random station (R)"))
-        self._surprise_btn.connect("clicked", lambda _b: on_surprise())
-        controls.append(self._surprise_btn)
+        # Direct Up Next button with live count badge
+        self._queue_btn: Gtk.Button | None = None
+        self._queue_badge: Gtk.Label | None = None
+        if on_open_queue is not None:
+            q_wrap = Gtk.Overlay()
+            q_btn = Gtk.Button(label="≡")
+            q_btn.add_css_class("erm-icon-btn")
+            q_btn.set_focus_on_click(False)
+            q_btn.set_tooltip_text(_("Up Next"))
+            q_btn.connect("clicked", lambda _b: on_open_queue())
+            q_wrap.set_child(q_btn)
+            q_badge = Gtk.Label(label="")
+            q_badge.add_css_class("erm-count-badge")
+            q_badge.set_halign(Gtk.Align.END)
+            q_badge.set_valign(Gtk.Align.START)
+            q_badge.set_can_target(False)
+            q_badge.set_visible(False)
+            q_wrap.add_overlay(q_badge)
+            self._queue_btn = q_btn
+            self._queue_badge = q_badge
+            controls.append(q_wrap)
 
+        # Active-state pills (hidden unless scan or sleep timer is running)
         self._scan_btn: Gtk.Button | None = None
         if on_toggle_scan is not None:
             scan_btn = Gtk.Button(label=_("Scan"))
             scan_btn.add_css_class("erm-btn")
+            scan_btn.add_css_class("active")
             scan_btn.set_focus_on_click(False)
-            scan_btn.set_tooltip_text(_("Auto-scan stations every 12s (X)"))
+            scan_btn.set_tooltip_text(_("Stop scan mode"))
+            scan_btn.set_visible(False)
             scan_btn.connect("clicked", lambda _b: on_toggle_scan())
             self._scan_btn = scan_btn
             controls.append(scan_btn)
@@ -316,6 +345,7 @@ class NowPlayingBar(Gtk.Box):
             sleep_btn.add_css_class("erm-icon-btn")
             sleep_btn.set_focus_on_click(False)
             sleep_btn.set_tooltip_text(_("Sleep timer (T)"))
+            sleep_btn.set_visible(False)
             sleep_pop = Gtk.Popover()
             sp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             sp_box.set_margin_top(6)
@@ -337,6 +367,66 @@ class NowPlayingBar(Gtk.Box):
             sleep_btn.set_popover(sleep_pop)
             self._sleep_btn = sleep_btn
             controls.append(sleep_btn)
+
+        # Keep reference for backwards-compatible surprise button access
+        self._surprise_btn = Gtk.Button(label=_("Surprise me"))
+        self._surprise_btn.add_css_class("erm-btn")
+        self._surprise_btn.set_focus_on_click(False)
+        self._surprise_btn.set_tooltip_text(_("Tune to a random station (R)"))
+        self._surprise_btn.connect("clicked", lambda _b: on_surprise())
+
+        # Overflow "More (⋯)" popover consolidating secondary actions
+        more_btn = Gtk.MenuButton(label="⋯")
+        more_btn.add_css_class("erm-icon-btn")
+        more_btn.set_focus_on_click(False)
+        more_btn.set_tooltip_text(_("More controls"))
+        more_pop = Gtk.Popover()
+        mp_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        mp_box.set_margin_top(6)
+        mp_box.set_margin_bottom(6)
+        mp_box.set_margin_start(6)
+        mp_box.set_margin_end(6)
+
+        if self._ask_ai_btn is not None:
+            ai_pop_btn = Gtk.Button(label=f"✨ {_('Ask AI about what\'s playing')}")
+            ai_pop_btn.add_css_class("erm-btn")
+            ai_pop_btn.set_focus_on_click(False)
+            ai_pop_btn.set_visible(False)
+            ai_pop_btn.connect("clicked", lambda _b, p=more_pop: (p.popdown(), on_ask_ai()))
+            self._ask_ai_btn = ai_pop_btn
+            mp_box.append(ai_pop_btn)
+
+        surp_pop_btn = Gtk.Button(label=f"🎲 {_('Surprise me')} (R)")
+        surp_pop_btn.add_css_class("erm-btn")
+        surp_pop_btn.set_focus_on_click(False)
+        surp_pop_btn.connect("clicked", lambda _b, p=more_pop: (p.popdown(), on_surprise()))
+        mp_box.append(surp_pop_btn)
+
+        if on_toggle_scan is not None:
+            scan_pop_btn = Gtk.Button(label=f"📡 {_('Scan')} (X)")
+            scan_pop_btn.add_css_class("erm-btn")
+            scan_pop_btn.set_focus_on_click(False)
+            scan_pop_btn.connect("clicked", lambda _b, p=more_pop: (p.popdown(), on_toggle_scan()))
+            mp_box.append(scan_pop_btn)
+
+        if on_set_sleep_timer is not None:
+            mp_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+            sl_hdr = Gtk.Label(label=_("SLEEP TIMER"))
+            sl_hdr.add_css_class("erm-section-title")
+            sl_hdr.set_xalign(0.0)
+            mp_box.append(sl_hdr)
+            for mins in (0, 15, 30, 60, 90):
+                lbl = _("Off") if mins == 0 else _("{0} min").format(mins)
+                b = Gtk.Button(label=lbl)
+                b.add_css_class("erm-btn")
+                b.set_focus_on_click(False)
+                b.connect("clicked", lambda _b, m=mins, p=more_pop: (p.popdown(), on_set_sleep_timer(m)))
+                mp_box.append(b)
+
+        more_pop.set_child(mp_box)
+        more_btn.set_popover(more_pop)
+        self._more_btn = more_btn
+        controls.append(more_btn)
 
         main_row.append(controls)
 
@@ -395,6 +485,52 @@ class NowPlayingBar(Gtk.Box):
     def _handle_copy_click(self) -> None:
         if self._has_station and self._on_copy_track is not None:
             self._on_copy_track()
+
+    def _handle_prev_click(self) -> None:
+        if self._is_on_demand:
+            if self._can_prev_episode and self._on_prev_episode is not None:
+                self._on_prev_episode()
+        elif self._on_prev is not None:
+            self._on_prev()
+
+    def _handle_next_click(self) -> None:
+        if self._is_on_demand:
+            if self._can_next_episode and self._on_next_episode is not None:
+                self._on_next_episode()
+        elif self._on_next is not None:
+            self._on_next()
+
+    def set_queue_count(self, count: int) -> None:
+        self._queue_count = max(0, int(count))
+        if self._queue_badge is not None:
+            self._queue_badge.set_text(str(self._queue_count) if self._queue_count > 0 else "")
+            self._queue_badge.set_visible(self._queue_count > 0)
+        if self._queue_btn is not None:
+            if self._queue_count > 0:
+                self._queue_btn.add_css_class("active")
+            else:
+                self._queue_btn.remove_css_class("active")
+
+    def set_episode_nav(self, *, can_prev: bool, can_next: bool) -> None:
+        self._can_prev_episode = bool(can_prev)
+        self._can_next_episode = bool(can_next)
+        self._sync_prev_next()
+
+    def _sync_prev_next(self) -> None:
+        if self._prev_btn is not None:
+            if self._is_on_demand:
+                self._prev_btn.set_sensitive(self._can_prev_episode)
+                self._prev_btn.set_tooltip_text(_("Previous queued episode"))
+            else:
+                self._prev_btn.set_sensitive(True)
+                self._prev_btn.set_tooltip_text(_("Previous station ([)"))
+        if self._next_btn is not None:
+            if self._is_on_demand:
+                self._next_btn.set_sensitive(self._can_next_episode)
+                self._next_btn.set_tooltip_text(_("Next queued episode"))
+            else:
+                self._next_btn.set_sensitive(True)
+                self._next_btn.set_tooltip_text(_("Next station (])"))
 
     def _on_scale_changed(self, scale: Gtk.Scale) -> None:
         if self._syncing_volume:
@@ -461,12 +597,15 @@ class NowPlayingBar(Gtk.Box):
             m, s = divmod(seconds, 60)
             self._sleep_btn.set_label(f"🌙 {m}:{s:02d}")
             self._sleep_btn.add_css_class("active")
+            self._sleep_btn.set_visible(True)
         else:
             self._sleep_btn.set_label("🌙")
             self._sleep_btn.remove_css_class("active")
+            self._sleep_btn.set_visible(False)
 
     def open_sleep_popover(self) -> None:
         if self._sleep_btn is not None:
+            self._sleep_btn.set_visible(True)
             pop = self._sleep_btn.get_popover()
             if pop is not None:
                 if pop.get_visible():
@@ -479,6 +618,7 @@ class NowPlayingBar(Gtk.Box):
             return
         self._scan_active = bool(active)
         self._scan_seconds = int(seconds_left)
+        self._scan_btn.set_visible(self._scan_active)
         if active:
             self._scan_btn.add_css_class("active")
         else:
@@ -498,6 +638,8 @@ class NowPlayingBar(Gtk.Box):
     def update(self, snap: PlaybackSnapshot, *, is_favorite: bool) -> None:
         st = snap.station
         self._has_station = st is not None
+        self._is_on_demand = bool(snap.is_on_demand)
+        self._sync_prev_next()
         if self._ask_ai_btn is not None:
             self._ask_ai_btn.set_visible(self._ai_enabled and self._has_station)
         self._is_error = snap.status == "error"

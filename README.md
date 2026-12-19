@@ -8,15 +8,20 @@ Explore thousands of live internet radio stations across the planet on both an *
 
 ## Features
 
-- **Animated 3D Earth Atlas (`Ctrl+1`)**: Interactive orthographic 3D globe with real-time UTC **Day/Night solar terminator** & twilight glow, atmospheric rim glow, drag momentum inertia, idle auto-rotation, smooth cubic ease-out fly-to animation, spatial station clusters, and pulsing active broadcast beacons.
-- **Interactive OpenStreetMap World & Continent Tabs (`Ctrl+2`–`Ctrl+8`)**: Dedicated tabs for **World**, **Europe**, **North America**, **South America**, **Asia**, **Africa**, and **Oceania** (wrapping cleanly across the ±180° antimeridian) on a GPU-accelerated GTK 4 slippy-tile engine.
+- **Responsive Navigation Rail & Workspace Shell (`v0.8.0`)**: Clean left sidebar switching between **Explore** (`Ctrl+1`), **Library** (`Ctrl+2`), **Topics** (`Ctrl+3`), **Schedule** (`Ctrl+4`), and **Ask AI** (`Ctrl+0`, when enabled), with bottom links for **Mini-player**, **Shortcuts (`?`)**, **Settings**, and **Hide window**. Automatically collapses to an icon-only rail on narrow windows (`<960px`).
+- **Explore Radio (`Ctrl+1`) — 3D Globe, 2D Map & List Modes**:
+  - Contextual Explore toolbar with a **3D Globe / 2D Map / List** switcher, **Region** dropdown (**World, Europe, North America, South America, Asia, Africa, Oceania**, wrapping cleanly across ±180°), global **Search**, **Surprise me**, **Station Drawer** toggle, and a **Map options** popover (skin, borders, auto-rotate, live Day/Night terminator). Genre filter chips appear only inside Explore.
+  - **Non-Interrupting Beacon Preview Card**: Clicking a station beacon opens a floating preview card (plain-text labels, **Play**, **Favorite**, station menu, **Close**) without cutting off what you're listening to. Click the same beacon again or press **Play** to tune in.
+- **Animated 3D Earth Atlas**: Interactive orthographic 3D globe with real-time UTC **Day/Night solar terminator** & twilight glow, atmospheric rim glow, drag momentum inertia, idle auto-rotation, smooth cubic ease-out fly-to animation, spatial station clusters, and pulsing active broadcast beacons.
+- **Interactive OpenStreetMap World & Continent Maps**: Dedicated presets for **World**, **Europe**, **North America**, **South America**, **Asia**, **Africa**, and **Oceania** on a GPU-accelerated GTK 4 slippy-tile engine.
 - **Switchable Map Skins**: Switch instantly between **Dark**, **Light** (Esri dark/light gray canvas with labels), **Standard OSM**, **Satellite**, **Hybrid** (Satellite + labels), and **Terrain**. No API key needed. Skins also adapt the 3D Atlas palette. On HiDPI screens satellite imagery loads one zoom level deeper for sharp pictures.
-- **Country Borders Overlay**: Crisp vector country borders from Natural Earth (public domain) rendered over every map skin with a one-click **Borders** toggle.
-- **Modular Topic Search (`Ctrl+9`) & On-Demand Playback**:
+- **Country Borders Overlay**: Crisp vector country borders from Natural Earth (public domain) rendered over every map skin with a **Borders** toggle inside **Map options** (or `B`).
+- **Modular Topic Search (`Ctrl+3`) & Dedicated Up Next Queue**:
   - Search national & international public radio stories and podcasts by topic across **ARD Audiothek** (GraphQL), curated official RSS feeds (**Deutschlandfunk, Dlf Kultur, Dlf Nova, ORF Ö1, SRF, BBC World Service, NPR, Radio France, CBC**), and **iTunes Podcast Search** — zero API keys required.
   - Filter by **Language** (`All`, `DE`, `EN`, `FR`), **Broadcaster**, and **Sort** (`Relevance` / `Newest`), with 10-minute query cache, 15-minute RSS feed cache, partial-error / geo-block banners, and quick-topic suggestion chips.
-  - **On-Demand Seek Bar** (`−15s` / `+15s`, scrubbable timeline, `mm:ss / mm:ss`, `● ON DEMAND` badge) that automatically appears for on-demand episodes and hides for live radio, plus a persistent **Queue** tab (`Favorites | Recent | Songs | Queue`) with automatic playback advance at episode end.
-- **Scheduled starts (`󰅐` in the top bar)**:
+  - **On-Demand Seek Bar** (`−15s` / `+15s`, scrubbable timeline, `mm:ss / mm:ss`, `● ON DEMAND` badge) that automatically appears for on-demand episodes and hides for live radio.
+  - **Dedicated `Up Next` Queue Panel**: Open from the count-badged queue button in the bottom player bar (available on every workspace). Supports **Play**, **↑ / ↓** reordering, **Remove**, **Clear** with a 7-second **Undo** bar, and automatic advance at episode end. Prev/Next buttons step cleanly within Up Next when playing on-demand audio without jumping to live radio.
+- **Scheduled starts (`Schedule`, `Ctrl+4`)**:
   - One station menu everywhere (Favorites, Recent, station list and search results; the `⋯` button or a right-click): **Play**, **Programme…**, **Schedule start…**, **Show on map**, **Open website**, **Copy stream URL**, **Add to / Remove from favorites**, and for favorites **Move up / down**, **Rename…** and **Set group…**.
   - **Schedule start…** opens an editor: station (prefilled, or picked from favorites, recent and the whole directory), **Once / Daily / Weekdays / Weekends / Weekly** (day chips), date and time, **Stop after** (15 min … 3 h or a custom 1–720 min, with the 10-second fade of the sleep timer) and an optional label, with a live “Starts Wed 3 Dec, 07:00 — in 18 h 25 min” line and a warning when another start falls into the same minute.
   - The **Schedule** page (also `earth-radio-map-toggle --page schedule`) lists every start under Today / Tomorrow / Later / Off & past with repeat and stop badges, an on/off switch, Edit and Delete (with Undo), plus **Pause all**.
@@ -34,10 +39,10 @@ Explore thousands of live internet radio stations across the planet on both an *
   - Public **Radio Browser** directory with DNS mirror discovery, failover, 24-hour local cache, 29 built-in starter stations, and live remote search augmentation.
   - 15 curated genre categories (`News`, `Jazz`, `Rock`, `Pop`, `Classical`, `Electronic`, `Chill & Lo-Fi`, `Hip-Hop & Soul`, `Blues`, `Metal`, `Folk & Country`, `World & Latin`, `Talk & Culture`, `Sports`), plus station sorting (**Popular**, **Bitrate**, **A–Z**, **Nearest**) and **HD** (≥128 kbps) / exact **GPS** filters.
   - Hardened `mpv` JSON IPC audio player with ICY song titles, live codec/bitrate display, **MPRIS2 / D-Bus** media controls (`org.mpris.MediaPlayer2.EarthRadioMap` for media keys, lock screen, and `playerctl`), **Sleep Timer** (`T`) with gentle 10-second fade-out, automatic reconnect with exponential backoff, and background playback when the window is hidden.
-  - **Favorites, Recently Played & Songs I Heard** sidebar (`Favorites | Recent | Songs`) with **Mood Collections/Groups** filter chips, direct GTK 4 **drag-and-drop** reordering, quick-play slots `1`–`9` (top row & numpad), custom nicknames, **Add Custom Stream**, **M3U / PLS / JSON** playlist import/export, one-click **Maprisma Radio** favorites import, and heard song discovery with MusicBrainz/YouTube Music/Spotify lookup & CSV export.
-  - Transport bar with live 5-bar **mini equalizer**, **Car-Radio Scan Mode** (`X`, 12-second preview skipping failed streams), **Previous / Next** station surfing, connecting spinner, explicit **Retry** on stream error, click-to-copy active song title (`C`), mouse-wheel volume adjustment, and smart **Surprise me** (`R`).
-  - Three resizable columns (favorites · map · station list): drag the dividers to resize, widths are remembered. Hide or show the side columns with `‹` / `›` in their headers or `★` / `☰` in the top bar. Hide or show the center map column from the top-right map HUD button, the `🗺` toolbar button, or **Settings › Window & Interface → Hide map column**.
-  - **Compact small view**: switch between full view and a compact mini-player (Favorites/Stations list + Now Playing bar without the map, view tabs, or genre bar) with `⤡` / `⤢` in the top bar, or make it the startup default in **Settings › Window & Interface → Start in small view**.
+  - **Library (`Ctrl+2`) — Favorites, Recently Played & Songs I Heard** (`Favorites | Recent | Songs`) with **Mood Collections/Groups** filter chips, direct GTK 4 **drag-and-drop** reordering, quick-play slots `1`–`9` (top row & numpad), custom nicknames, **Add Custom Stream**, **M3U / PLS / JSON** playlist import/export, one-click **Maprisma Radio** favorites import, and heard song discovery with MusicBrainz/YouTube Music/Spotify lookup & CSV export.
+  - **Persistent Transport Bar** (stays visible across every workspace, including **Settings** and **Schedule**): live 5-bar **mini equalizer**, media-aware **Previous / Next** (steps stations on live radio or queued episodes on-demand), direct **Up Next** button with live count badge, **More (`⋯`)** overflow menu consolidating **Ask AI**, **Surprise me**, **Car-Radio Scan Mode** (`X`, 12s preview skipping failed streams), and **Sleep Timer** (`T`, gentle 10s fade-out; active pills show only while running), connecting spinner, explicit **Retry** on stream error, click-to-copy active song title (`C`), and mouse-wheel volume adjustment.
+  - **Resizable Right Panel & Active Filter Strip**: Toggle the optional right-hand **Stations** drawer or **Up Next** queue panel (`×` in header, toolbar `☰`, or queue badge button) and drag the divider to resize (width remembered). Active filters show as a summary strip with one-click **Reset** (clearing search, genre, HD, and GPS filters).
+  - **Compact Mini-player Mode**: Switch between the full shell and a compact mini-player (**Favorites | Stations | Up Next** + persistent Now Playing bar) with **Mini-player** / **Full view**, or make it the startup default in **Settings › Window & Interface → Start in small view**.
   - Live Omarchy bar widget: turns theme green while playing, accent while connecting, and red on error; while a scheduled start is waiting it turns theme yellow when idle and shows a small dot, and its tooltip adds “Next: {station} · {Wed 07:00}”; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
 
 ## Languages and settings
@@ -48,26 +53,28 @@ Built-in support for 8 languages (**English, Deutsch, Français, Español, Itali
 
 | Key | Action |
 | :--- | :--- |
-| `/` or `Ctrl+F` | Focus global search |
+| `/` or `Ctrl+F` | Focus search in the active workspace |
 | `Space` | Play / Pause |
 | `S` | Stop playback |
 | `M` | Mute / Unmute |
-| `[` / `P` and `]` / `N` | Previous / Next station |
+| `[` / `P` and `]` / `N` | Previous / Next station or queued episode |
 | `R` | Surprise me (random station) |
 | `F` | Favorite active station |
 | `C` | Copy current song title / station |
 | `X` | Toggle Car-Radio Scan Mode (12s preview) |
-| `T` | Cycle Sleep Timer (15 / 30 / 60 / 90m / Off) |
+| `T` | Open Sleep Timer (15 / 30 / 60 / 90m / Off) |
 | `1`–`9` | Play favorite slot 1–9 (including Numpad) |
-| `Ctrl+1`–`Ctrl+8` | Switch Atlas 3D / World / Continent tabs |
-| `Ctrl+9` | Open Topic Search tab |
-| `Ctrl+0` | Open Ask AI tab (when enabled) |
+| `Ctrl+1` | Open Explore (3D Globe / 2D Map / List) |
+| `Ctrl+2` | Open Library (Favorites / Recent / Songs) |
+| `Ctrl+3` | Open Topic Search |
+| `Ctrl+4` | Open Schedule |
+| `Ctrl+0` | Open Ask AI (when enabled) |
 | `B` | Toggle country borders (2D map) |
 | `0` / `Home` | Reset map or globe view |
 | `Arrow keys` | Rotate globe, pan map, or seek ±15s (on-demand) |
 | `+` / `-` | Zoom in / out |
 | `?` | Show keyboard shortcuts sheet |
-| `Esc` | Clear input / close settings / clear cluster / hide window |
+| `Esc` | Clear input → close Settings/Schedule → dismiss preview card → close right panel → clear cluster/search → hide window |
 | `F12` | Save window screenshot to `~/Pictures/Earth Radio Map` |
 | `Ctrl+Q` | Stop playback and quit |
 

@@ -236,6 +236,116 @@ class ThemeManager:
             color: {accent_fg};
             border-color: {accent};
         }}
+        .erm-nav-rail {{
+            background-color: {surface};
+            border-right: 1px solid {border};
+            padding: 8px 6px;
+        }}
+        .erm-nav-btn,
+        menubutton.erm-nav-btn > button {{
+            background-color: transparent;
+            color: {text_control};
+            border: 1px solid transparent;
+            border-radius: {r_ctrl}px;
+            padding: 7px 10px;
+            font-size: 12.5px;
+            font-weight: 600;
+            min-height: 34px;
+        }}
+        .erm-nav-btn:hover,
+        menubutton.erm-nav-btn > button:hover {{
+            background-color: {surface_alt};
+            color: {fg};
+        }}
+        .erm-nav-btn.active,
+        menubutton.erm-nav-btn > button:checked {{
+            background-color: {accent};
+            color: {accent_fg};
+        }}
+        menubutton.erm-nav-btn,
+        menubutton.erm-icon-btn {{
+            background-color: transparent;
+            border: none;
+            padding: 0px;
+        }}
+        menubutton.erm-icon-btn > button {{
+            background-color: transparent;
+            color: {text_control};
+            border: 1px solid transparent;
+            border-radius: {r_ctrl}px;
+            min-width: 30px;
+            min-height: 30px;
+            padding: 2px 6px;
+        }}
+        menubutton.erm-icon-btn > button:hover {{
+            background-color: {surface_alt};
+            color: {fg};
+        }}
+        .erm-explore-bar {{
+            background-color: {surface};
+            border-bottom: 1px solid {border};
+            padding: 7px 12px;
+        }}
+        .erm-mode-bar {{
+            background-color: {bg};
+            border: 1px solid {border};
+            border-radius: {r_ctrl}px;
+            padding: 2px;
+        }}
+        .erm-mode-btn {{
+            background-color: transparent;
+            color: {text_control};
+            border: none;
+            border-radius: {r_small}px;
+            padding: 4px 10px;
+            font-size: 12px;
+            font-weight: 600;
+            min-height: 26px;
+        }}
+        .erm-mode-btn:hover {{
+            background-color: {surface_alt};
+            color: {fg};
+        }}
+        .erm-mode-btn.active {{
+            background-color: {accent};
+            color: {accent_fg};
+        }}
+        .erm-preview-card {{
+            background-color: {hud_bg};
+            border: 1px solid {border_strong};
+            border-radius: {r_card}px;
+            padding: 8px 10px;
+        }}
+        .erm-row-play-btn {{
+            background-color: transparent;
+            border: none;
+            padding: 2px 4px;
+        }}
+        .erm-mini-icon-btn {{
+            background-color: transparent;
+            color: {text_secondary};
+            border: none;
+            border-radius: {r_small}px;
+            padding: 2px 5px;
+            min-width: 24px;
+            min-height: 24px;
+        }}
+        .erm-mini-icon-btn:hover {{
+            background-color: {surface_alt};
+            color: {fg};
+        }}
+        .erm-station-row {{
+            border-radius: {r_ctrl}px;
+            padding: 4px 6px;
+            border: 1px solid transparent;
+        }}
+        .erm-station-row:hover {{
+            background-color: {surface_alt};
+        }}
+        .erm-station-row.active {{
+            background-color: {accent_soft};
+            border-color: {accent};
+        }}
         scrolledwindow.erm-strip undershoot.right {{
             background-image: linear-gradient(to left, {surface}, alpha({surface}, 0));
         }}

@@ -81,7 +81,7 @@ class SchedulePage(Gtk.ScrolledWindow):
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         back_btn = Gtk.Button(label=f"← {_('Back')} · ⌫")
         back_btn.add_css_class("erm-btn")
-        back_btn.set_tooltip_text(_("Back to map (Backspace, Esc)"))
+        back_btn.set_tooltip_text(_("Back (Backspace, Esc)"))
         back_btn.connect("clicked", lambda _b: on_back())
         hdr.append(back_btn)
         title = Gtk.Label(label=_("SCHEDULE"))

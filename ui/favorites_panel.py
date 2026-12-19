@@ -61,6 +61,7 @@ class FavoritesPanel(Gtk.Box):
         on_clear_queue: Callable[[], None] | None = None,
         on_open_contribution_website: Callable[[str], None] | None = None,
         on_hide: Callable[[], None] | None = None,
+        show_queue_tab: bool = True,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.add_css_class("erm-sidebar")
@@ -134,8 +135,10 @@ class FavoritesPanel(Gtk.Box):
         self._queue_tab_btn.add_css_class("erm-seg-btn")
         self._queue_tab_btn.set_hexpand(True)
         self._queue_tab_btn.set_focus_on_click(False)
+        self._queue_tab_btn.set_visible(bool(show_queue_tab))
         self._queue_tab_btn.connect("clicked", lambda _b: self._set_tab("queue"))
         seg.append(self._queue_tab_btn)
+        self._show_queue_tab = bool(show_queue_tab)
         for tab_btn in (self._fav_tab_btn, self._recent_tab_btn, self._songs_tab_btn, self._queue_tab_btn):
             # a narrow column shortens the tab names ("Favo…") instead of widening the window
             tab_lbl = tab_btn.get_child()
@@ -284,6 +287,8 @@ class FavoritesPanel(Gtk.Box):
             self._on_clear_queue()
 
     def _set_tab(self, tab: str) -> None:
+        if tab == "queue" and not self._show_queue_tab:
+            tab = "favorites"
         if tab == self._tab:
             return
         self._tab = tab
@@ -364,6 +369,10 @@ class FavoritesPanel(Gtk.Box):
         self._active_group = group
         self._rebuild_groups_bar()
         self._rebuild()
+
+    def focus_search(self) -> None:
+        self._set_tab("favorites")
+        self._search.grab_focus()
 
     def has_search_focus(self) -> bool:
         return self._search.has_focus() or (self._search.get_focus_child() is not None)

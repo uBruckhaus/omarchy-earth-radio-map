@@ -549,6 +549,53 @@ class TopicQueueStore:
                 return None
         return None
 
+    def previous_before(self, item_id: str) -> AudioContribution | None:
+        for idx, item in enumerate(self._items):
+            if item.id == item_id:
+                if idx > 0:
+                    return self._items[idx - 1]
+                return None
+        return None
+
+    def move(self, old_index: int, new_index: int) -> bool:
+        """Move item from old_index to new_index. Returns True if queue changed."""
+        if (
+            old_index < 0
+            or old_index >= len(self._items)
+            or new_index < 0
+            or new_index >= len(self._items)
+            or old_index == new_index
+        ):
+            return False
+        moved = self._items.pop(old_index)
+        self._items.insert(new_index, moved)
+        self.save()
+        return True
+
+    def clear_with_snapshot(self) -> list[AudioContribution]:
+        """Clear queue and return a snapshot for Undo."""
+        snapshot = list(self._items)
+        if snapshot:
+            self._items = []
+            self.save()
+        return snapshot
+
+    def restore_all(self, items: list[AudioContribution]) -> None:
+        """Restore queue items, deduplicating by id and audio_url up to max_items."""
+        out: list[AudioContribution] = []
+        seen_ids: set[str] = set()
+        seen_urls: set[str] = set()
+        for item in items:
+            if item.id in seen_ids or item.audio_url in seen_urls:
+                continue
+            seen_ids.add(item.id)
+            seen_urls.add(item.audio_url)
+            out.append(item)
+            if len(out) >= self._max_items:
+                break
+        self._items = out
+        self.save()
+
     def clear(self) -> None:
         self._items = []
         self.save()

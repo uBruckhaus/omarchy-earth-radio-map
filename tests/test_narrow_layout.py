@@ -168,13 +168,15 @@ class TestNarrowWindowLayout(unittest.TestCase):
         self.assertTrue(bar.compact)
         self.assertEqual(bar._surprise_btn.get_label(), "🎲")
         self.assertTrue(bar._surprise_btn.get_visible())
-        self.assertTrue(bar._scan_btn.get_visible())
+        self.assertFalse(bar._scan_btn.get_visible())
         bar.set_scan_state(True, 7)
+        self.assertTrue(bar._scan_btn.get_visible())
         self.assertIn("7s", bar._scan_btn.get_label())
         self._set_width(1400)
         self.assertFalse(bar.compact)
         self.assertIn("7s", bar._scan_btn.get_label())
         bar.set_scan_state(False)
+        self.assertFalse(bar._scan_btn.get_visible())
         self.assertEqual(bar._scan_btn.get_label(), appmod._("Scan"))
 
     def test_side_columns_and_stacks_do_not_add_up_hidden_pages(self) -> None:

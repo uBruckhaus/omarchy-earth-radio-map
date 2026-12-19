@@ -137,6 +137,29 @@ class StationDrawer(Gtk.Box):
         filter_bar.append(self._gps_btn)
         self.append(filter_bar)
 
+        # Compact active filter summary strip (visible when any filter is active)
+        self._active_filters_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self._active_filters_row.set_margin_start(10)
+        self._active_filters_row.set_margin_end(10)
+        self._active_filters_row.set_visible(False)
+
+        self._active_filters_lbl = Gtk.Label(label="")
+        self._active_filters_lbl.set_use_markup(False)
+        self._active_filters_lbl.add_css_class("erm-station-meta")
+        self._active_filters_lbl.set_xalign(0.0)
+        self._active_filters_lbl.set_hexpand(True)
+        self._active_filters_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        self._active_filters_row.append(self._active_filters_lbl)
+
+        self._active_reset_btn = Gtk.Button(label=_("Reset"))
+        self._active_reset_btn.add_css_class("erm-collapse-btn")
+        self._active_reset_btn.set_focus_on_click(False)
+        self._active_reset_btn.connect(
+            "clicked", lambda _b: self._on_reset_filters() if self._on_reset_filters else None
+        )
+        self._active_filters_row.append(self._active_reset_btn)
+        self.append(self._active_filters_row)
+
         # Scrolled station list
         scroller = Gtk.ScrolledWindow()
         scroller.set_vexpand(True)
@@ -156,6 +179,7 @@ class StationDrawer(Gtk.Box):
         is_cluster: bool = False,
         searching: bool = False,
         has_filters: bool = False,
+        active_filter_tags: list[str] | None = None,
     ) -> None:
         self._title_lbl.set_text(title.upper())
         self._stations = list(stations)
@@ -164,6 +188,12 @@ class StationDrawer(Gtk.Box):
         self._is_cluster_mode = is_cluster
         self._searching = searching
         self._has_filters = has_filters
+        tags = [t for t in (active_filter_tags or []) if t]
+        if tags and not is_cluster:
+            self._active_filters_lbl.set_text(" · ".join(tags))
+            self._active_filters_row.set_visible(True)
+        else:
+            self._active_filters_row.set_visible(False)
         self._visible_limit = PAGE_SIZE
         self._count_lbl.set_text(str(len(self._stations)))
         self._clear_btn.set_visible(is_cluster)

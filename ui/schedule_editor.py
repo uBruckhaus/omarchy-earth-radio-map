@@ -288,6 +288,13 @@ class ScheduleEditor(Gtk.Window):
         self._save_btn.connect("clicked", lambda _b: self._save())
         btn_row.append(cancel_btn)
         btn_row.append(self._save_btn)
+        note_lbl = Gtk.Label(
+            label=_("Plays audio automatically. Does not record or wake a sleeping PC.")
+        )
+        note_lbl.add_css_class("erm-station-meta")
+        note_lbl.set_xalign(0.0)
+        note_lbl.set_wrap(True)
+        box.append(note_lbl)
         box.append(btn_row)
 
         keys = Gtk.EventControllerKey()

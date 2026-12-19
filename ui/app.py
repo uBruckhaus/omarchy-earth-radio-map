@@ -108,9 +108,10 @@ from .settings_page import SETTINGS_COMPACT_WIDTH, SettingsPage
 from .responsive import WidthWatcher, make_scroll_strip
 from .station_drawer import MIN_WIDTH as DRAWER_MIN_WIDTH
 from .station_drawer import StationDrawer
-from .station_menu import StationMenuActions
+from .station_menu import StationMenuActions, build_station_popover
 from .theme import ThemeManager
 from .topic_search_view import TopicSearchView
+from .up_next_panel import UpNextPanel
 
 APP_ID = "org.omarchy.earthradiomap"
 CENTER_MIN_WIDTH = 240  # the map never gets narrower than this when columns are restored
@@ -169,11 +170,19 @@ class EarthRadioApp(Gtk.Application):
         self._failed_uuids: set[str] = set()
 
         self._active_view_id: str = self.settings_store.get("last_view", "atlas")
-        valid_views = {v.id for v in VIEW_TABS} | {"topics"}
+        valid_views = {v.id for v in VIEW_TABS} | {"topics", "library"}
         if self.settings_store.get("ai_enabled") is True:
             valid_views.add("ask_ai")
         if self._active_view_id not in valid_views:
             self._active_view_id = "atlas"
+        self._last_map_view_id: str = self._active_view_id if self._active_view_id not in ("topics", "ask_ai", "library") else "atlas"
+        self._last_2d_view_id: str = self._last_map_view_id if self._last_map_view_id != "atlas" else "world"
+        self._right_panel_mode: str = "stations" if bool(self.settings_store.get("drawer_open", False)) else ""
+        self._preview_station: RadioStation | None = None
+        self._queue_undo_snapshot: list[AudioContribution] = []
+        self._queue_undo_timer_id: int = 0
+        self._small_tab: str = "favorites"  # favorites | stations | queue
+        self._nav_extended: bool = True
         self._topic_search_gen: int = 0
         self._continent_filter_only: bool = True
         self._active_category: str = "all"
@@ -231,6 +240,29 @@ class EarthRadioApp(Gtk.Application):
         self._osm_map: OsmMapWidget | None = None
         self._favorites_panel: FavoritesPanel | None = None
         self._station_drawer: StationDrawer | None = None
+        self._up_next_panel: UpNextPanel | None = None
+        self._right_stack: Gtk.Stack | None = None
+        self._explore_header: Gtk.Box | None = None
+        self._nav_rail: Gtk.Box | None = None
+        self._nav_buttons: dict[str, tuple[Gtk.Button, str, str]] = {}
+        self._mode_buttons: dict[str, Gtk.Button] = {}
+        self._mode_bar: Gtk.Box | None = None
+        self._surp_btn: Gtk.Button | None = None
+        self._brand_lbl: Gtk.Label | None = None
+        self._list_station_drawer: StationDrawer | None = None
+        self._region_btn: Gtk.MenuButton | None = None
+        self._region_menu_buttons: dict[str, Gtk.Button] = {}
+        self._map_opts_btn: Gtk.MenuButton | None = None
+        self._preview_card: Gtk.Box | None = None
+        self._preview_name_lbl: Gtk.Label | None = None
+        self._preview_meta_lbl: Gtk.Label | None = None
+        self._preview_fav_btn: Gtk.Button | None = None
+        self._preview_menu_wrap: Gtk.Box | None = None
+        self._preview_menu_btn: Gtk.MenuButton | None = None
+        self._queue_undo_bar: Gtk.Box | None = None
+        self._queue_undo_lbl: Gtk.Label | None = None
+        self._small_header: Gtk.Box | None = None
+        self._small_tab_buttons: dict[str, Gtk.Button] = {}
         self._now_bar: NowPlayingBar | None = None
         self._settings_page: SettingsPage | None = None
         self._schedule_page: SchedulePage | None = None
@@ -261,6 +293,7 @@ class EarthRadioApp(Gtk.Application):
         self._fav_toggle_btn: Gtk.Button | None = None
         self._drawer_toggle_btn: Gtk.Button | None = None
         self._shortcuts_btn: Gtk.MenuButton | None = None
+        self._shortcuts_lbl: Gtk.Label | None = None
         self._gear_btn: Gtk.Button | None = None
 
         # Resizable columns: [favorites | map | station list]
@@ -419,79 +452,89 @@ class EarthRadioApp(Gtk.Application):
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
-        # 1. Top Header Bar
-        topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        topbar.add_css_class("erm-topbar")
+        # Compact Mini-player header (visible only in Small view)
+        small_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        small_hdr.add_css_class("erm-topbar")
+        small_hdr.set_visible(False)
+        for sid, slbl in (("favorites", _("Favorites")), ("stations", _("Stations")), ("queue", _("Up Next"))):
+            sb = Gtk.Button(label=slbl)
+            sb.add_css_class("erm-mode-btn")
+            sb.set_focus_on_click(False)
+            sb.connect("clicked", lambda _b, k=sid: self._set_small_tab(k))
+            self._small_tab_buttons[sid] = sb
+            small_hdr.append(sb)
+        small_spacer = Gtk.Box()
+        small_spacer.set_hexpand(True)
+        small_hdr.append(small_spacer)
 
-        brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
-        brand.set_valign(Gtk.Align.CENTER)
+        expand_btn = Gtk.Button(label=f"⤢ {_('Full view')}")
+        expand_btn.add_css_class("erm-btn")
+        expand_btn.set_focus_on_click(False)
+        expand_btn.set_tooltip_text(_("Expand to full view"))
+        expand_btn.connect("clicked", lambda _b: self._toggle_small_view())
+        small_hdr.append(expand_btn)
+
+        s_gear = Gtk.Button(label="\U000F0493")
+        s_gear.add_css_class("erm-icon-btn")
+        s_gear.set_focus_on_click(False)
+        s_gear.set_tooltip_text(_("Settings"))
+        s_gear.connect("clicked", lambda _b: (self._toggle_small_view(), self._set_settings_open(True)))
+        small_hdr.append(s_gear)
+        self._small_header = small_hdr
+        root.append(small_hdr)
+
+        # Main horizontal body: [Nav Rail | Workspace Area]
+        body_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        body_row.set_vexpand(True)
+        body_row.set_hexpand(True)
+
+        # Left Navigation Rail
+        nav_rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        nav_rail.add_css_class("erm-nav-rail")
+        nav_rail.set_size_request(164, -1)
+        self._nav_rail = nav_rail
+
+        brand = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        brand.set_margin_top(2)
+        brand.set_margin_bottom(6)
+        brand.set_margin_start(6)
+        brand.set_margin_end(6)
         logo = Gtk.Label(label="󰖟")
         logo.add_css_class("erm-title")
         brand.append(logo)
         title_lbl = Gtk.Label(label="Audio Atlas")
         title_lbl.add_css_class("erm-title")
+        title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
         brand.append(title_lbl)
-        topbar.append(brand)
+        self._brand_lbl = title_lbl
+        nav_rail.append(brand)
 
-        # Search field
-        search = Gtk.SearchEntry()
-        search.add_css_class("erm-search")
-        search.set_placeholder_text(_("Search stations, cities, countries, genres… (/)"))
-        search.set_hexpand(True)
-        search.connect("search-changed", self._on_search_changed)
-        search.connect("activate", self._on_search_submit)
-        guard_text_field(search, max_length=160)
-        self._search_entry = search
-        topbar.append(search)
+        def make_nav(nav_id: str, icon_txt: str, label_txt: str, cb) -> Gtk.Button:
+            b = Gtk.Button(label=f"{icon_txt}  {label_txt}")
+            b.add_css_class("erm-nav-btn")
+            b.set_halign(Gtk.Align.FILL)
+            b.set_focus_on_click(False)
+            b.set_tooltip_text(label_txt)
+            child = b.get_child()
+            if isinstance(child, Gtk.Label):
+                child.set_xalign(0.0)
+                child.set_ellipsize(Pango.EllipsizeMode.END)
+            b.connect("clicked", lambda _b: cb())
+            self._nav_buttons[nav_id] = (b, icon_txt, label_txt)
+            return b
 
-        # Header action buttons
-        fav_btn = Gtk.Button(label="★")
-        fav_btn.add_css_class("erm-icon-btn")
-        fav_btn.set_focus_on_click(False)
-        fav_btn.set_tooltip_text(_("Toggle favorites sidebar"))
-        fav_btn.connect("clicked", lambda _b: self._toggle_favorites_panel())
-        self._fav_toggle_btn = fav_btn
-        topbar.append(fav_btn)
+        nav_rail.append(make_nav("explore", "🌐", _("Explore"), self._open_explore))
+        nav_rail.append(make_nav("library", "★", _("Library"), lambda: self._select_view("library")))
+        nav_rail.append(make_nav("topics", "🎙", _("Topics"), lambda: self._select_view("topics")))
 
-        map_btn = Gtk.Button(label="🗺")
-        map_btn.add_css_class("erm-icon-btn")
-        map_btn.set_focus_on_click(False)
-        map_btn.set_tooltip_text(_("Hide map column · Also available in Settings › Window & Interface"))
-        map_btn.connect("clicked", lambda _b: self._toggle_hide_map())
-        self._map_toggle_btn = map_btn
-        topbar.append(map_btn)
-
-        drawer_btn = Gtk.Button(label="☰")
-        drawer_btn.add_css_class("erm-icon-btn")
-        drawer_btn.set_focus_on_click(False)
-        drawer_btn.set_tooltip_text(_("Toggle station drawer"))
-        drawer_btn.connect("clicked", lambda _b: self._toggle_station_drawer())
-        self._drawer_toggle_btn = drawer_btn
-        topbar.append(drawer_btn)
-
-        small_btn = Gtk.Button(label="⤡")
-        small_btn.add_css_class("erm-icon-btn")
-        small_btn.set_focus_on_click(False)
-        small_btn.set_tooltip_text(_("Small view · Set as startup default in Settings › Window & Interface"))
-        small_btn.connect("clicked", lambda _b: self._toggle_small_view())
-        self._small_view_btn = small_btn
-        topbar.append(small_btn)
-
-        shortcuts_btn = Gtk.MenuButton(label="?")
-        shortcuts_btn.add_css_class("erm-icon-btn")
-        shortcuts_btn.set_focus_on_click(False)
-        shortcuts_btn.set_tooltip_text(_("Keyboard shortcuts (?)"))
-        shortcuts_btn.set_popover(self._build_shortcuts_popover())
-        self._shortcuts_btn = shortcuts_btn
-        topbar.append(shortcuts_btn)
-
-        # Scheduled starts: clock button with a badge counting the pending starts
+        # Scheduled starts button with live badge
         clock_wrap = Gtk.Overlay()
-        clock_btn = Gtk.Button(label="\U000F0150")
-        clock_btn.add_css_class("erm-icon-btn")
-        clock_btn.set_focus_on_click(False)
-        clock_btn.set_tooltip_text(_("Scheduled starts"))
-        clock_btn.connect("clicked", lambda _b: self._set_schedule_open(self._page != "schedule"))
+        clock_btn = make_nav(
+            "schedule",
+            "\U000F0150",
+            _("Schedule"),
+            lambda: self._set_schedule_open(self._page != "schedule"),
+        )
         clock_wrap.set_child(clock_btn)
         badge = Gtk.Label(label="")
         badge.add_css_class("erm-count-badge")
@@ -503,61 +546,188 @@ class EarthRadioApp(Gtk.Application):
         self._clock_wrap = clock_wrap
         self._clock_btn = clock_btn
         self._clock_badge = badge
-        topbar.append(clock_wrap)
+        nav_rail.append(clock_wrap)
 
-        gear_btn = Gtk.Button(label="\U000F0493")
-        gear_btn.add_css_class("erm-icon-btn")
-        gear_btn.set_focus_on_click(False)
-        gear_btn.set_tooltip_text(_("Settings"))
-        gear_btn.connect("clicked", lambda _b: self._set_settings_open(self._page != "settings"))
-        self._gear_btn = gear_btn
-        topbar.append(gear_btn)
+        nav_spacer = Gtk.Box()
+        nav_spacer.set_vexpand(True)
+        nav_rail.append(nav_spacer)
+        nav_rail.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
-        hide_btn = Gtk.Button(label="✕")
-        hide_btn.add_css_class("erm-icon-btn")
-        hide_btn.set_focus_on_click(False)
-        hide_btn.set_tooltip_text(_("Hide window (radio keeps playing)"))
-        hide_btn.connect("clicked", lambda _b: self._hide_window())
-        topbar.append(hide_btn)
-
-        root.append(topbar)
-
-        # 2. View Tabs Bar (Atlas 3D | World | Europe | North America | South America | Asia | Africa | Oceania)
-        tabs_scroll = make_scroll_strip(Gtk.ScrolledWindow())
-        tabs_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
-        tabs_bar.add_css_class("erm-tabs-bar")
-        for view in VIEW_TABS:
-            icon = "🌐 " if view.is_globe else ("🗺 " if view.id == "world" else "")
-            btn = Gtk.Button(label=f"{icon}{_(view.label_key)}")
-            btn.add_css_class("erm-tab-btn")
-            btn.set_focus_on_click(False)
-            btn.set_tooltip_text(f"{_(view.label_key)} (Ctrl+{view.shortcut_index})")
-            btn.connect("clicked", lambda _b, vid=view.id: self._select_view(vid))
-            self._tab_buttons[view.id] = btn
-            tabs_bar.append(btn)
-
-        topics_btn = Gtk.Button(label=f"🎙 {_('Topics')}")
-        topics_btn.add_css_class("erm-tab-btn")
-        topics_btn.set_focus_on_click(False)
-        topics_btn.set_tooltip_text(f"{_('Topics')} (Ctrl+9)")
-        topics_btn.connect("clicked", lambda _b: self._select_view("topics"))
-        self._tab_buttons["topics"] = topics_btn
-        tabs_bar.append(topics_btn)
-
-        ask_ai_btn = Gtk.Button(label=f"✨ {_('Ask AI')}")
-        ask_ai_btn.add_css_class("erm-tab-btn")
-        ask_ai_btn.set_focus_on_click(False)
-        ask_ai_btn.set_tooltip_text(f"{_('Ask AI')} (Ctrl+0)")
-        ask_ai_btn.connect("clicked", lambda _b: self._select_view("ask_ai"))
+        ask_ai_btn = make_nav("ask_ai", "✨", _("Ask AI"), lambda: self._select_view("ask_ai"))
         ask_ai_btn.set_visible(self._ai_enabled_effective())
         self._tab_buttons["ask_ai"] = ask_ai_btn
-        tabs_bar.append(ask_ai_btn)
+        nav_rail.append(ask_ai_btn)
 
-        tabs_scroll.set_child(tabs_bar)
-        self._tabs_scroll = tabs_scroll
-        root.append(tabs_scroll)
+        small_btn = make_nav("mini", "⤡", _("Mini-player"), self._toggle_small_view)
+        self._small_view_btn = small_btn
+        nav_rail.append(small_btn)
 
-        # 3. Category Filter Strip
+        shortcuts_lbl = Gtk.Label(label=f"?  {_('Shortcuts')}")
+        shortcuts_lbl.set_xalign(0.0)
+        shortcuts_lbl.set_hexpand(True)
+        shortcuts_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        shortcuts_btn = Gtk.MenuButton()
+        shortcuts_btn.set_child(shortcuts_lbl)
+        shortcuts_btn.add_css_class("erm-nav-btn")
+        shortcuts_btn.set_halign(Gtk.Align.FILL)
+        shortcuts_btn.set_focus_on_click(False)
+        shortcuts_btn.set_tooltip_text(_("Keyboard shortcuts (?)"))
+        shortcuts_btn.set_popover(self._build_shortcuts_popover())
+        self._shortcuts_btn = shortcuts_btn
+        self._shortcuts_lbl = shortcuts_lbl
+        nav_rail.append(shortcuts_btn)
+
+        gear_btn = make_nav(
+            "settings",
+            "\U000F0493",
+            _("Settings"),
+            lambda: self._set_settings_open(self._page != "settings"),
+        )
+        self._gear_btn = gear_btn
+        nav_rail.append(gear_btn)
+
+        hide_btn = make_nav("hide", "✕", _("Hide window"), self._hide_window)
+        hide_btn.set_tooltip_text(_("Hide window (radio keeps playing)"))
+        nav_rail.append(hide_btn)
+
+        body_row.append(nav_rail)
+
+        # Compatibility stubs
+        self._tabs_scroll = Gtk.ScrolledWindow()
+        self._tabs_scroll.set_visible(False)
+        self._fav_toggle_btn = None
+        self._map_toggle_btn = None
+
+        # Right workspace column: [Explore Header (contextual) | Paned(Main Stack | Right Panel)]
+        workspace_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        workspace_col.set_hexpand(True)
+        workspace_col.set_vexpand(True)
+
+        # Explore contextual header (shown ONLY in Explore Radio)
+        explore_hdr = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._explore_header = explore_hdr
+
+        topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        topbar.add_css_class("erm-explore-bar")
+
+        # 3D Globe | 2D Map | List mode switcher
+        mode_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        mode_bar.add_css_class("erm-mode-bar")
+        for mid, mlbl in (("atlas", _("3D Globe")), ("world", _("2D Map")), ("list", _("List"))):
+            mb = Gtk.Button(label=mlbl)
+            mb.add_css_class("erm-mode-btn")
+            mb.set_focus_on_click(False)
+            mb.connect("clicked", lambda _b, m=mid: self._set_explore_mode(m))
+            self._mode_buttons[mid] = mb
+            mode_bar.append(mb)
+        self._mode_bar = mode_bar
+        topbar.append(mode_bar)
+
+        # Region selector dropdown (World + 6 continents)
+        region_btn = Gtk.MenuButton(label=_("World"))
+        region_btn.add_css_class("erm-btn")
+        region_btn.set_focus_on_click(False)
+        region_btn.set_tooltip_text(_("Region"))
+        region_pop = Gtk.Popover()
+        r_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        for rid in ("world", *CONTINENT_IDS):
+            rv = view_from_id(rid)
+            rb = Gtk.Button(label=_(rv.label_key))
+            rb.add_css_class("erm-btn")
+            rb.set_focus_on_click(False)
+            rb.connect(
+                "clicked",
+                lambda _b, r=rid, pop=region_pop: (pop.popdown(), self._select_region(r)),
+            )
+            self._region_menu_buttons[rid] = rb
+            r_box.append(rb)
+        region_pop.set_child(r_box)
+        region_btn.set_popover(region_pop)
+        self._region_btn = region_btn
+        topbar.append(region_btn)
+
+        # Search field (shown in Explore & Mini-player Stations)
+        search = Gtk.SearchEntry()
+        search.add_css_class("erm-search")
+        search.set_placeholder_text(_("Search stations, cities, countries, genres… (/)"))
+        search.set_hexpand(True)
+        search.connect("search-changed", self._on_search_changed)
+        search.connect("activate", self._on_search_submit)
+        guard_text_field(search, max_length=160)
+        self._search_entry = search
+        topbar.append(search)
+
+        surp_btn = Gtk.Button(label="🎲")
+        surp_btn.add_css_class("erm-icon-btn")
+        surp_btn.set_focus_on_click(False)
+        surp_btn.set_tooltip_text(_("Tune to a random station (R)"))
+        surp_btn.connect("clicked", lambda _b: self._surprise_me())
+        self._surp_btn = surp_btn
+        topbar.append(surp_btn)
+
+        drawer_btn = Gtk.Button(label="☰")
+        drawer_btn.add_css_class("erm-icon-btn")
+        drawer_btn.set_focus_on_click(False)
+        drawer_btn.set_tooltip_text(_("Toggle station drawer"))
+        drawer_btn.connect("clicked", lambda _b: self._toggle_station_drawer())
+        self._drawer_toggle_btn = drawer_btn
+        topbar.append(drawer_btn)
+
+        # Map options popover (skins, borders, auto-rotate, day/night)
+        map_opts_btn = Gtk.MenuButton(label=f"🗺 {_('Map options')}")
+        map_opts_btn.add_css_class("erm-btn")
+        map_opts_btn.set_focus_on_click(False)
+        map_opts_btn.set_tooltip_text(_("Map options"))
+        opts_pop = Gtk.Popover()
+        o_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        o_hdr = Gtk.Label(label=_("MAP SKIN"))
+        o_hdr.add_css_class("erm-section-title")
+        o_hdr.set_xalign(0.0)
+        o_box.append(o_hdr)
+        for sk in MAP_SKINS:
+            mbtn = Gtk.Button(label=_(sk.label_key))
+            mbtn.add_css_class("erm-btn")
+            mbtn.set_focus_on_click(False)
+            mbtn.set_tooltip_text(sk.attribution)
+            mbtn.connect(
+                "clicked",
+                lambda _b, sid=sk.id, pop=opts_pop: (pop.popdown(), self._select_skin(sid)),
+            )
+            self._skin_menu_buttons[sk.id] = mbtn
+            o_box.append(mbtn)
+        o_box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
+        borders_btn = Gtk.Button(label=_("Borders"))
+        borders_btn.add_css_class("erm-btn")
+        borders_btn.set_focus_on_click(False)
+        borders_btn.set_tooltip_text(_("Show or hide country border lines (B)"))
+        borders_btn.connect("clicked", lambda _b: self._toggle_borders())
+        self._borders_btn = borders_btn
+        o_box.append(borders_btn)
+
+        rot_btn = Gtk.Button(label=_("Auto-rotate"))
+        rot_btn.add_css_class("erm-btn")
+        rot_btn.set_focus_on_click(False)
+        rot_btn.set_tooltip_text(_("Toggle Atlas idle rotation"))
+        rot_btn.connect("clicked", lambda _b: self._toggle_auto_rotate())
+        self._rotate_btn = rot_btn
+        o_box.append(rot_btn)
+
+        dn_btn = Gtk.Button(label=_("Live Day/Night terminator"))
+        dn_btn.add_css_class("erm-btn")
+        dn_btn.set_focus_on_click(False)
+        dn_btn.set_tooltip_text(_("Toggle live Day/Night solar terminator"))
+        dn_btn.connect("clicked", lambda _b: self._toggle_day_night())
+        self._day_night_btn = dn_btn
+        o_box.append(dn_btn)
+
+        opts_pop.set_child(o_box)
+        map_opts_btn.set_popover(opts_pop)
+        self._map_opts_btn = map_opts_btn
+        self._skin_menu_btn = map_opts_btn
+        topbar.append(map_opts_btn)
+        explore_hdr.append(topbar)
+
+        # Genre filter strip (inside Explore header)
         cat_scroll = make_scroll_strip(Gtk.ScrolledWindow())
         cat_scroll.add_css_class("erm-strip-cats")
         cat_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
@@ -571,38 +741,20 @@ class EarthRadioApp(Gtk.Application):
             cat_bar.append(cbtn)
         cat_scroll.set_child(cat_bar)
         self._cat_scroll = cat_scroll
-        root.append(cat_scroll)
+        explore_hdr.append(cat_scroll)
+        workspace_col.append(explore_hdr)
 
-        # 4. Main Content Stack (Explore vs Settings)
-        main_stack = Gtk.Stack()
-        main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        main_stack.set_transition_duration(140)
-        main_stack.set_vexpand(True)
-        main_stack.set_hexpand(True)
-        # Only the shown page sets the minimum width (a homogeneous stack would make the
-        # window as wide as the widest page, and a tiled window then clips its right side)
-        main_stack.set_hhomogeneous(False)
-        self._main_stack = main_stack
-
-        # Explore body: [FavoritesPanel | Map/Atlas Overlay | StationDrawer]
-        # Two nested panes give two draggable dividers; the side columns keep
-        # their width when the window is resized, the map takes the rest.
+        # Main 2-column paned area: [Center Stack | Optional Right Panel (Stations / Up Next)]
         explore_box = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         explore_box.add_css_class("erm-columns")
         explore_box.set_vexpand(True)
         explore_box.set_hexpand(True)
-        explore_box.set_resize_start_child(False)
+        explore_box.set_resize_start_child(True)
         explore_box.set_shrink_start_child(False)
-        explore_box.set_resize_end_child(True)
+        explore_box.set_resize_end_child(False)
         explore_box.set_shrink_end_child(False)
-        inner_cols = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        inner_cols.add_css_class("erm-columns")
-        inner_cols.set_resize_start_child(True)
-        inner_cols.set_shrink_start_child(False)
-        inner_cols.set_resize_end_child(False)
-        inner_cols.set_shrink_end_child(False)
         self._cols_outer = explore_box
-        self._cols_inner = inner_cols
+        self._cols_inner = None
 
         menu_actions = self._station_menu_actions()
         self._favorites_panel = FavoritesPanel(
@@ -625,24 +777,23 @@ class EarthRadioApp(Gtk.Application):
             on_remove_queue=self._remove_from_queue,
             on_clear_queue=self._clear_queue,
             on_open_contribution_website=self._open_safe_https_url,
-            on_hide=self._toggle_favorites_panel,
+            show_queue_tab=False,
         )
-        self._favorites_panel.set_visible(bool(self.settings_store.get("favorites_open", True)))
-        explore_box.set_start_child(self._favorites_panel)
 
-        # Center stack: [geo (Map/Atlas Overlay + HUD) | topics (TopicSearchView)] wrapped in toast overlay
+        # Center overlay + stack (every top-level workspace lives here so NowPlayingBar stays docked!)
         center_overlay = Gtk.Overlay()
         center_overlay.set_hexpand(True)
         center_overlay.set_vexpand(True)
         self._center_overlay = center_overlay
 
-        center_stack = Gtk.Stack()
-        center_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        center_stack.set_transition_duration(150)
-        center_stack.set_hexpand(True)
-        center_stack.set_vexpand(True)
-        center_stack.set_hhomogeneous(False)  # Ask AI / Topics must not widen the map view
-        self._center_stack = center_stack
+        main_stack = Gtk.Stack()
+        main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        main_stack.set_transition_duration(140)
+        main_stack.set_vexpand(True)
+        main_stack.set_hexpand(True)
+        main_stack.set_hhomogeneous(False)
+        self._main_stack = main_stack
+        self._center_stack = main_stack
 
         overlay = Gtk.Overlay()
         overlay.set_hexpand(True)
@@ -657,7 +808,7 @@ class EarthRadioApp(Gtk.Application):
         self._map_stack = map_stack
 
         self._globe = EarthGlobeWidget(
-            on_play_station=self._play_station,
+            on_play_station=self._on_map_station_clicked,
             on_select_cluster=self._on_cluster_selected,
             on_clear_selection=self._clear_cluster_selection,
             on_zoom_changed=self._on_zoom_changed,
@@ -667,7 +818,7 @@ class EarthRadioApp(Gtk.Application):
 
         self._osm_map = OsmMapWidget(
             tile_fetcher=self.tile_fetcher,
-            on_play_station=self._play_station,
+            on_play_station=self._on_map_station_clicked,
             on_select_cluster=self._on_cluster_selected,
             on_clear_selection=self._clear_cluster_selection,
             on_zoom_changed=self._on_zoom_changed,
@@ -679,7 +830,11 @@ class EarthRadioApp(Gtk.Application):
         overlay.set_child(map_stack)
 
         self._attach_map_hud(overlay)
-        center_stack.add_named(overlay, "geo")
+        self._attach_preview_card(overlay)
+        main_stack.add_named(overlay, "geo")
+
+        # Full-width Library page (Favorites | Recent | Songs)
+        main_stack.add_named(self._favorites_panel, "library")
 
         self._topic_view = TopicSearchView(
             on_search=self._on_topic_search,
@@ -689,12 +844,15 @@ class EarthRadioApp(Gtk.Application):
             on_cancel=self._cancel_topic_search,
             on_ask_ai=self._open_ask_ai_from_topics,
         )
-        center_stack.add_named(self._topic_view, "topics")
+        main_stack.add_named(self._topic_view, "topics")
 
         self._ask_ai_view = AskAiView(
             on_ask=self._on_ask_ai_submit,
             on_cancel=self._on_ask_ai_cancel,
-            on_open_settings=lambda: self._set_settings_open(True),
+            on_open_settings=lambda: (
+                self._set_settings_open(True),
+                self._settings_page.select_category("ai") if self._settings_page else None,
+            ),
             on_select_helper=lambda hid: self._on_setting_changed("ai_helper", hid),
             on_refresh_helpers=self._refresh_ai_helpers_async,
             on_dismiss_token_hint=self._on_ask_ai_dismiss_token_hint,
@@ -704,43 +862,7 @@ class EarthRadioApp(Gtk.Application):
             on_set_typed_only=lambda val: self._on_setting_changed("ai_typed_only", bool(val)),
             on_set_share_favorites=lambda val: self._on_setting_changed("ai_share_favorites", bool(val)),
         )
-        center_stack.add_named(self._ask_ai_view, "ask_ai")
-        center_overlay.set_child(center_stack)
-
-        # Shared bottom-center toast notification (visible over both Map and Topics)
-        toast = Gtk.Label(label="")
-        toast.add_css_class("erm-toast")
-        toast.set_halign(Gtk.Align.CENTER)
-        toast.set_valign(Gtk.Align.END)
-        toast.set_margin_bottom(14)
-        toast.set_can_target(False)
-        toast.set_visible(False)
-        self._toast_lbl = toast
-        center_overlay.add_overlay(toast)
-
-        inner_cols.set_start_child(center_overlay)
-
-        self._station_drawer = StationDrawer(
-            on_play=self._play_and_focus_station,
-            menu_actions=menu_actions,
-            on_toggle_favorite=self._toggle_favorite,
-            on_clear_cluster=self._clear_cluster_selection,
-            on_reset_filters=self._reset_filters,
-            on_sort_changed=self._on_sort_changed,
-            on_hd_toggled=self._on_hd_toggled,
-            on_exact_geo_toggled=self._on_exact_geo_toggled,
-            on_hide=self._toggle_station_drawer,
-        )
-        self._station_drawer.set_visible(bool(self.settings_store.get("drawer_open", True)))
-        inner_cols.set_end_child(self._station_drawer)
-        explore_box.set_end_child(inner_cols)
-
-        explore_box.connect("notify::position", self._on_column_position, "left")
-        inner_cols.connect("notify::position", self._on_column_position, "right")
-        explore_box.connect("notify::max-position", lambda *_a: self._schedule_column_apply())
-        inner_cols.connect("notify::max-position", lambda *_a: self._schedule_column_apply())
-
-        main_stack.add_named(explore_box, "explore")
+        main_stack.add_named(self._ask_ai_view, "ask_ai")
 
         # Settings page
         self._settings_page = SettingsPage(
@@ -754,7 +876,7 @@ class EarthRadioApp(Gtk.Application):
         )
         main_stack.add_named(self._settings_page, "settings")
 
-        # Schedule page (scheduled starts)
+        # Schedule page
         self._schedule_page = SchedulePage(
             on_back=lambda: self._set_schedule_open(False),
             on_add=lambda: self._open_schedule_editor(None),
@@ -767,9 +889,100 @@ class EarthRadioApp(Gtk.Application):
         self._schedule_page.set_timer_available(self._timer_sync.enabled)
         self._schedule_page.set_timer_failed(self._timer_failed)
         main_stack.add_named(self._schedule_page, "schedule")
-        root.append(main_stack)
 
-        # 5. Bottom Now Playing Bar
+        # Dedicated List mode view inside Explore when hide_map is active
+        self._list_station_drawer = StationDrawer(
+            on_play=self._play_and_focus_station,
+            menu_actions=menu_actions,
+            on_toggle_favorite=self._toggle_favorite,
+            on_clear_cluster=self._clear_cluster_selection,
+            on_reset_filters=self._reset_filters,
+            on_sort_changed=self._on_sort_changed,
+            on_hd_toggled=self._on_hd_toggled,
+            on_exact_geo_toggled=self._on_exact_geo_toggled,
+        )
+        main_stack.add_named(self._list_station_drawer, "list")
+
+        center_overlay.set_child(main_stack)
+
+        # Shared bottom-center toast notification
+        toast = Gtk.Label(label="")
+        toast.add_css_class("erm-toast")
+        toast.set_halign(Gtk.Align.CENTER)
+        toast.set_valign(Gtk.Align.END)
+        toast.set_margin_bottom(14)
+        toast.set_can_target(False)
+        toast.set_visible(False)
+        self._toast_lbl = toast
+        center_overlay.add_overlay(toast)
+
+        explore_box.set_start_child(center_overlay)
+
+        # Right contextual panel stack: [Stations | Up Next]
+        right_stack = Gtk.Stack()
+        right_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        right_stack.set_transition_duration(140)
+        right_stack.set_hhomogeneous(False)
+        right_stack.set_visible(bool(self._right_panel_mode))
+        self._right_stack = right_stack
+
+        self._station_drawer = StationDrawer(
+            on_play=self._play_and_focus_station,
+            menu_actions=menu_actions,
+            on_toggle_favorite=self._toggle_favorite,
+            on_clear_cluster=self._clear_cluster_selection,
+            on_reset_filters=self._reset_filters,
+            on_sort_changed=self._on_sort_changed,
+            on_hd_toggled=self._on_hd_toggled,
+            on_exact_geo_toggled=self._on_exact_geo_toggled,
+            on_hide=lambda: self._set_right_panel(""),
+        )
+        right_stack.add_named(self._station_drawer, "stations")
+
+        self._up_next_panel = UpNextPanel(
+            on_play=self._play_contribution,
+            on_move=self._move_queue_item,
+            on_remove=self._remove_from_queue,
+            on_clear=self._clear_queue,
+            on_hide=lambda: self._set_right_panel(""),
+        )
+        right_stack.add_named(self._up_next_panel, "queue")
+        explore_box.set_end_child(right_stack)
+
+        explore_box.connect("notify::position", self._on_column_position, "right")
+        explore_box.connect("notify::max-position", lambda *_a: self._schedule_column_apply())
+
+        workspace_col.append(explore_box)
+        body_row.append(workspace_col)
+        root.append(body_row)
+
+        # Undo bar for Clear Queue (sits right above NowPlayingBar)
+        q_undo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        q_undo.add_css_class("erm-undo-bar")
+        q_undo.set_margin_start(12)
+        q_undo.set_margin_end(12)
+        q_undo.set_margin_bottom(4)
+        q_undo.set_visible(False)
+        q_undo_lbl = Gtk.Label(label="")
+        q_undo_lbl.add_css_class("erm-station-meta")
+        q_undo_lbl.set_xalign(0.0)
+        q_undo_lbl.set_hexpand(True)
+        q_undo_btn = Gtk.Button(label=_("Undo"))
+        q_undo_btn.add_css_class("erm-btn")
+        q_undo_btn.set_focus_on_click(False)
+        q_undo_btn.connect("clicked", lambda _b: self._undo_clear_queue())
+        q_undo_x = Gtk.Button(label="×")
+        q_undo_x.add_css_class("erm-collapse-btn")
+        q_undo_x.set_focus_on_click(False)
+        q_undo_x.connect("clicked", lambda _b: self._dismiss_queue_undo())
+        q_undo.append(q_undo_lbl)
+        q_undo.append(q_undo_btn)
+        q_undo.append(q_undo_x)
+        self._queue_undo_bar = q_undo
+        self._queue_undo_lbl = q_undo_lbl
+        root.append(q_undo)
+
+        # Persistent Bottom Now Playing Bar (stays visible across ALL pages!)
         self._now_bar = NowPlayingBar(
             on_toggle_play=self._toggle_play_pause,
             on_stop=self._stop_playback,
@@ -780,6 +993,8 @@ class EarthRadioApp(Gtk.Application):
             on_toggle_mute=self._toggle_mute,
             on_prev=lambda: self._step_station(-1),
             on_next=lambda: self._step_station(1),
+            on_prev_episode=lambda: self._step_queue(-1),
+            on_next_episode=lambda: self._step_queue(1),
             on_retry=self._retry_active_station,
             on_copy_track=self._copy_active_track,
             on_toggle_scan=self._toggle_scan_mode,
@@ -787,6 +1002,7 @@ class EarthRadioApp(Gtk.Application):
             on_seek=self._seek_to,
             on_seek_relative=self._seek_relative,
             on_ask_ai=self._open_ask_ai_now_playing,
+            on_open_queue=self._open_queue_panel,
         )
         root.append(self._now_bar)
 
@@ -838,21 +1054,23 @@ class EarthRadioApp(Gtk.Application):
             ("Space", _("Play / Pause")),
             ("S", _("Stop")),
             ("M", _("Mute / Unmute")),
-            ("[  /  ]", _("Previous / Next station")),
+            ("[  /  ]", _("Previous / Next station or episode")),
             ("R", _("Surprise me")),
             ("X", _("Toggle scan mode")),
             ("T", _("Sleep timer")),
             ("F", _("Favorite")),
             ("C", _("Copy song title")),
             ("1–9", _("Play favorite slot")),
-            ("Ctrl+1–8", _("Switch map tab")),
-            ("Ctrl+9", _("Topics")),
+            ("Ctrl+1", _("Explore")),
+            ("Ctrl+2", _("Library")),
+            ("Ctrl+3", _("Topics")),
+            ("Ctrl+4", _("Schedule")),
             ("Ctrl+0", _("Ask AI")),
-            ("/  ·  Ctrl+F", _("Search stations")),
+            ("/  ·  Ctrl+F", _("Search")),
             ("B", _("Toggle borders")),
             ("0  ·  Home", _("Reset view")),
             ("+  /  −", _("Zoom in / out")),
-            ("Esc", _("Clear or hide window")),
+            ("Esc", _("Close panel or hide window")),
         ]
         for key_txt, desc_txt in pairs:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -900,68 +1118,10 @@ class EarthRadioApp(Gtk.Application):
         tl.append(scope_btn)
         overlay.add_overlay(tl)
 
-        # Top-right HUD: Responsive Skin selector (inline pills when wide, compact menu when narrow) + Borders toggle
-        tr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        tr.set_halign(Gtk.Align.END)
-        tr.set_valign(Gtk.Align.START)
-        tr.set_margin_top(10)
-        tr.set_margin_end(10)
-
-        skin_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        skin_bar.add_css_class("erm-skin-bar")
-        for sk in MAP_SKINS:
-            sbtn = Gtk.Button(label=_(sk.label_key))
-            sbtn.add_css_class("erm-skin-btn")
-            sbtn.set_focus_on_click(False)
-            sbtn.set_tooltip_text(sk.attribution)
-            sbtn.connect("clicked", lambda _b, sid=sk.id: self._select_skin(sid))
-            self._skin_buttons[sk.id] = sbtn
-            skin_bar.append(sbtn)
-        skin_bar.set_visible(False)
-        self._skin_bar = skin_bar
-        tr.append(skin_bar)
-
-        skin_menu_btn = Gtk.MenuButton()
-        skin_menu_btn.add_css_class("erm-hud-btn")
-        skin_menu_btn.set_focus_on_click(False)
-        skin_menu_btn.set_tooltip_text(_("Map skin"))
-        skin_pop = Gtk.Popover()
-        pop_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        for sk in MAP_SKINS:
-            mbtn = Gtk.Button(label=_(sk.label_key))
-            mbtn.add_css_class("erm-btn")
-            mbtn.set_focus_on_click(False)
-            mbtn.set_tooltip_text(sk.attribution)
-            mbtn.connect(
-                "clicked",
-                lambda _b, sid=sk.id, pop=skin_pop: (pop.popdown(), self._select_skin(sid)),
-            )
-            self._skin_menu_buttons[sk.id] = mbtn
-            pop_box.append(mbtn)
-        skin_pop.set_child(pop_box)
-        skin_menu_btn.set_popover(skin_pop)
-        self._skin_menu_btn = skin_menu_btn
-        tr.append(skin_menu_btn)
-
-        borders_btn = Gtk.Button(label=_("Borders"))
-        borders_btn.add_css_class("erm-hud-btn")
-        borders_btn.set_focus_on_click(False)
-        borders_btn.set_tooltip_text(_("Show or hide country border lines (B)"))
-        borders_btn.connect("clicked", lambda _b: self._toggle_borders())
-        self._borders_btn = borders_btn
-        tr.append(borders_btn)
-
-        hud_hide_map_btn = Gtk.Button()
-        hud_hide_map_btn.set_child(Gtk.Image.new_from_icon_name("view-conceal-symbolic"))
-        hud_hide_map_btn.add_css_class("erm-hud-btn")
-        hud_hide_map_btn.set_focus_on_click(False)
-        hud_hide_map_btn.set_tooltip_text(_("Hide map column · Also available in Settings › Window & Interface"))
-        hud_hide_map_btn.connect("clicked", lambda _b: self._toggle_hide_map())
-        self._hud_hide_map_btn = hud_hide_map_btn
-        tr.append(hud_hide_map_btn)
-
-        self._hud_right = tr
-        overlay.add_overlay(tr)
+        # Skins, borders, auto-rotate, day/night and 3D/2D/List now live in the Explore bar.
+        self._skin_bar = None
+        self._hud_right = None
+        self._hud_hide_map_btn = None
 
         # Bottom-left HUD: Map attribution
         attr_strip = Gtk.Box()
@@ -979,7 +1139,7 @@ class EarthRadioApp(Gtk.Application):
         self._attr_lbl = attr
         overlay.add_overlay(attr_strip)
 
-        # Bottom-right HUD: Zoom indicator + Zoom +, Zoom -, Reset View, Auto-Rotate
+        # Bottom-right HUD: Zoom indicator + Zoom +, Zoom -, Reset View
         br = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         br.set_halign(Gtk.Align.END)
         br.set_valign(Gtk.Align.END)
@@ -1012,23 +1172,131 @@ class EarthRadioApp(Gtk.Application):
         rst.set_tooltip_text(_("Reset view (0)"))
         rst.connect("clicked", lambda _b: self._reset_current_view())
         br.append(rst)
-
-        rot = Gtk.Button(label="↻")
-        rot.add_css_class("erm-hud-btn")
-        rot.set_focus_on_click(False)
-        rot.set_tooltip_text(_("Toggle Atlas idle rotation"))
-        rot.connect("clicked", lambda _b: self._toggle_auto_rotate())
-        self._rotate_btn = rot
-        br.append(rot)
-
-        dn = Gtk.Button(label="☀")
-        dn.add_css_class("erm-hud-btn")
-        dn.set_focus_on_click(False)
-        dn.set_tooltip_text(_("Toggle live Day/Night solar terminator"))
-        dn.connect("clicked", lambda _b: self._toggle_day_night())
-        self._day_night_btn = dn
-        br.append(dn)
         overlay.add_overlay(br)
+
+    def _attach_preview_card(self, overlay: Gtk.Overlay) -> None:
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        card.add_css_class("erm-preview-card")
+        card.set_halign(Gtk.Align.CENTER)
+        card.set_valign(Gtk.Align.END)
+        card.set_margin_bottom(30)
+        card.set_margin_start(14)
+        card.set_margin_end(14)
+        card.set_visible(False)
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        info.set_hexpand(True)
+        info.set_valign(Gtk.Align.CENTER)
+        name_lbl = Gtk.Label(label="")
+        name_lbl.add_css_class("erm-station-name")
+        name_lbl.set_use_markup(False)
+        name_lbl.set_xalign(0.0)
+        name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        name_lbl.set_max_width_chars(34)
+        meta_lbl = Gtk.Label(label="")
+        meta_lbl.add_css_class("erm-station-meta")
+        meta_lbl.set_use_markup(False)
+        meta_lbl.set_xalign(0.0)
+        meta_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        meta_lbl.set_max_width_chars(42)
+        info.append(name_lbl)
+        info.append(meta_lbl)
+        card.append(info)
+
+        play_btn = Gtk.Button(label=f"▶ {_('Play')}")
+        play_btn.add_css_class("erm-btn")
+        play_btn.add_css_class("accent")
+        play_btn.set_focus_on_click(False)
+        play_btn.set_valign(Gtk.Align.CENTER)
+        play_btn.connect("clicked", lambda _b: self._play_preview_station())
+        card.append(play_btn)
+
+        fav_btn = Gtk.Button(label="☆")
+        fav_btn.add_css_class("erm-icon-btn")
+        fav_btn.set_focus_on_click(False)
+        fav_btn.set_valign(Gtk.Align.CENTER)
+        fav_btn.set_tooltip_text(_("Favorite"))
+        fav_btn.connect("clicked", lambda _b: self._toggle_preview_favorite())
+        card.append(fav_btn)
+
+        menu_wrap = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        menu_wrap.set_valign(Gtk.Align.CENTER)
+        menu_btn = Gtk.MenuButton()
+        menu_btn.set_icon_name("view-more-symbolic")
+        menu_btn.add_css_class("erm-icon-btn")
+        menu_btn.set_focus_on_click(False)
+        menu_btn.set_tooltip_text(_("More"))
+        menu_btn.set_create_popup_func(self._populate_preview_menu)
+        menu_wrap.append(menu_btn)
+        card.append(menu_wrap)
+
+        close_btn = Gtk.Button(label="×")
+        close_btn.add_css_class("erm-collapse-btn")
+        close_btn.set_focus_on_click(False)
+        close_btn.set_valign(Gtk.Align.CENTER)
+        close_btn.set_tooltip_text(_("Close"))
+        close_btn.connect("clicked", lambda _b: self._dismiss_preview_card())
+        card.append(close_btn)
+
+        self._preview_card = card
+        self._preview_name_lbl = name_lbl
+        self._preview_meta_lbl = meta_lbl
+        self._preview_fav_btn = fav_btn
+        self._preview_menu_wrap = menu_wrap
+        self._preview_menu_btn = menu_btn
+        overlay.add_overlay(card)
+
+    def _populate_preview_menu(self, btn: Gtk.MenuButton, *_args) -> None:
+        st = self._preview_station
+        if st is None:
+            return
+        btn.set_popover(build_station_popover(st, self._station_menu_actions()))
+
+    def _on_map_station_clicked(self, station: RadioStation) -> None:
+        if self._preview_station is not None and self._preview_station.uuid == station.uuid:
+            self._play_and_focus_station(station)
+            return
+        self._show_preview_station(station)
+
+    def _show_preview_station(self, station: RadioStation) -> None:
+        self._preview_station = station
+        if self._preview_name_lbl is not None:
+            self._preview_name_lbl.set_text(station.display_name)
+        if self._preview_meta_lbl is not None:
+            parts = []
+            if station.location_label:
+                parts.append(station.location_label)
+            if station.codec:
+                parts.append(station.codec)
+            if station.bitrate and station.bitrate > 0:
+                parts.append(f"{station.bitrate} kbps")
+            self._preview_meta_lbl.set_text(" · ".join(parts))
+        self._update_preview_card_fav()
+        if self._preview_card is not None:
+            self._preview_card.set_visible(True)
+
+    def _update_preview_card_fav(self) -> None:
+        if self._preview_fav_btn is None or self._preview_station is None:
+            return
+        is_fav = self.favorites_store.is_favorite(self._preview_station.uuid)
+        self._preview_fav_btn.set_label("★" if is_fav else "☆")
+        if is_fav:
+            self._preview_fav_btn.add_css_class("active")
+        else:
+            self._preview_fav_btn.remove_css_class("active")
+
+    def _play_preview_station(self) -> None:
+        if self._preview_station is not None:
+            self._play_station(self._preview_station)
+
+    def _toggle_preview_favorite(self) -> None:
+        if self._preview_station is not None:
+            self._toggle_favorite(self._preview_station)
+
+    def _dismiss_preview_card(self) -> None:
+        self._preview_station = None
+        if self._preview_card is not None:
+            self._preview_card.set_visible(False)
 
     # --- Window show/hide/close ---
 
@@ -1070,6 +1338,9 @@ class EarthRadioApp(Gtk.Application):
         if self._cols_save_id:
             GLib.source_remove(self._cols_save_id)
             self._save_column_widths()
+        if self._queue_undo_timer_id:
+            GLib.source_remove(self._queue_undo_timer_id)
+            self._queue_undo_timer_id = 0
         self._window_visible = False
         self._cancel_sleep_timer(restore_volume=False)
         self._stop_scan_mode()
@@ -1089,14 +1360,18 @@ class EarthRadioApp(Gtk.Application):
     def _is_map_hidden(self) -> bool:
         return bool(self.settings_store.get("hide_map", False))
 
+    def _is_non_geo_view(self, view_id: str | None = None) -> bool:
+        vid = self._active_view_id if view_id is None else view_id
+        return vid in ("library", "topics", "ask_ai")
+
     def _sync_view_tickers(self) -> None:
         if self._globe is None or self._osm_map is None:
             return
-        is_non_geo = self._active_view_id in ("topics", "ask_ai")
+        is_non_geo = self._is_non_geo_view()
         view = view_from_id(self._active_view_id)
         active_explore = (
             self._window_visible
-            and not self._settings_open
+            and self._page == "explore"
             and not is_non_geo
             and not self._small_view
             and not self._is_map_hidden()
@@ -1106,28 +1381,73 @@ class EarthRadioApp(Gtk.Application):
         if self._now_bar is not None:
             self._now_bar.set_window_visible(self._window_visible)
 
-    # --- Views, Continent Tabs, Skins, Borders ---
+    # --- Views, Nav Rail, Explore Mode, Skins, Borders ---
+
+    def _open_explore(self) -> None:
+        self._page = "explore"
+        self._settings_open = False
+        self._select_view(self._last_map_view_id)
+
+    def _set_explore_mode(self, mode: str) -> None:
+        self._page = "explore"
+        self._settings_open = False
+        if mode == "atlas":
+            self.settings_store.set("hide_map", False)
+            self._select_view("atlas")
+        elif mode == "world":
+            self.settings_store.set("hide_map", False)
+            self._select_view(self._last_2d_view_id or "world")
+        elif mode == "list":
+            self.settings_store.set("hide_map", True)
+            self._select_view(self._last_map_view_id)
+
+    def _select_region(self, region_id: str) -> None:
+        rid = view_from_id(region_id).id
+        if rid != "atlas":
+            self._last_2d_view_id = rid
+        self.settings_store.set("hide_map", False)
+        self._page = "explore"
+        self._settings_open = False
+        self._select_view(rid)
+
+    def _set_right_panel(self, mode: str) -> None:
+        if mode not in ("", "stations", "queue"):
+            mode = ""
+        self._right_panel_mode = mode
+        if mode == "stations":
+            self.settings_store.set("drawer_open", True)
+        elif mode == "":
+            self.settings_store.set("drawer_open", False)
+        self._apply_layout_mode()
+
+    def _open_queue_panel(self) -> None:
+        if self._small_view:
+            self._set_small_tab("queue" if self._small_tab != "queue" else "favorites")
+            return
+        if self._right_panel_mode == "queue":
+            self._set_right_panel("")
+        else:
+            self._set_right_panel("queue")
+
+    def _set_small_tab(self, tab: str) -> None:
+        if tab not in ("favorites", "stations", "queue"):
+            tab = "favorites"
+        self._small_tab = tab
+        self._small_show_stations = tab == "stations"
+        self._apply_layout_mode()
 
     def _select_view(self, view_id: str, *, animate: bool = True, keep_settings: bool = False) -> None:
         if self._settings_open and not keep_settings:
-            self._set_settings_open(False)
+            self._page = "explore"
+            self._settings_open = False
 
-        if view_id in ("topics", "ask_ai"):
+        self._dismiss_preview_card()
+
+        if self._is_non_geo_view(view_id):
             if view_id == "ask_ai" and not self._ai_enabled_effective():
                 return
             self._active_view_id = view_id
             self._selected_cluster = None
-            for vid, btn in self._tab_buttons.items():
-                if vid == view_id:
-                    btn.add_css_class("active")
-                else:
-                    btn.remove_css_class("active")
-            if self._center_stack is not None:
-                self._center_stack.set_visible_child_name(view_id)
-            if self._cat_scroll is not None:
-                self._cat_scroll.set_visible(False)
-            if self._station_drawer is not None:
-                self._station_drawer.set_visible(False)
             if view_id == "ask_ai":
                 self._sync_ai_context()
             self.settings_store.set("last_view", view_id)
@@ -1136,20 +1456,10 @@ class EarthRadioApp(Gtk.Application):
 
         view = view_from_id(view_id)
         self._active_view_id = view.id
+        self._last_map_view_id = view.id
+        if not view.is_globe:
+            self._last_2d_view_id = view.id
         self._selected_cluster = None
-
-        for vid, btn in self._tab_buttons.items():
-            if vid == view.id:
-                btn.add_css_class("active")
-            else:
-                btn.remove_css_class("active")
-
-        if self._center_stack is not None:
-            self._center_stack.set_visible_child_name("geo")
-        if self._cat_scroll is not None:
-            self._cat_scroll.set_visible(True)
-        if self._station_drawer is not None:
-            self._station_drawer.set_visible(bool(self.settings_store.get("drawer_open", True)))
 
         if self._map_stack is not None:
             self._map_stack.set_visible_child_name("atlas" if view.is_globe else "map")
@@ -1163,15 +1473,8 @@ class EarthRadioApp(Gtk.Application):
                 self._osm_map.zoom = view.osm_zoom
                 self._osm_map.queue_draw()
 
-        if self._rotate_btn is not None:
-            self._rotate_btn.set_visible(view.is_globe)
-        if self._day_night_btn is not None:
-            self._day_night_btn.set_visible(view.is_globe)
-        if self._borders_btn is not None:
-            self._borders_btn.set_visible(not view.is_globe)
         if self._scope_btn is not None:
             self._scope_btn.set_visible(view.id in CONTINENT_IDS)
-            self._update_skin_hud_mode()
             self._update_scope_btn()
 
         self.settings_store.set("last_view", view.id)
@@ -1204,8 +1507,8 @@ class EarthRadioApp(Gtk.Application):
                 mbtn.set_label(sk_label)
                 mbtn.remove_css_class("accent")
 
-        if self._skin_menu_btn is not None:
-            self._skin_menu_btn.set_label(f"🗺 {_(skin.label_key)}")
+        if self._map_opts_btn is not None:
+            self._map_opts_btn.set_label(f"🗺 {_('Map options')}")
 
         if self._globe is not None:
             self._globe.set_skin_and_theme(skin, accent, is_dark)
@@ -1217,6 +1520,10 @@ class EarthRadioApp(Gtk.Application):
         self._refresh_toggle_buttons()
 
     def _update_skin_hud_mode(self, center_width: int | None = None) -> None:
+        if self._hud_right is None:
+            if self._hud_count_lbl is not None:
+                self._hud_count_lbl.set_visible(True)
+            return
         if self._skin_bar is None or self._skin_menu_btn is None:
             return
         w = center_width
@@ -1315,51 +1622,77 @@ class EarthRadioApp(Gtk.Application):
                 self._fav_toggle_btn.add_css_class("active")
             else:
                 self._fav_toggle_btn.remove_css_class("active")
-        if self._drawer_toggle_btn is not None and self._station_drawer is not None:
-            if self._station_drawer.get_visible():
+        if self._drawer_toggle_btn is not None:
+            drawer_active = self._right_panel_mode == "stations" and not self._is_map_hidden()
+            if drawer_active:
                 self._drawer_toggle_btn.add_css_class("active")
             else:
                 self._drawer_toggle_btn.remove_css_class("active")
-        if self._map_toggle_btn is not None:
-            hide_map = self._is_map_hidden()
-            if not hide_map:
-                self._map_toggle_btn.add_css_class("active")
-                self._map_toggle_btn.set_tooltip_text(
-                    _("Hide map column · Also available in Settings › Window & Interface")
-                )
-            else:
-                self._map_toggle_btn.remove_css_class("active")
-                self._map_toggle_btn.set_tooltip_text(
-                    _("Show map column · Also available in Settings › Window & Interface")
-                )
         if self._small_view_btn is not None:
             if self._small_view:
-                self._small_view_btn.set_label("⤢")
                 self._small_view_btn.add_css_class("active")
                 self._small_view_btn.set_tooltip_text(_("Expand to full view"))
             else:
-                self._small_view_btn.set_label("⤡")
                 self._small_view_btn.remove_css_class("active")
                 self._small_view_btn.set_tooltip_text(
-                    _("Small view · Set as startup default in Settings › Window & Interface")
+                    _("Mini-player · Set as startup default in Settings › Window & Interface")
                 )
-        if self._gear_btn is not None:
-            if self._page == "settings":
-                self._gear_btn.add_css_class("active")
+        # Nav rail active highlight
+        active_nav = "explore"
+        if self._page == "settings":
+            active_nav = "settings"
+        elif self._page == "schedule":
+            active_nav = "schedule"
+        elif self._active_view_id in ("library", "topics", "ask_ai"):
+            active_nav = self._active_view_id
+        for nav_id, (btn, _icon, _lbl) in self._nav_buttons.items():
+            if nav_id == active_nav:
+                btn.add_css_class("active")
             else:
-                self._gear_btn.remove_css_class("active")
-        if self._clock_btn is not None:
-            if self._page == "schedule":
-                self._clock_btn.add_css_class("active")
+                btn.remove_css_class("active")
+        # Explore mode pills: 3D Globe | 2D Map | List
+        hide_map = self._is_map_hidden()
+        view = view_from_id(self._active_view_id)
+        active_mode = "list" if hide_map else ("atlas" if view.is_globe else "world")
+        for mid, mb in self._mode_buttons.items():
+            if mid == active_mode:
+                mb.add_css_class("active")
             else:
-                self._clock_btn.remove_css_class("active")
+                mb.remove_css_class("active")
+        # Region dropdown label and checkmark
+        region_id = self._last_2d_view_id if self._last_2d_view_id != "atlas" else "world"
+        if not view.is_globe:
+            region_id = view.id
+        if self._region_btn is not None:
+            self._region_btn.set_label(_(view_from_id(region_id).label_key))
+        for rid, rb in self._region_menu_buttons.items():
+            lbl = _(view_from_id(rid).label_key)
+            if rid == region_id:
+                rb.set_label(f"✓ {lbl}")
+                rb.add_css_class("accent")
+            else:
+                rb.set_label(lbl)
+                rb.remove_css_class("accent")
+        # Small-view tab buttons
+        for sid, sb in self._small_tab_buttons.items():
+            if sid == self._small_tab:
+                sb.add_css_class("active")
+            else:
+                sb.remove_css_class("active")
+        # Checkmarks for Map options toggle items
+        if self._borders_btn is not None:
+            self._borders_btn.set_label(f"{'✓ ' if show_borders else ''}{_('Borders')}")
+        if self._rotate_btn is not None:
+            self._rotate_btn.set_label(f"{'✓ ' if auto_rotate else ''}{_('Auto-rotate')}")
+        if self._day_night_btn is not None:
+            self._day_night_btn.set_label(f"{'✓ ' if day_night else ''}{_('Live Day/Night terminator')}")
         if self._settings_page is not None:
             self._settings_page.sync_toggles(
                 skin_id=str(self.settings_store.get("skin", "auto")),
                 show_borders=show_borders,
                 auto_rotate=auto_rotate,
                 day_night=day_night,
-                hide_map=self._is_map_hidden(),
+                hide_map=hide_map,
             )
 
     def _on_zoom_changed(self, _zoom: float) -> None:
@@ -1701,6 +2034,12 @@ class EarthRadioApp(Gtk.Application):
                 hd_only=False,
                 exact_geo_only=False,
             )
+        if self._list_station_drawer is not None:
+            self._list_station_drawer.sync_quality_filters(
+                sort_by=self._sort_by,
+                hd_only=False,
+                exact_geo_only=False,
+            )
         if self._search_entry is not None and self._search_entry.get_text():
             self._search_entry.set_text("")
         else:
@@ -1746,13 +2085,17 @@ class EarthRadioApp(Gtk.Application):
         else:
             self._remote_searching = True
             self._search_timer_id = GLib.timeout_add(450, self._trigger_remote_search)
-        if len(self._search_query) >= 2 and self._active_view_id in ("topics", "ask_ai"):
-            self._select_view("atlas", animate=False)
-        if len(self._search_query) >= 2 and self._station_drawer is not None and not self._station_drawer.get_visible():
-            self._station_drawer.set_visible(True)
+        if len(self._search_query) >= 2 and self._is_non_geo_view():
+            self._select_view(self._last_map_view_id, animate=False)
+        if (
+            len(self._search_query) >= 2
+            and not self._small_view
+            and not self._is_map_hidden()
+            and self._right_panel_mode != "stations"
+        ):
+            self._right_panel_mode = "stations"
             self.settings_store.set("drawer_open", True)
-            self._refresh_toggle_buttons()
-            self._schedule_column_apply()
+            self._apply_layout_mode()
         self._apply_filters()
 
     def _on_search_submit(self, entry: Gtk.SearchEntry) -> None:
@@ -1834,11 +2177,11 @@ class EarthRadioApp(Gtk.Application):
 
     def _on_cluster_selected(self, cluster: StationCluster) -> None:
         self._selected_cluster = cluster
-        if self._station_drawer is not None and not self._station_drawer.get_visible():
-            self._station_drawer.set_visible(True)
+        self._dismiss_preview_card()
+        if not self._small_view and self._right_panel_mode != "stations":
+            self._right_panel_mode = "stations"
             self.settings_store.set("drawer_open", True)
-            self._refresh_toggle_buttons()
-            self._schedule_column_apply()
+            self._apply_layout_mode()
         self._refresh_drawer()
 
     def _clear_cluster_selection(self) -> None:
@@ -1849,23 +2192,40 @@ class EarthRadioApp(Gtk.Application):
             self._osm_map.set_selected_cluster(None)
         self._refresh_drawer()
 
+    def _active_filter_tags(self) -> list[str]:
+        tags: list[str] = []
+        if self._active_view_id in CONTINENT_IDS and self._continent_filter_only:
+            tags.append(_(view_from_id(self._active_view_id).label_key))
+        if self._active_category != "all":
+            tags.append(_(category_from_id(self._active_category).label_key))
+        if self._search_query:
+            tags.append(f'"{self._search_query}"')
+        if self._hd_only:
+            tags.append("HD")
+        if self._exact_geo_only:
+            tags.append("GPS")
+        return tags
+
     def _refresh_drawer(self) -> None:
-        if self._station_drawer is None:
+        drawers = [d for d in (self._station_drawer, self._list_station_drawer) if d is not None]
+        if not drawers:
             return
         fav_ids = {s.uuid for s in self.favorites_store.items}
         active_uuid = self._last_snapshot.station.uuid if self._last_snapshot.station else None
 
         if self._selected_cluster is not None:
             loc = self._selected_cluster.primary.location_label or self._selected_cluster.primary.country or _("Cluster")
-            self._station_drawer.set_stations(
-                loc,
-                list(self._selected_cluster.stations),
-                favorite_uuids=fav_ids,
-                active_uuid=active_uuid,
-                is_cluster=True,
-                searching=False,
-                has_filters=False,
-            )
+            for drawer in drawers:
+                drawer.set_stations(
+                    loc,
+                    list(self._selected_cluster.stations),
+                    favorite_uuids=fav_ids,
+                    active_uuid=active_uuid,
+                    is_cluster=True,
+                    searching=False,
+                    has_filters=False,
+                    active_filter_tags=[],
+                )
             return
 
         if self._search_query:
@@ -1877,15 +2237,19 @@ class EarthRadioApp(Gtk.Application):
         else:
             title = _("Top Stations")
 
-        self._station_drawer.set_stations(
-            title,
-            self._filtered_stations,
-            favorite_uuids=fav_ids,
-            active_uuid=active_uuid,
-            is_cluster=False,
-            searching=self._remote_searching,
-            has_filters=bool(self._search_query or self._active_category != "all" or self._hd_only or self._exact_geo_only),
-        )
+        tags = self._active_filter_tags()
+        has_filters = bool(tags)
+        for drawer in drawers:
+            drawer.set_stations(
+                title,
+                self._filtered_stations,
+                favorite_uuids=fav_ids,
+                active_uuid=active_uuid,
+                is_cluster=False,
+                searching=self._remote_searching,
+                has_filters=has_filters,
+                active_filter_tags=tags,
+            )
 
     # --- Playback, Sleep Timer, Scan Mode & Status ---
 
@@ -1994,7 +2358,12 @@ class EarthRadioApp(Gtk.Application):
 
     def _play_and_focus_station(self, station: RadioStation) -> None:
         self._play_station(station)
-        if not self._small_view and not self._is_map_hidden():
+        if (
+            self._page == "explore"
+            and not self._small_view
+            and not self._is_non_geo_view()
+            and not self._is_map_hidden()
+        ):
             self._focus_station(station)
 
     def _play_contribution(self, contribution: AudioContribution) -> None:
@@ -2066,13 +2435,61 @@ class EarthRadioApp(Gtk.Application):
                 self._show_toast(_("Saved to queue"))
         self._refresh_queue_ui()
 
+    def _move_queue_item(self, from_idx: int, to_idx: int) -> None:
+        self.topic_queue_store.move(from_idx, to_idx)
+        self._refresh_queue_ui()
+
+    def _step_queue(self, delta: int) -> None:
+        items = self.topic_queue_store.items
+        if not items:
+            return
+        active_cid = (
+            self._last_snapshot.contribution.id
+            if self._last_snapshot.contribution is not None
+            else None
+        )
+        if active_cid is None:
+            target = items[0] if delta >= 0 else items[-1]
+        elif delta >= 0:
+            target = self.topic_queue_store.next_after(active_cid)
+        else:
+            target = self.topic_queue_store.previous_before(active_cid)
+        if target is not None:
+            self._play_contribution(target)
+
     def _remove_from_queue(self, item_id: str) -> None:
         if self.topic_queue_store.remove(item_id) is not None:
             self._refresh_queue_ui()
 
     def _clear_queue(self) -> None:
-        self.topic_queue_store.clear()
+        snapshot = self.topic_queue_store.clear_with_snapshot()
+        if not snapshot:
+            return
+        self._queue_undo_snapshot = snapshot
+        if self._queue_undo_lbl is not None:
+            self._queue_undo_lbl.set_text(_("Cleared {0} items from Up Next").format(len(snapshot)))
+        if self._queue_undo_bar is not None:
+            self._queue_undo_bar.set_visible(True)
+        if self._queue_undo_timer_id:
+            GLib.source_remove(self._queue_undo_timer_id)
+        self._queue_undo_timer_id = GLib.timeout_add(7000, self._dismiss_queue_undo)
         self._refresh_queue_ui()
+
+    def _undo_clear_queue(self) -> None:
+        snapshot = self._queue_undo_snapshot
+        self._dismiss_queue_undo()
+        if snapshot:
+            self.topic_queue_store.restore_all(snapshot)
+            self._refresh_queue_ui()
+
+    def _dismiss_queue_undo(self) -> bool:
+        if self._queue_undo_timer_id:
+            GLib.source_remove(self._queue_undo_timer_id)
+            self._queue_undo_timer_id = 0
+        self._queue_undo_snapshot = []
+        if self._queue_undo_bar is not None:
+            self._queue_undo_bar.set_visible(False)
+        return False
 
     def _refresh_queue_ui(self) -> None:
         items = self.topic_queue_store.items
@@ -2083,8 +2500,19 @@ class EarthRadioApp(Gtk.Application):
         )
         if self._favorites_panel is not None:
             self._favorites_panel.set_queue(items, active_cid)
+        if self._up_next_panel is not None:
+            self._up_next_panel.set_items(
+                items,
+                active_id=active_cid,
+                is_playing=self._last_snapshot.status == "playing",
+            )
         if self._topic_view is not None:
             self._topic_view.set_queue_ids({c.id for c in items})
+        if self._now_bar is not None:
+            self._now_bar.set_queue_count(len(items))
+            can_prev = bool(active_cid and self.topic_queue_store.previous_before(active_cid) is not None)
+            can_next = bool(active_cid and self.topic_queue_store.next_after(active_cid) is not None)
+            self._now_bar.set_episode_nav(can_prev=can_prev, can_next=can_next)
 
     def _open_safe_https_url(self, url: str) -> None:
         clean = (url or "").strip()
@@ -2105,15 +2533,10 @@ class EarthRadioApp(Gtk.Application):
             self._play_station(st)
 
     def _step_station(self, delta: int, *, skip_failed: bool = False) -> None:
-        """Surf to Previous (-1) or Next (+1) station or queued topic episode."""
-        active_contrib = self._last_snapshot.contribution
-        if self._last_snapshot.is_on_demand and active_contrib is not None:
-            q_items = self.topic_queue_store.items
-            if len(q_items) > 1:
-                idx = next((i for i, c in enumerate(q_items) if c.id == active_contrib.id), -1)
-                if idx >= 0:
-                    self._play_contribution(q_items[(idx + delta) % len(q_items)])
-                    return
+        """Surf to Previous (-1) or Next (+1) station, or step within Up Next when on-demand."""
+        if self._last_snapshot.is_on_demand:
+            self._step_queue(delta)
+            return
 
         active = self._last_snapshot.station
         favs = self.favorites_store.items
@@ -2176,7 +2599,8 @@ class EarthRadioApp(Gtk.Application):
         if not station.has_geo or station.lat is None or station.lon is None:
             return
         if self._settings_open:
-            self._set_settings_open(False)
+            self._page = "explore"
+            self._settings_open = False
         layout_changed = False
         if self._small_view:
             self._small_view = False
@@ -2184,10 +2608,10 @@ class EarthRadioApp(Gtk.Application):
         if self._is_map_hidden():
             self.settings_store.set("hide_map", False)
             layout_changed = True
-        if layout_changed:
+        if self._is_non_geo_view():
+            self._select_view(self._last_map_view_id or "atlas", animate=False)
+        elif layout_changed:
             self._apply_layout_mode()
-        if self._active_view_id in ("topics", "ask_ai"):
-            self._select_view("atlas", animate=False)
         view = view_from_id(self._active_view_id)
         if view.is_globe and self._globe is not None:
             self._globe.fly_to(station.lat, station.lon, zoom=max(self._globe.camera.zoom, 2.4))
@@ -2266,6 +2690,9 @@ class EarthRadioApp(Gtk.Application):
         is_fav = bool(active_st and not snap.is_on_demand and self.favorites_store.is_favorite(active_st.uuid))
         if self._now_bar is not None:
             self._now_bar.update(snap, is_favorite=is_fav)
+            can_prev = bool(active_cid and self.topic_queue_store.previous_before(active_cid) is not None)
+            can_next = bool(active_cid and self.topic_queue_store.next_after(active_cid) is not None)
+            self._now_bar.set_episode_nav(can_prev=can_prev, can_next=can_next)
         map_st = None if snap.is_on_demand else active_st
         if self._globe is not None:
             self._globe.set_playback(map_st, snap.status == "playing" and map_st is not None)
@@ -2276,13 +2703,26 @@ class EarthRadioApp(Gtk.Application):
                 active_st.uuid if map_st else None,
                 active_contribution_id=active_cid,
             )
+        if self._up_next_panel is not None:
+            self._up_next_panel.set_items(
+                self.topic_queue_store.items,
+                active_id=active_cid,
+                is_playing=snap.status == "playing",
+            )
         if self._topic_view is not None:
             self._topic_view.set_active_contribution(active_cid, is_playing=snap.status == "playing")
+        fav_ids = {s.uuid for s in self.favorites_store.items}
         if self._station_drawer is not None:
             self._station_drawer.update_state(
-                favorite_uuids={s.uuid for s in self.favorites_store.items},
+                favorite_uuids=fav_ids,
                 active_uuid=active_st.uuid if map_st else None,
             )
+        if self._list_station_drawer is not None:
+            self._list_station_drawer.update_state(
+                favorite_uuids=fav_ids,
+                active_uuid=active_st.uuid if map_st else None,
+            )
+        self._update_preview_card_fav()
         # Skip immediate disk write when only volume or on-demand playback position moved
         same_core = (
             prev.status == snap.status
@@ -2529,11 +2969,18 @@ class EarthRadioApp(Gtk.Application):
         active_uuid = active_st.uuid if active_st else None
         if self._favorites_panel is not None:
             self._favorites_panel.set_favorites(items, active_uuid)
+        fav_ids = {s.uuid for s in items}
         if self._station_drawer is not None:
             self._station_drawer.update_state(
-                favorite_uuids={s.uuid for s in items},
+                favorite_uuids=fav_ids,
                 active_uuid=active_uuid,
             )
+        if self._list_station_drawer is not None:
+            self._list_station_drawer.update_state(
+                favorite_uuids=fav_ids,
+                active_uuid=active_uuid,
+            )
+        self._update_preview_card_fav()
         if self._now_bar is not None:
             self._now_bar.update(
                 self._last_snapshot,
@@ -2600,61 +3047,82 @@ class EarthRadioApp(Gtk.Application):
         self._refresh_favorites_ui()
 
     def _apply_layout_mode(self) -> None:
-        """Apply small-view and hide-map visibility across topbar, strips, and Explore columns."""
-        is_non_geo = self._active_view_id in ("topics", "ask_ai")
+        """Apply Nav Rail, Explore mode, Mini-player, and Right Panel visibility."""
+        is_non_geo = self._is_non_geo_view()
         hide_map = self._is_map_hidden()
+        on_side_page = self._page in ("settings", "schedule")
 
         if self._small_view:
-            if self._tabs_scroll is not None:
-                self._tabs_scroll.set_visible(False)
-            if self._cat_scroll is not None:
-                self._cat_scroll.set_visible(False)
-            if self._map_toggle_btn is not None:
-                self._map_toggle_btn.set_visible(False)
-            if self._shortcuts_btn is not None:
-                self._shortcuts_btn.set_visible(False)
-            if self._clock_wrap is not None:
-                self._clock_wrap.set_visible(False)
+            if self._nav_rail is not None:
+                self._nav_rail.set_visible(False)
+            if self._small_header is not None:
+                self._small_header.set_visible(True)
+            if self._explore_header is not None:
+                show_search_only = self._small_tab == "stations"
+                self._explore_header.set_visible(show_search_only)
+            for w in (self._mode_bar, self._region_btn, self._surp_btn, self._drawer_toggle_btn, self._map_opts_btn, self._cat_scroll):
+                if w is not None:
+                    w.set_visible(False)
             if self._search_entry is not None:
-                self._search_entry.set_visible(self._small_show_stations)
-            if self._center_overlay is not None:
-                self._center_overlay.set_visible(False)
-            if self._favorites_panel is not None:
-                self._favorites_panel.set_visible(not self._small_show_stations)
-            if self._station_drawer is not None:
-                self._station_drawer.set_visible(self._small_show_stations)
-            if self._cols_inner is not None:
-                self._cols_inner.set_visible(self._small_show_stations)
+                self._search_entry.set_visible(self._small_tab == "stations")
+            if self._small_tab == "favorites":
+                if self._center_overlay is not None:
+                    self._center_overlay.set_visible(True)
+                if self._main_stack is not None:
+                    self._main_stack.set_visible_child_name("library")
+                if self._right_stack is not None:
+                    self._right_stack.set_visible(False)
+            elif self._small_tab == "stations":
+                if self._center_overlay is not None:
+                    self._center_overlay.set_visible(True)
+                if self._main_stack is not None:
+                    self._main_stack.set_visible_child_name("list")
+                if self._right_stack is not None:
+                    self._right_stack.set_visible(False)
+            else:  # queue
+                if self._center_overlay is not None:
+                    self._center_overlay.set_visible(False)
+                if self._right_stack is not None:
+                    self._right_stack.set_visible_child_name("queue")
+                    self._right_stack.set_visible(True)
         else:
-            if self._tabs_scroll is not None:
-                self._tabs_scroll.set_visible(True)
-            if self._cat_scroll is not None:
-                self._cat_scroll.set_visible(not is_non_geo)
-            if self._map_toggle_btn is not None:
-                self._map_toggle_btn.set_visible(True)
-            if self._shortcuts_btn is not None:
-                self._shortcuts_btn.set_visible(True)
-            if self._clock_wrap is not None:
-                self._clock_wrap.set_visible(True)
-            if self._search_entry is not None:
-                self._search_entry.set_visible(True)
-
-            center_vis = is_non_geo or not hide_map
-            fav_vis = bool(self.settings_store.get("favorites_open", True))
-            drawer_vis = False if is_non_geo else bool(self.settings_store.get("drawer_open", True))
-            if not center_vis and not fav_vis and not drawer_vis:
-                if self.favorites_store.items:
-                    fav_vis = True
-                else:
-                    drawer_vis = True
+            if self._nav_rail is not None:
+                self._nav_rail.set_visible(True)
+            if self._small_header is not None:
+                self._small_header.set_visible(False)
             if self._center_overlay is not None:
-                self._center_overlay.set_visible(center_vis)
-            if self._favorites_panel is not None:
-                self._favorites_panel.set_visible(fav_vis)
-            if self._station_drawer is not None:
-                self._station_drawer.set_visible(drawer_vis)
-            if self._cols_inner is not None:
-                self._cols_inner.set_visible(center_vis or drawer_vis)
+                self._center_overlay.set_visible(True)
+            for w in (self._mode_bar, self._region_btn, self._search_entry, self._surp_btn, self._drawer_toggle_btn, self._map_opts_btn, self._cat_scroll):
+                if w is not None:
+                    w.set_visible(True)
+
+            if on_side_page:
+                if self._explore_header is not None:
+                    self._explore_header.set_visible(False)
+                if self._main_stack is not None:
+                    self._main_stack.set_visible_child_name(self._page)
+            elif is_non_geo:
+                if self._explore_header is not None:
+                    self._explore_header.set_visible(False)
+                if self._main_stack is not None:
+                    self._main_stack.set_visible_child_name(self._active_view_id)
+            else:
+                if self._explore_header is not None:
+                    self._explore_header.set_visible(True)
+                if self._main_stack is not None:
+                    self._main_stack.set_visible_child_name("list" if hide_map else "geo")
+
+            show_right = False
+            if self._right_panel_mode == "queue":
+                show_right = True
+                if self._right_stack is not None:
+                    self._right_stack.set_visible_child_name("queue")
+            elif self._right_panel_mode == "stations" and not on_side_page and not is_non_geo and not hide_map:
+                show_right = True
+                if self._right_stack is not None:
+                    self._right_stack.set_visible_child_name("stations")
+            if self._right_stack is not None:
+                self._right_stack.set_visible(show_right)
 
         self._refresh_toggle_buttons()
         self._schedule_column_apply()
@@ -2663,50 +3131,33 @@ class EarthRadioApp(Gtk.Application):
     def _toggle_small_view(self) -> None:
         self._small_view = not self._small_view
         if self._small_view and self._page != "explore":
-            self._set_page("explore")
+            self._page = "explore"
+            self._settings_open = False
         self._apply_layout_mode()
 
     def _toggle_hide_map(self) -> None:
         next_val = not self._is_map_hidden()
         self.settings_store.set("hide_map", next_val)
-        if next_val and not bool(self.settings_store.get("favorites_open", True)) and not bool(
-            self.settings_store.get("drawer_open", True)
-        ):
-            if self.favorites_store.items:
-                self.settings_store.set("favorites_open", True)
-            else:
-                self.settings_store.set("drawer_open", True)
         self._apply_layout_mode()
 
     def _toggle_favorites_panel(self) -> None:
-        if self._favorites_panel is None:
-            return
         if self._small_view:
-            self._small_show_stations = False
-            self._apply_layout_mode()
+            self._set_small_tab("favorites")
             return
-        vis = not self._favorites_panel.get_visible()
-        if not vis and self._is_map_hidden() and self._active_view_id not in ("topics", "ask_ai"):
-            if self._station_drawer is None or not self._station_drawer.get_visible():
-                self._toggle_hide_map()
-                return
-        self.settings_store.set("favorites_open", vis)
-        self._apply_layout_mode()
+        self._select_view("library")
 
     def _toggle_station_drawer(self) -> None:
-        if self._station_drawer is None:
-            return
         if self._small_view:
-            self._small_show_stations = True
-            self._apply_layout_mode()
+            self._set_small_tab("stations")
             return
-        vis = not self._station_drawer.get_visible()
-        if not vis and self._is_map_hidden() and self._active_view_id not in ("topics", "ask_ai"):
-            if self._favorites_panel is None or not self._favorites_panel.get_visible():
-                self._toggle_hide_map()
-                return
-        self.settings_store.set("drawer_open", vis)
-        self._apply_layout_mode()
+        if self._is_map_hidden() and not self._is_non_geo_view():
+            self._set_explore_mode("atlas")
+            self._set_right_panel("stations")
+            return
+        if self._right_panel_mode == "stations":
+            self._set_right_panel("")
+        else:
+            self._set_right_panel("stations")
 
     # --- Resizable columns ---
 
@@ -2754,43 +3205,45 @@ class EarthRadioApp(Gtk.Application):
         return left, right
 
     def _apply_column_widths(self) -> bool:
-        outer, inner = self._cols_outer, self._cols_inner
-        if outer is None or inner is None or self._favorites_panel is None or self._station_drawer is None:
+        outer = self._cols_outer
+        if outer is None or self._right_stack is None or self._center_overlay is None:
             return False
         total = outer.get_width()
         if total <= 0:
             return False  # not allocated yet
-        left_vis = self._favorites_panel.get_visible()
-        center_vis = self._center_overlay.get_visible() if self._center_overlay is not None else True
-        right_vis = self._station_drawer.get_visible()
-        hl = self._paned_handle_width(outer)
-        hr = self._paned_handle_width(inner)
-        if not center_vis:
-            if left_vis and right_vis:
-                left = self._left_w or max(FAVORITES_MIN_WIDTH, (total - hl) // 2)
-                left = max(FAVORITES_MIN_WIDTH, min(left, max(FAVORITES_MIN_WIDTH, total - hl - DRAWER_MIN_WIDTH)))
-                self._cols_applying = True
-                try:
-                    outer.set_position(left)
-                finally:
-                    self._cols_applying = False
+        center_vis = self._center_overlay.get_visible()
+        right_vis = self._right_stack.get_visible()
+        if not (center_vis and right_vis):
             return True
-        left, right = self._column_targets(total, left_vis, right_vis, hl, hr)
-        inner_total = total - (left + hl if left_vis else 0)
+        handle_w = self._paned_handle_width(outer)
+        right = self._right_w or min(330, max(DRAWER_MIN_WIDTH, total * 28 // 100))
+        right = max(DRAWER_MIN_WIDTH, right)
+        max_right = max(DRAWER_MIN_WIDTH, total - handle_w - CENTER_MIN_WIDTH)
+        right = min(right, max_right)
+        pos = max(0, total - handle_w - right)
         self._cols_applying = True
         try:
-            if left_vis:
-                outer.set_position(left)
-            if right_vis:
-                inner.set_position(max(0, inner_total - hr - right))
+            outer.set_position(pos)
         finally:
             self._cols_applying = False
-        center_w = total - (left + hl if left_vis else 0) - (right + hr if right_vis else 0)
-        self._update_skin_hud_mode(center_w)
         return True
 
     def _on_window_width(self, width: int) -> None:
         """Window width changed (also below the content's natural width): compact layouts."""
+        extended = width >= 960
+        if self._nav_rail is not None and extended != self._nav_extended:
+            self._nav_extended = extended
+            self._nav_rail.set_size_request(164 if extended else 52, -1)
+            if self._brand_lbl is not None:
+                self._brand_lbl.set_visible(extended)
+            for _nav_id, (btn, icon_txt, label_txt) in self._nav_buttons.items():
+                btn.set_label(f"{icon_txt}  {label_txt}" if extended else icon_txt)
+                child = btn.get_child()
+                if isinstance(child, Gtk.Label):
+                    child.set_xalign(0.0 if extended else 0.5)
+            if self._shortcuts_lbl is not None:
+                self._shortcuts_lbl.set_text(f"?  {_('Shortcuts')}" if extended else "?")
+                self._shortcuts_lbl.set_xalign(0.0 if extended else 0.5)
         if self._now_bar is not None:
             self._now_bar.set_compact(width < NOW_BAR_COMPACT_WIDTH)
         if self._settings_page is not None:
@@ -3282,12 +3735,11 @@ class EarthRadioApp(Gtk.Application):
             )
 
     def _apply_ai_station_filter(self, action: StationFilterAction) -> None:
-        self._select_view("atlas", animate=False)
-        if self._station_drawer is not None and not self._station_drawer.get_visible():
-            self._station_drawer.set_visible(True)
+        self._select_view(self._last_map_view_id or "atlas", animate=False)
+        if not self._small_view and not self._is_map_hidden() and self._right_panel_mode != "stations":
+            self._right_panel_mode = "stations"
             self.settings_store.set("drawer_open", True)
-            self._refresh_toggle_buttons()
-            self._schedule_column_apply()
+            self._apply_layout_mode()
 
         self._active_category = category_from_id(action.category).id
         self._hd_only = bool(action.hd_only)
@@ -3299,6 +3751,12 @@ class EarthRadioApp(Gtk.Application):
                 btn.remove_css_class("active")
         if self._station_drawer is not None:
             self._station_drawer.sync_quality_filters(
+                sort_by=self._sort_by,
+                hd_only=self._hd_only,
+                exact_geo_only=self._exact_geo_only,
+            )
+        if self._list_station_drawer is not None:
+            self._list_station_drawer.sync_quality_filters(
                 sort_by=self._sort_by,
                 hd_only=self._hd_only,
                 exact_geo_only=self._exact_geo_only,
@@ -3764,14 +4222,11 @@ class EarthRadioApp(Gtk.Application):
         """explore, settings or schedule (side pages close with Esc / Backspace)."""
         self._page = page if page in ("settings", "schedule") else "explore"
         self._settings_open = self._page != "explore"
-        if self._main_stack is not None:
-            self._main_stack.set_visible_child_name(self._page)
         if self._page == "settings":
             self._refresh_ai_helpers_async()
         elif self._page == "schedule":
             self._refresh_schedule_ui()
-        self._refresh_toggle_buttons()
-        self._sync_view_tickers()
+        self._apply_layout_mode()
 
     def _set_settings_open(self, opened: bool) -> None:
         self._set_page("settings" if opened else "explore")
@@ -3879,16 +4334,18 @@ class EarthRadioApp(Gtk.Application):
             self._quit_completely()
             return True
 
-        # Ctrl+F focuses Topic Search / Ask AI prompt when active, otherwise global station search
+        # Ctrl+F focuses the active workspace's search field
         if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
             if self._settings_open:
                 self._set_settings_open(False)
             if self._small_view:
-                if not self._small_show_stations:
-                    self._small_show_stations = True
-                    self._apply_layout_mode()
+                if self._small_tab != "stations":
+                    self._set_small_tab("stations")
                 if self._search_entry is not None:
                     self._search_entry.grab_focus()
+                return True
+            if self._active_view_id == "library" and self._favorites_panel is not None:
+                self._favorites_panel.focus_search()
                 return True
             if self._active_view_id == "topics" and self._topic_view is not None:
                 self._topic_view.focus_search()
@@ -3900,16 +4357,22 @@ class EarthRadioApp(Gtk.Application):
                 self._search_entry.grab_focus()
                 return True
 
-        # Ctrl+1..8 switch Atlas 3D / World / Continents; Ctrl+9 Topics; Ctrl+0 Ask AI
-        if ctrl and Gdk.KEY_1 <= keyval <= Gdk.KEY_8:
-            idx = keyval - Gdk.KEY_1
-            if 0 <= idx < len(VIEW_TABS):
-                self._small_view = False
-                self._select_view(VIEW_TABS[idx].id)
-                return True
-        if ctrl and keyval == Gdk.KEY_9:
+        # Ctrl+1 Explore, Ctrl+2 Library, Ctrl+3 Topics, Ctrl+4 Schedule, Ctrl+0 Ask AI
+        if ctrl and keyval == Gdk.KEY_1:
+            self._small_view = False
+            self._open_explore()
+            return True
+        if ctrl and keyval == Gdk.KEY_2:
+            self._small_view = False
+            self._select_view("library")
+            return True
+        if ctrl and keyval == Gdk.KEY_3:
             self._small_view = False
             self._select_view("topics")
+            return True
+        if ctrl and keyval == Gdk.KEY_4:
+            self._small_view = False
+            self._set_schedule_open(True)
             return True
         if ctrl and keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
             if self._ai_enabled_effective():
@@ -3926,7 +4389,7 @@ class EarthRadioApp(Gtk.Application):
             return True
 
         if keyval == Gdk.KEY_Escape:
-            # First clear/unfocus any active search/text input so Esc never hides the window unexpectedly
+            # Unwind cleanly: input -> settings/schedule -> preview card -> right panel -> cluster -> search -> hide
             if self._favorites_panel is not None and self._favorites_panel.clear_search_or_unfocus():
                 return True
             if self._topic_view is not None and self._topic_view.clear_search_or_unfocus():
@@ -3940,7 +4403,13 @@ class EarthRadioApp(Gtk.Application):
                     self._window.set_focus(None)
                 return True
             if self._settings_open:
-                self._set_settings_open(False)
+                self._set_page("explore")
+                return True
+            if self._preview_station is not None:
+                self._dismiss_preview_card()
+                return True
+            if self._right_panel_mode and not self._small_view:
+                self._set_right_panel("")
                 return True
             if self._selected_cluster is not None:
                 self._clear_cluster_selection()
@@ -3955,18 +4424,20 @@ class EarthRadioApp(Gtk.Application):
             return False
 
         if keyval == Gdk.KEY_BackSpace and self._settings_open:
-            self._set_settings_open(False)
+            self._set_page("explore")
             return True
 
         if keyval == Gdk.KEY_slash:
             if self._settings_open:
-                self._set_settings_open(False)
+                self._set_page("explore")
             if self._small_view:
-                if not self._small_show_stations:
-                    self._small_show_stations = True
-                    self._apply_layout_mode()
+                if self._small_tab != "stations":
+                    self._set_small_tab("stations")
                 if self._search_entry is not None:
                     self._search_entry.grab_focus()
+                return True
+            if self._active_view_id == "library" and self._favorites_panel is not None:
+                self._favorites_panel.focus_search()
                 return True
             if self._active_view_id == "topics" and self._topic_view is not None:
                 self._topic_view.focus_search()
@@ -4024,12 +4495,12 @@ class EarthRadioApp(Gtk.Application):
             return True
 
         if keyval in (Gdk.KEY_b, Gdk.KEY_B):
-            if self._active_view_id not in ("topics", "ask_ai") and not view_from_id(self._active_view_id).is_globe:
+            if not self._is_non_geo_view() and not self._is_map_hidden() and not view_from_id(self._active_view_id).is_globe:
                 self._toggle_borders()
                 return True
 
         if keyval in (Gdk.KEY_0, Gdk.KEY_KP_0, Gdk.KEY_Home):
-            if self._active_view_id not in ("topics", "ask_ai"):
+            if not self._is_non_geo_view() and not self._is_map_hidden():
                 self._reset_current_view()
                 return True
 
@@ -4053,7 +4524,7 @@ class EarthRadioApp(Gtk.Application):
                 self._play_and_focus_station(slot_st)
                 return True
 
-        if self._active_view_id in ("topics", "ask_ai"):
+        if self._is_non_geo_view() or self._is_map_hidden():
             if self._last_snapshot.is_on_demand:
                 if keyval == Gdk.KEY_Left:
                     self._seek_relative(-15.0)
