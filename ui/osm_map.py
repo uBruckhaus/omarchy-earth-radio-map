@@ -82,6 +82,7 @@ class OsmMapWidget(Gtk.Widget):
         self._on_viewport_changed = on_viewport_changed
         self._on_clear_selection = on_clear_selection
         self._on_zoom_changed = on_zoom_changed
+        self._last_singleton_hit: tuple[float, RadioStation] | None = None
 
         # Camera in geographic coordinates + fractional zoom
         self.center_lat: float = 20.0
@@ -413,7 +414,13 @@ class OsmMapWidget(Gtk.Widget):
         if self._drag_moved:
             return
         hit = self._hit_cluster(x, y)
+        now = time.monotonic()
         if n_press >= 2 and (hit is None or hit.count > 1):
+            last = self._last_singleton_hit
+            self._last_singleton_hit = None
+            if last is not None and (now - last[0]) <= 0.8:
+                self._on_play_station(last[1])
+                return
             lat, lon = self.screen_to_geo(x, y, float(self.get_width()), float(self.get_height()))
             self.fly_to(lat, lon, zoom=min(float(self._skin.max_zoom), self.zoom + 1.5), duration=0.35)
             return
@@ -421,10 +428,10 @@ class OsmMapWidget(Gtk.Widget):
             if hit.count == 1:
                 self._selected_cluster = None
                 self._selected_uuids = frozenset()
+                self._last_singleton_hit = None if n_press >= 2 else (now, hit.primary)
                 self._on_play_station(hit.primary)
-                if self.zoom < 6.0:
-                    self.fly_to(hit.lat, hit.lon, zoom=max(self.zoom, 6.0), duration=0.45)
             else:
+                self._last_singleton_hit = None
                 self._selected_cluster = hit
                 self._selected_uuids = frozenset(s.uuid for s in hit.stations)
                 self._on_select_cluster(hit)

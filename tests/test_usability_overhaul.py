@@ -340,6 +340,61 @@ class TestUsabilityOverhaulGtk(unittest.TestCase):
         self.assertTrue(svc._effective_can_prev(live))
         self.assertTrue(svc._effective_can_next(live))
 
+    def test_double_click_beacon_survives_camera_shift(self) -> None:
+        from radio.globe_math import StationCluster
+
+        app = self._build_app()
+        st = _station("shift-1", "Radio Swiss Classic")
+        cluster = StationCluster(lat=47.37, lon=8.54, stations=(st,))
+
+        for widget in (app._globe, app._osm_map):
+            with self.subTest(widget=type(widget).__name__):
+                app._dismiss_preview_card()
+                app.player.played_stations.clear()
+                widget._last_singleton_hit = None
+                widget._drag_moved = False
+                # First release hits beacon -> opens preview card
+                with mock.patch.object(widget, "_hit_cluster", return_value=cluster):
+                    widget._on_click_released(None, 1, 120.0, 120.0)
+                self.assertTrue(app._preview_card.get_visible())
+                self.assertEqual(app.player.played_stations, [])
+
+                # Second release misses beacon (simulated camera shift) -> still plays instead of zooming
+                played_at_fly: list[int] = []
+                with (
+                    mock.patch.object(widget, "_hit_cluster", return_value=None),
+                    mock.patch.object(
+                        widget, "fly_to", lambda *a, **k: played_at_fly.append(len(app.player.played_stations))
+                    ),
+                ):
+                    widget._on_click_released(None, 2, 120.0, 120.0)
+                self.assertEqual([s.uuid for s in app.player.played_stations], ["shift-1"])
+                self.assertTrue(all(n == 1 for n in played_at_fly))
+
+    def test_escape_in_library_preserves_hidden_stations_drawer(self) -> None:
+        app = self._build_app()
+        app._set_right_panel("stations")
+        app._select_view("library")
+        self.assertFalse(app._right_stack.get_visible())
+        app._on_key_pressed(None, Gdk.KEY_Escape, 0, Gdk.ModifierType(0))
+        self.assertEqual(app._right_panel_mode, "stations")
+        self.assertTrue(app.settings_store.get("drawer_open"))
+
+    def test_queue_target_handles_on_demand_without_contribution(self) -> None:
+        app = self._build_app()
+        ep1, ep2 = _contrib("od-1", "One"), _contrib("od-2", "Two")
+        app.topic_queue_store.add(ep1)
+        app.topic_queue_store.add(ep2)
+        app._last_snapshot = PlaybackSnapshot(
+            status="playing",
+            station=None,
+            contribution=None,
+            is_on_demand=True,
+            volume=75,
+        )
+        self.assertEqual(app._queue_target(1).id, "od-1")
+        self.assertEqual(app._queue_target(-1).id, "od-2")
+
     def test_handle_args_page_exits_mini_player(self) -> None:
         app = self._build_app()
         app.settings_store.set("start_small_view", True)

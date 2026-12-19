@@ -181,6 +181,7 @@ BarWidget {
     onFileChanged: reload()
     onLoaded: {
       const txt = text() || ""
+      if (txt.length > 65536) return
       const gMatch = /^\s*green\s*=\s*"(#[0-9a-fA-F]{6})"/m.exec(txt)
       root.green = gMatch ? gMatch[1] : "#66c98b"
       const rMatch = /^\s*red\s*=\s*"(#[0-9a-fA-F]{6})"/m.exec(txt)

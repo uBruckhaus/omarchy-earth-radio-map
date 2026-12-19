@@ -2455,21 +2455,23 @@ class EarthRadioApp(Gtk.Application):
         self.topic_queue_store.move(from_idx, to_idx)
         self._refresh_queue_ui()
 
-    def _step_queue(self, delta: int) -> None:
+    def _queue_target(self, delta: int) -> AudioContribution | None:
         items = self.topic_queue_store.items
         if not items:
-            return
+            return None
         active_cid = (
             self._last_snapshot.contribution.id
             if self._last_snapshot.contribution is not None
             else None
         )
         if active_cid is None:
-            target = items[0] if delta >= 0 else items[-1]
-        elif delta >= 0:
-            target = self.topic_queue_store.next_after(active_cid)
-        else:
-            target = self.topic_queue_store.previous_before(active_cid)
+            return items[0] if delta >= 0 else items[-1]
+        if delta >= 0:
+            return self.topic_queue_store.next_after(active_cid)
+        return self.topic_queue_store.previous_before(active_cid)
+
+    def _step_queue(self, delta: int) -> None:
+        target = self._queue_target(delta)
         if target is not None:
             self._play_contribution(target)
 
@@ -2524,8 +2526,8 @@ class EarthRadioApp(Gtk.Application):
             )
         if self._topic_view is not None:
             self._topic_view.set_queue_ids({c.id for c in items})
-        can_prev = bool(active_cid and self.topic_queue_store.previous_before(active_cid) is not None)
-        can_next = bool(active_cid and self.topic_queue_store.next_after(active_cid) is not None)
+        can_prev = self._queue_target(-1) is not None
+        can_next = self._queue_target(1) is not None
         if self._now_bar is not None:
             self._now_bar.set_queue_count(len(items))
             self._now_bar.set_episode_nav(can_prev=can_prev, can_next=can_next)
@@ -2703,8 +2705,8 @@ class EarthRadioApp(Gtk.Application):
                         self._refresh_history_ui()
                     if self.song_log_store.record(active_st, snap.stream_title):
                         self._refresh_songs_ui()
-        can_prev = bool(active_cid and self.topic_queue_store.previous_before(active_cid) is not None)
-        can_next = bool(active_cid and self.topic_queue_store.next_after(active_cid) is not None)
+        can_prev = self._queue_target(-1) is not None
+        can_next = self._queue_target(1) is not None
         if self.mpris is not None:
             self.mpris.set_queue_nav(can_prev=can_prev, can_next=can_next)
             self.mpris.update(snap)
@@ -3297,9 +3299,10 @@ class EarthRadioApp(Gtk.Application):
         if side == "left":
             self._left_w = max(FAVORITES_MIN_WIDTH, paned.get_position())
         else:
-            # max-position = pane width - divider, so the rest is the list's width
-            max_pos = int(paned.get_property("max-position"))
-            self._right_w = max(DRAWER_MIN_WIDTH, max_pos - paned.get_position())
+            # max-position excludes the end pane's minimum width, so compute from total width.
+            total_w = paned.get_width()
+            handle_w = self._paned_handle_width(paned)
+            self._right_w = max(DRAWER_MIN_WIDTH, total_w - handle_w - paned.get_position())
         if self._cols_save_id:
             GLib.source_remove(self._cols_save_id)
         self._cols_save_id = GLib.timeout_add(400, self._save_column_widths)
@@ -4419,7 +4422,12 @@ class EarthRadioApp(Gtk.Application):
             if self._preview_station is not None:
                 self._dismiss_preview_card()
                 return True
-            if self._right_panel_mode and not self._small_view:
+            if (
+                self._right_panel_mode
+                and not self._small_view
+                and self._right_stack is not None
+                and self._right_stack.get_visible()
+            ):
                 self._set_right_panel("")
                 return True
             if self._selected_cluster is not None:

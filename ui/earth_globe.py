@@ -159,6 +159,7 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         self._selected_uuids: frozenset[str] = frozenset()
         self._hovered_cluster: StationCluster | None = None
         self._hover_pos: tuple[float, float] = (0.0, 0.0)
+        self._last_singleton_hit: tuple[float, RadioStation] | None = None
 
         # Animation state
         self._active_visible = True
@@ -432,7 +433,13 @@ class EarthGlobeWidget(Gtk.DrawingArea):
         if self._drag_moved:
             return
         hit = self._hit_cluster(x, y)
+        now = time.monotonic()
         if n_press >= 2 and (hit is None or hit.count > 1):
+            last = self._last_singleton_hit
+            self._last_singleton_hit = None
+            if last is not None and (now - last[0]) <= 0.8:
+                self._on_play_station(last[1])
+                return
             w = self.get_width()
             h = self.get_height()
             geo = self.camera.unproject(x, y, w * 0.5, h * 0.5, self.camera.radius(w, h))
@@ -443,9 +450,10 @@ class EarthGlobeWidget(Gtk.DrawingArea):
             if hit.count == 1:
                 self._selected_cluster = None
                 self._selected_uuids = frozenset()
+                self._last_singleton_hit = None if n_press >= 2 else (now, hit.primary)
                 self._on_play_station(hit.primary)
-                self.fly_to(hit.lat, hit.lon, zoom=max(self.camera.zoom, 1.9), duration=0.55)
             else:
+                self._last_singleton_hit = None
                 self._selected_cluster = hit
                 self._selected_uuids = frozenset(s.uuid for s in hit.stations)
                 self._on_select_cluster(hit)
