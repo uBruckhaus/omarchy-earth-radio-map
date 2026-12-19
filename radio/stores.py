@@ -581,19 +581,46 @@ class TopicQueueStore:
         return snapshot
 
     def restore_all(self, items: list[AudioContribution]) -> None:
-        """Restore queue items, deduplicating by id and audio_url up to max_items."""
-        out: list[AudioContribution] = []
+        """Restore snapshot items while preserving any items added after Clear.
+
+        When the merged queue exceeds ``_max_items``, all currently queued
+        (newly added) entries are preserved and snapshot items fill the
+        remaining slots in their original order.
+        """
+        existing = list(self._items)
+        existing_ids = {it.id for it in existing}
+        existing_urls = {it.audio_url for it in existing}
+
+        # Deduplicate newly added entries first so they are never evicted on Undo.
+        new_unique: list[AudioContribution] = []
         seen_ids: set[str] = set()
         seen_urls: set[str] = set()
-        for item in items:
+        for item in existing:
             if item.id in seen_ids or item.audio_url in seen_urls:
                 continue
             seen_ids.add(item.id)
             seen_urls.add(item.audio_url)
-            out.append(item)
-            if len(out) >= self._max_items:
+            new_unique.append(item)
+            if len(new_unique) >= self._max_items:
                 break
-        self._items = out
+
+        budget = max(0, self._max_items - len(new_unique))
+        restored: list[AudioContribution] = []
+        for item in items:
+            if len(restored) >= budget:
+                break
+            if (
+                item.id in existing_ids
+                or item.audio_url in existing_urls
+                or item.id in seen_ids
+                or item.audio_url in seen_urls
+            ):
+                continue
+            seen_ids.add(item.id)
+            seen_urls.add(item.audio_url)
+            restored.append(item)
+
+        self._items = restored + new_unique
         self.save()
 
     def clear(self) -> None:

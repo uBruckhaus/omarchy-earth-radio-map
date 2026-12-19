@@ -123,6 +123,22 @@ class TestTopicQueueStoreOverhaul(unittest.TestCase):
             store.restore_all(snap)
             self.assertEqual([x.id for x in store.items], ["c", "a", "b"])
 
+            # Clear -> Add new item -> Undo preserves both restored snapshot and newly added item
+            d = _contrib("d", "Fourth")
+            snap2 = store.clear_with_snapshot()
+            store.add(d)
+            store.restore_all(snap2)
+            self.assertEqual([x.id for x in store.items], ["c", "a", "b", "d"])
+
+            # Respects max_items by preserving newly added items over excess snapshot items
+            capped = TopicQueueStore(Path(tmp) / "queue_cap.json", max_items=2)
+            capped.add(a)
+            capped.add(b)
+            cap_snap = capped.clear_with_snapshot()
+            capped.add(d)
+            capped.restore_all(cap_snap)
+            self.assertEqual([x.id for x in capped.items], ["a", "d"])
+
 
 @unittest.skipIf(appmod is None or not HAVE_DISPLAY, "GTK 4 with a display not available")
 class TestUsabilityOverhaulGtk(unittest.TestCase):
@@ -250,6 +266,87 @@ class TestUsabilityOverhaulGtk(unittest.TestCase):
         app._on_map_station_clicked(st)
         self.assertFalse(app._preview_name_lbl.get_use_markup())
         self.assertEqual(app._preview_name_lbl.get_text(), hostile)
+
+    def test_singleton_beacon_click_handlers_keep_preview_open(self) -> None:
+        from radio.globe_math import StationCluster
+
+        app = self._build_app()
+        st = _station("single-1", "FIP")
+        cluster = StationCluster(lat=48.85, lon=2.35, stations=(st,))
+
+        for widget in (app._globe, app._osm_map):
+            with self.subTest(widget=type(widget).__name__):
+                app._dismiss_preview_card()
+                app.player.played_stations.clear()
+                with (
+                    mock.patch.object(widget, "_hit_cluster", return_value=cluster),
+                    mock.patch.object(widget, "fly_to", lambda *a, **k: None),
+                ):
+                    widget._drag_moved = False
+                    # First click opens preview card without interrupting playback
+                    widget._on_click_released(None, 1, 100.0, 100.0)
+                    self.assertTrue(app._preview_card.get_visible())
+                    self.assertEqual(app._preview_name_lbl.get_text(), "FIP")
+                    self.assertEqual(app.player.played_stations, [])
+
+                    # Second click on the same beacon starts playback
+                    widget._on_click_released(None, 1, 100.0, 100.0)
+                    self.assertEqual([s.uuid for s in app.player.played_stations], ["single-1"])
+
+    def test_handle_args_page_exits_mini_player(self) -> None:
+        app = self._build_app()
+        app.settings_store.set("start_small_view", True)
+        app._small_view = True
+        app._handle_args(["--page", "settings"], from_startup=True)
+        self.assertFalse(app._small_view)
+        self.assertEqual(app._main_stack.get_visible_child_name(), "settings")
+        self.assertTrue(app.settings_store.get("start_small_view"))
+
+        app._small_view = True
+        app._handle_args(["--page", "schedule"], from_startup=True)
+        self.assertFalse(app._small_view)
+        self.assertEqual(app._main_stack.get_visible_child_name(), "schedule")
+        self.assertTrue(app.settings_store.get("start_small_view"))
+
+    def test_up_next_panel_skips_rebuild_on_seek_only_updates(self) -> None:
+        app = self._build_app()
+        ep = _contrib("focus-1", "Stable Episode")
+        panel = app._up_next_panel
+        panel.set_items([ep], active_id=ep.id, is_playing=True)
+        first_row = panel._list_box.get_first_child()
+        self.assertIsNotNone(first_row)
+
+        # Calling set_items with identical items/active_id/is_playing preserves row identity
+        panel.set_items([ep], active_id=ep.id, is_playing=True)
+        self.assertIs(panel._list_box.get_first_child(), first_row)
+
+    def test_scan_mode_steps_live_radio_during_podcast(self) -> None:
+        app = self._build_app()
+        live_st = _station("live-1", "Deutschlandfunk")
+        app._filtered_stations = [live_st]
+        c1, c2 = _contrib("pod-1", "Pod One"), _contrib("pod-2", "Pod Two")
+        app.topic_queue_store.add(c1)
+        app.topic_queue_store.add(c2)
+        app._last_snapshot = PlaybackSnapshot(
+            status="playing",
+            station=None,
+            contribution=c1,
+            is_on_demand=True,
+            volume=75,
+        )
+        app._toggle_scan_mode()
+        self.addCleanup(app._stop_scan_mode)
+        self.assertEqual(app.player.played_contribs, [])
+        self.assertEqual([s.uuid for s in app.player.played_stations], ["live-1"])
+
+    def test_drawer_and_list_quality_filters_stay_in_sync(self) -> None:
+        app = self._build_app()
+        app._on_hd_toggled(True)
+        app._on_exact_geo_toggled(True)
+        app._on_sort_changed("bitrate")
+        for drawer in (app._station_drawer, app._list_station_drawer):
+            self.assertTrue(drawer._hd_btn.has_css_class("active"))
+            self.assertTrue(drawer._gps_btn.has_css_class("active"))
 
 
 if __name__ == "__main__":

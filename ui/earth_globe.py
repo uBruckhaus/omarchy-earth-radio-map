@@ -444,7 +444,6 @@ class EarthGlobeWidget(Gtk.DrawingArea):
                 self._selected_cluster = None
                 self._selected_uuids = frozenset()
                 self._on_play_station(hit.primary)
-                self._on_select_cluster(hit)
                 self.fly_to(hit.lat, hit.lon, zoom=max(self.camera.zoom, 1.9), duration=0.55)
             else:
                 self._selected_cluster = hit

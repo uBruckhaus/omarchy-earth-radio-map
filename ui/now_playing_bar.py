@@ -388,7 +388,8 @@ class NowPlayingBar(Gtk.Box):
         mp_box.set_margin_end(6)
 
         if self._ask_ai_btn is not None:
-            ai_pop_btn = Gtk.Button(label=f"✨ {_('Ask AI about what\'s playing')}")
+            ask_label = _("Ask AI about what's playing")
+            ai_pop_btn = Gtk.Button(label=f"✨ {ask_label}")
             ai_pop_btn.add_css_class("erm-btn")
             ai_pop_btn.set_focus_on_click(False)
             ai_pop_btn.set_visible(False)

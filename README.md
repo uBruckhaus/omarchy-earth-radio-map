@@ -219,8 +219,10 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
 (its `vendor.py`, shared commit d4da9b8, API 5), imported through `radio/ask_ai.py`. The library's
 `plugin_costs.py` is not shipped: Earth Radio Map never uses it.
 
-- **Files it writes** (all private files are written atomically: a 0600 temp file made with
-  `O_EXCL|O_NOFOLLOW` in the same folder, then renamed; reads use `O_NOFOLLOW`, regular files only, size-capped):
+- **Files it writes** (all private files are written atomically in the Python app: a 0600 temp file made with
+  `O_EXCL|O_NOFOLLOW` in the same folder, then renamed; Python reads use `O_NOFOLLOW`, regular files only,
+  size-capped. `BarWidget.qml` reads status, settings, schedules, and theme files via QuickShell's `FileView`,
+  enforcing size and entry caps before `JSON.parse()`):
   - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`): settings, favorites, history, songs, last
     station, queue; `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
     with a copy of its station that is re-checked like any station on every read) and its 0600 lock file

@@ -39,6 +39,7 @@ class UpNextPanel(Gtk.Box):
         self._items: list[AudioContribution] = []
         self._active_id: str | None = None
         self._is_playing: bool = False
+        self._last_sig: tuple | None = None
 
         # Header
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -136,6 +137,14 @@ class UpNextPanel(Gtk.Box):
         active_id: str | None = None,
         is_playing: bool = False,
     ) -> None:
+        sig = (
+            tuple((c.id, c.title, c.broadcaster, c.show_title, c.duration_sec) for c in items),
+            active_id,
+            bool(is_playing),
+        )
+        if sig == self._last_sig:
+            return
+        self._last_sig = sig
         self._items = list(items)
         self._active_id = active_id
         self._is_playing = bool(is_playing)

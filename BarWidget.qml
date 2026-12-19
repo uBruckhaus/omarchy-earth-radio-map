@@ -53,7 +53,9 @@ BarWidget {
 
   function readStatus(text) {
     try {
-      const data = JSON.parse(text || "{}")
+      const raw = text || ""
+      if (raw.length > 65536) throw new Error("status too large")
+      const data = JSON.parse(raw || "{}")
       const on = data.running === true
       root.playing = on && data.playing === true
       root.connecting = on && data.connecting === true
@@ -80,7 +82,9 @@ BarWidget {
 
   function readSchedules(text) {
     try {
-      const data = JSON.parse(text || "{}")
+      const raw = text || ""
+      if (raw.length > 262144) throw new Error("schedules too large")
+      const data = JSON.parse(raw || "{}")
       const now = Math.floor(Date.now() / 1000)
       const list = data && data.paused !== true && Array.isArray(data.entries) ? data.entries.slice(0, 100) : []
       let count = 0
@@ -158,7 +162,9 @@ BarWidget {
     onFileChanged: reload()
     onLoaded: {
       try {
-        const data = JSON.parse(text() || "{}")
+        const raw = text() || ""
+        if (raw.length > 65536) throw new Error("settings too large")
+        const data = JSON.parse(raw || "{}")
         root.languageSetting = typeof data.language === "string" ? data.language : "auto"
       } catch (e) {
         root.languageSetting = "auto"

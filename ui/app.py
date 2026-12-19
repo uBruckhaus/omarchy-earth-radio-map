@@ -1025,7 +1025,7 @@ class EarthRadioApp(Gtk.Application):
 
         # Initial UI sync
         self._apply_skin_to_views()
-        self._select_view(self._active_view_id, animate=False)
+        self._select_view(self._active_view_id, animate=False, keep_small=True)
         self._apply_layout_mode()
         self._select_category("all")
         self._refresh_favorites_ui()
@@ -1436,10 +1436,19 @@ class EarthRadioApp(Gtk.Application):
         self._small_show_stations = tab == "stations"
         self._apply_layout_mode()
 
-    def _select_view(self, view_id: str, *, animate: bool = True, keep_settings: bool = False) -> None:
+    def _select_view(
+        self,
+        view_id: str,
+        *,
+        animate: bool = True,
+        keep_settings: bool = False,
+        keep_small: bool = False,
+    ) -> None:
         if self._settings_open and not keep_settings:
             self._page = "explore"
             self._settings_open = False
+        if not keep_small and self._small_view and (self._is_non_geo_view(view_id) or not keep_settings):
+            self._small_view = False
 
         self._dismiss_preview_card()
 
@@ -2021,6 +2030,15 @@ class EarthRadioApp(Gtk.Application):
                 btn.remove_css_class("active")
         self._apply_filters()
 
+    def _sync_quality_drawers(self) -> None:
+        for drawer in (self._station_drawer, self._list_station_drawer):
+            if drawer is not None:
+                drawer.sync_quality_filters(
+                    sort_by=self._sort_by,
+                    hd_only=self._hd_only,
+                    exact_geo_only=self._exact_geo_only,
+                )
+
     def _reset_filters(self) -> None:
         self._active_category = "all"
         self._hd_only = False
@@ -2028,18 +2046,7 @@ class EarthRadioApp(Gtk.Application):
         self._selected_cluster = None
         self._remote_hits = []
         self._remote_searching = False
-        if self._station_drawer is not None:
-            self._station_drawer.sync_quality_filters(
-                sort_by=self._sort_by,
-                hd_only=False,
-                exact_geo_only=False,
-            )
-        if self._list_station_drawer is not None:
-            self._list_station_drawer.sync_quality_filters(
-                sort_by=self._sort_by,
-                hd_only=False,
-                exact_geo_only=False,
-            )
+        self._sync_quality_drawers()
         if self._search_entry is not None and self._search_entry.get_text():
             self._search_entry.set_text("")
         else:
@@ -2053,16 +2060,19 @@ class EarthRadioApp(Gtk.Application):
 
     def _on_sort_changed(self, sort_by: str) -> None:
         self._sort_by = sort_by
+        self._sync_quality_drawers()
         self._apply_filters()
 
     def _on_hd_toggled(self, hd_only: bool) -> None:
         self._hd_only = bool(hd_only)
         self._selected_cluster = None
+        self._sync_quality_drawers()
         self._apply_filters()
 
     def _on_exact_geo_toggled(self, exact_only: bool) -> None:
         self._exact_geo_only = bool(exact_only)
         self._selected_cluster = None
+        self._sync_quality_drawers()
         self._apply_filters()
 
     def _current_map_center(self) -> tuple[float, float]:
@@ -2320,7 +2330,7 @@ class EarthRadioApp(Gtk.Application):
             self._show_toast(_("Scan mode stopped"))
             return
         self._scan_remaining = 12
-        self._step_station(1, skip_failed=True)
+        self._step_station(1, skip_failed=True, live_only=True)
         if self._now_bar is not None:
             self._now_bar.set_scan_state(True, self._scan_remaining)
         self._scan_timer_id = GLib.timeout_add_seconds(1, self._on_scan_tick)
@@ -2338,7 +2348,7 @@ class EarthRadioApp(Gtk.Application):
         self._scan_remaining -= 1
         if self._scan_remaining <= 0:
             self._scan_remaining = 12
-            self._step_station(1, skip_failed=True)
+            self._step_station(1, skip_failed=True, live_only=True)
         if self._now_bar is not None:
             self._now_bar.set_scan_state(True, self._scan_remaining)
         return True
@@ -2532,9 +2542,9 @@ class EarthRadioApp(Gtk.Application):
             self._failed_uuids.discard(st.uuid)
             self._play_station(st)
 
-    def _step_station(self, delta: int, *, skip_failed: bool = False) -> None:
+    def _step_station(self, delta: int, *, skip_failed: bool = False, live_only: bool = False) -> None:
         """Surf to Previous (-1) or Next (+1) station, or step within Up Next when on-demand."""
-        if self._last_snapshot.is_on_demand:
+        if self._last_snapshot.is_on_demand and not live_only:
             self._step_queue(delta)
             return
 
@@ -3749,18 +3759,7 @@ class EarthRadioApp(Gtk.Application):
                 btn.add_css_class("active")
             else:
                 btn.remove_css_class("active")
-        if self._station_drawer is not None:
-            self._station_drawer.sync_quality_filters(
-                sort_by=self._sort_by,
-                hd_only=self._hd_only,
-                exact_geo_only=self._exact_geo_only,
-            )
-        if self._list_station_drawer is not None:
-            self._list_station_drawer.sync_quality_filters(
-                sort_by=self._sort_by,
-                hd_only=self._hd_only,
-                exact_geo_only=self._exact_geo_only,
-            )
+        self._sync_quality_drawers()
         if self._search_entry is not None:
             if self._search_entry.get_text() != action.query:
                 self._search_entry.set_text(action.query)
@@ -4222,6 +4221,8 @@ class EarthRadioApp(Gtk.Application):
         """explore, settings or schedule (side pages close with Esc / Backspace)."""
         self._page = page if page in ("settings", "schedule") else "explore"
         self._settings_open = self._page != "explore"
+        if self._settings_open and self._small_view:
+            self._small_view = False
         if self._page == "settings":
             self._refresh_ai_helpers_async()
         elif self._page == "schedule":

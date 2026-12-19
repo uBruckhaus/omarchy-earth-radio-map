@@ -418,14 +418,15 @@ class OsmMapWidget(Gtk.Widget):
             return
         hit = self._hit_cluster(x, y)
         if hit is not None:
-            self._selected_cluster = hit
-            self._selected_uuids = frozenset(s.uuid for s in hit.stations)
             if hit.count == 1:
+                self._selected_cluster = None
+                self._selected_uuids = frozenset()
                 self._on_play_station(hit.primary)
-                self._on_select_cluster(hit)
                 if self.zoom < 6.0:
                     self.fly_to(hit.lat, hit.lon, zoom=max(self.zoom, 6.0), duration=0.45)
             else:
+                self._selected_cluster = hit
+                self._selected_uuids = frozenset(s.uuid for s in hit.stations)
                 self._on_select_cluster(hit)
                 self.fly_to(hit.lat, hit.lon, zoom=min(float(self._skin.max_zoom), max(self.zoom + 1.4, 5.5)), duration=0.45)
             self.queue_draw()
