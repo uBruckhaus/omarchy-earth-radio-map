@@ -3299,10 +3299,12 @@ class EarthRadioApp(Gtk.Application):
         if side == "left":
             self._left_w = max(FAVORITES_MIN_WIDTH, paned.get_position())
         else:
-            # max-position excludes the end pane's minimum width, so compute from total width.
+            # Clamp saved drawer width with the same CENTER_MIN_WIDTH limit used on restore.
             total_w = paned.get_width()
             handle_w = self._paned_handle_width(paned)
-            self._right_w = max(DRAWER_MIN_WIDTH, total_w - handle_w - paned.get_position())
+            max_right = max(DRAWER_MIN_WIDTH, total_w - handle_w - CENTER_MIN_WIDTH)
+            raw_right = total_w - handle_w - paned.get_position()
+            self._right_w = max(DRAWER_MIN_WIDTH, min(max_right, raw_right))
         if self._cols_save_id:
             GLib.source_remove(self._cols_save_id)
         self._cols_save_id = GLib.timeout_add(400, self._save_column_widths)

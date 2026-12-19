@@ -371,6 +371,33 @@ class TestUsabilityOverhaulGtk(unittest.TestCase):
                 self.assertEqual([s.uuid for s in app.player.played_stations], ["shift-1"])
                 self.assertTrue(all(n == 1 for n in played_at_fly))
 
+                # Unrelated double-click on empty space after previewing A clears A and zooms instead of playing A
+                app._dismiss_preview_card()
+                app.player.played_stations.clear()
+                widget._last_singleton_hit = None
+                with mock.patch.object(widget, "_hit_cluster", return_value=cluster):
+                    widget._on_click_released(None, 1, 120.0, 120.0)
+                with mock.patch.object(widget, "_hit_cluster", return_value=None):
+                    widget._on_click_released(None, 1, 200.0, 200.0)
+                empty_zoom: list[bool] = []
+                with (
+                    mock.patch.object(widget, "_hit_cluster", return_value=None),
+                    mock.patch.object(widget, "fly_to", lambda *a, **k: empty_zoom.append(True)),
+                ):
+                    widget._on_click_released(None, 2, 200.0, 200.0)
+                self.assertEqual(app.player.played_stations, [])
+
+                # Genuine double-click on A where 2nd release lands on another beacon B still plays A
+                other = StationCluster(lat=52.5, lon=13.4, stations=(_station("shift-2", "Other"),))
+                app._dismiss_preview_card()
+                app.player.played_stations.clear()
+                widget._last_singleton_hit = None
+                with mock.patch.object(widget, "_hit_cluster", return_value=cluster):
+                    widget._on_click_released(None, 1, 120.0, 120.0)
+                with mock.patch.object(widget, "_hit_cluster", return_value=other):
+                    widget._on_click_released(None, 2, 120.0, 120.0)
+                self.assertEqual([s.uuid for s in app.player.played_stations], ["shift-1"])
+
     def test_escape_in_library_preserves_hidden_stations_drawer(self) -> None:
         app = self._build_app()
         app._set_right_panel("stations")

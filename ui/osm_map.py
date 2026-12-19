@@ -412,23 +412,25 @@ class OsmMapWidget(Gtk.Widget):
 
     def _on_click_released(self, _gesture, n_press: int, x: float, y: float) -> None:
         if self._drag_moved:
+            self._last_singleton_hit = None
             return
         hit = self._hit_cluster(x, y)
         now = time.monotonic()
-        if n_press >= 2 and (hit is None or hit.count > 1):
+        if n_press >= 2:
             last = self._last_singleton_hit
             self._last_singleton_hit = None
             if last is not None and (now - last[0]) <= 0.8:
                 self._on_play_station(last[1])
                 return
-            lat, lon = self.screen_to_geo(x, y, float(self.get_width()), float(self.get_height()))
-            self.fly_to(lat, lon, zoom=min(float(self._skin.max_zoom), self.zoom + 1.5), duration=0.35)
-            return
+            if hit is None or hit.count > 1:
+                lat, lon = self.screen_to_geo(x, y, float(self.get_width()), float(self.get_height()))
+                self.fly_to(lat, lon, zoom=min(float(self._skin.max_zoom), self.zoom + 1.5), duration=0.35)
+                return
         if hit is not None:
             if hit.count == 1:
                 self._selected_cluster = None
                 self._selected_uuids = frozenset()
-                self._last_singleton_hit = None if n_press >= 2 else (now, hit.primary)
+                self._last_singleton_hit = (now, hit.primary) if n_press == 1 else None
                 self._on_play_station(hit.primary)
             else:
                 self._last_singleton_hit = None
@@ -437,12 +439,14 @@ class OsmMapWidget(Gtk.Widget):
                 self._on_select_cluster(hit)
                 self.fly_to(hit.lat, hit.lon, zoom=min(float(self._skin.max_zoom), max(self.zoom + 1.4, 5.5)), duration=0.45)
             self.queue_draw()
-        elif self._selected_cluster is not None or self._selected_uuids:
-            self._selected_cluster = None
-            self._selected_uuids = frozenset()
-            if self._on_clear_selection is not None:
-                self._on_clear_selection()
-            self.queue_draw()
+        else:
+            self._last_singleton_hit = None
+            if self._selected_cluster is not None or self._selected_uuids:
+                self._selected_cluster = None
+                self._selected_uuids = frozenset()
+                if self._on_clear_selection is not None:
+                    self._on_clear_selection()
+                self.queue_draw()
 
     def _on_motion(self, _ctrl, x: float, y: float) -> None:
         self._hover_pos = (x, y)

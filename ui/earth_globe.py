@@ -431,26 +431,28 @@ class EarthGlobeWidget(Gtk.DrawingArea):
 
     def _on_click_released(self, _gesture, n_press: int, x: float, y: float) -> None:
         if self._drag_moved:
+            self._last_singleton_hit = None
             return
         hit = self._hit_cluster(x, y)
         now = time.monotonic()
-        if n_press >= 2 and (hit is None or hit.count > 1):
+        if n_press >= 2:
             last = self._last_singleton_hit
             self._last_singleton_hit = None
             if last is not None and (now - last[0]) <= 0.8:
                 self._on_play_station(last[1])
                 return
-            w = self.get_width()
-            h = self.get_height()
-            geo = self.camera.unproject(x, y, w * 0.5, h * 0.5, self.camera.radius(w, h))
-            if geo is not None:
-                self.fly_to(geo[0], geo[1], zoom=min(6.0, self.camera.zoom * 1.65), duration=0.55)
-            return
+            if hit is None or hit.count > 1:
+                w = self.get_width()
+                h = self.get_height()
+                geo = self.camera.unproject(x, y, w * 0.5, h * 0.5, self.camera.radius(w, h))
+                if geo is not None:
+                    self.fly_to(geo[0], geo[1], zoom=min(6.0, self.camera.zoom * 1.65), duration=0.55)
+                return
         if hit is not None:
             if hit.count == 1:
                 self._selected_cluster = None
                 self._selected_uuids = frozenset()
-                self._last_singleton_hit = None if n_press >= 2 else (now, hit.primary)
+                self._last_singleton_hit = (now, hit.primary) if n_press == 1 else None
                 self._on_play_station(hit.primary)
             else:
                 self._last_singleton_hit = None
@@ -459,14 +461,16 @@ class EarthGlobeWidget(Gtk.DrawingArea):
                 self._on_select_cluster(hit)
                 self.fly_to(hit.lat, hit.lon, zoom=max(self.camera.zoom, 2.2), duration=0.55)
             self.queue_draw()
-        elif self._selected_cluster is not None or self._selected_uuids:
-            self._selected_cluster = None
-            self._selected_uuids = frozenset()
-            if self._on_clear_selection is not None:
-                self._on_clear_selection()
-            if self._auto_rotate:
-                self._ensure_ticker()
-            self.queue_draw()
+        else:
+            self._last_singleton_hit = None
+            if self._selected_cluster is not None or self._selected_uuids:
+                self._selected_cluster = None
+                self._selected_uuids = frozenset()
+                if self._on_clear_selection is not None:
+                    self._on_clear_selection()
+                if self._auto_rotate:
+                    self._ensure_ticker()
+                self.queue_draw()
 
     def _on_motion(self, _ctrl, x: float, y: float) -> None:
         self._hover_pos = (x, y)

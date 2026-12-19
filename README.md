@@ -223,9 +223,9 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   `O_EXCL|O_NOFOLLOW` in the same folder, then renamed; Python reads use `O_NOFOLLOW`, regular files only,
   size-capped. `BarWidget.qml` reads status, settings, schedules, and theme files via QuickShell's `FileView`
   API, which has no pre-read `O_NOFOLLOW` or byte-cap parameter; the widget rejects relative `XDG_RUNTIME_DIR`
-  values and applies post-read JavaScript character-length (UTF-16 code unit) / entry caps before parsing —
-  65,536 chars for status/settings/colors, 262,144 chars and 100 entries for schedules — and strict hex regex
-  extraction for theme colors):
+  values and applies post-read JavaScript character-length (UTF-16 code unit) checks before `JSON.parse()` —
+  65,536 chars for status/settings/colors, 262,144 chars for schedules (then caps parsed schedules at 100 entries)
+  — and strict hex regex extraction for theme colors):
   - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`): settings, favorites, history, songs, last
     station, queue; `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
     with a copy of its station that is re-checked like any station on every read) and its 0600 lock file
@@ -260,9 +260,12 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   (`plugin_ai.py` → `helpers()`): `~/.pi/agent/settings.json` and `~/.hermes/config.yaml` (only the default
   model name, for the helper's label; own regular files), `/proc/net/tcp` and `tcp6` (who listens on the model server ports), and whether
   an agent's sign-in file exists (never its contents).
-- **Outbound hosts** (public HTTPS requests go through `radio/net.py` → `fetch()`, see *Network & attribution*;
-  the station catalog loads on window open from cache, refreshing from Radio Browser when missing or stale, and
-  loopback model servers use local loopback HTTP; all other requests are triggered by user action): Radio Browser mirrors, the Topic Search providers and the map tile servers as before,
+- **Outbound hosts** (public HTTPS metadata requests go through `radio/net.py` → `fetch()` and HTTPS/HTTP audio
+  streams go through `radio/net.py` → `open_stream()` behind `StreamRelay`, see *Network & attribution*;
+  the station catalog loads on window open from cache, refreshing from Radio Browser when missing or stale, a
+  saved 2D map view can fetch uncached tiles on open, a scheduled start can open a stream and send a Radio Browser
+  click report without user presence, and local Ollama/model-server calls use direct loopback HTTP; all other
+  requests are triggered by user action): Radio Browser mirrors, the Topic Search providers and the map tile servers as before,
   and new in 0.7.0:
   - only when you open **Programme…** or ask in **Programme & schedule** (`radio/programme.py` →
     `ProgrammeService.fetch_file()`, 1 MiB, 8 s, redirects only to the same host, at most 4 requests per host and
@@ -296,8 +299,10 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     on the command line. To know whether this mpv has the curl options, `mpv --no-config --list-options` is run
     once (5 s, 1 MiB output cap). mpv is started on the first play and stays idle between plays (Stop only stops
     playback over IPC); it is quit when the app quits.
-  - AI agents (`plugin_ai.py` → `ask()`), only after you submit a question on the **Ask AI** page or click the
-    model advisor button in **Settings › Local Translation Models**: Claude Code, Hermes, Oh My Pi
+  - AI agents (`plugin_ai.py` → `ask()`), only after you submit a question on the **Ask AI** page or submit the
+    model advisor form in **Settings › Local Translation Models** (the advisor sends your reply language, the
+    public model catalog, and a default question if blank; it is separate from the Ask AI composer's **Only send
+    what I typed** setting): Claude Code, Hermes, Oh My Pi
     or pi (the agents without tools), whichever is installed and chosen, each in its no-tools mode, in a new empty temporary folder, its own process group, a
     minimal environment, `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Every helper receives the
     question on stdin and never in process arguments (`plugin_ai.py` → `ask_argv()` refuses any helper whose argv
