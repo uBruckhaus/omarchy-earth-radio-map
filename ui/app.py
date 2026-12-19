@@ -944,7 +944,7 @@ class EarthRadioApp(Gtk.Application):
             on_move=self._move_queue_item,
             on_remove=self._remove_from_queue,
             on_clear=self._clear_queue,
-            on_hide=lambda: self._set_right_panel(""),
+            on_hide=self._close_queue_panel,
         )
         right_stack.add_named(self._up_next_panel, "queue")
         explore_box.set_end_child(right_stack)
@@ -1428,6 +1428,12 @@ class EarthRadioApp(Gtk.Application):
             self._set_right_panel("")
         else:
             self._set_right_panel("queue")
+
+    def _close_queue_panel(self) -> None:
+        if self._small_view:
+            self._set_small_tab("favorites")
+            return
+        self._set_right_panel("")
 
     def _set_small_tab(self, tab: str) -> None:
         if tab not in ("favorites", "stations", "queue"):
@@ -2095,7 +2101,7 @@ class EarthRadioApp(Gtk.Application):
         else:
             self._remote_searching = True
             self._search_timer_id = GLib.timeout_add(450, self._trigger_remote_search)
-        if len(self._search_query) >= 2 and self._is_non_geo_view():
+        if len(self._search_query) >= 2 and not self._small_view and self._is_non_geo_view():
             self._select_view(self._last_map_view_id, animate=False)
         if (
             len(self._search_query) >= 2
@@ -2518,11 +2524,13 @@ class EarthRadioApp(Gtk.Application):
             )
         if self._topic_view is not None:
             self._topic_view.set_queue_ids({c.id for c in items})
+        can_prev = bool(active_cid and self.topic_queue_store.previous_before(active_cid) is not None)
+        can_next = bool(active_cid and self.topic_queue_store.next_after(active_cid) is not None)
         if self._now_bar is not None:
             self._now_bar.set_queue_count(len(items))
-            can_prev = bool(active_cid and self.topic_queue_store.previous_before(active_cid) is not None)
-            can_next = bool(active_cid and self.topic_queue_store.next_after(active_cid) is not None)
             self._now_bar.set_episode_nav(can_prev=can_prev, can_next=can_next)
+        if self.mpris is not None:
+            self.mpris.set_queue_nav(can_prev=can_prev, can_next=can_next)
 
     def _open_safe_https_url(self, url: str) -> None:
         clean = (url or "").strip()
@@ -2608,10 +2616,11 @@ class EarthRadioApp(Gtk.Application):
     def _focus_station(self, station: RadioStation) -> None:
         if not station.has_geo or station.lat is None or station.lon is None:
             return
+        layout_changed = False
         if self._settings_open:
             self._page = "explore"
             self._settings_open = False
-        layout_changed = False
+            layout_changed = True
         if self._small_view:
             self._small_view = False
             layout_changed = True
@@ -2694,14 +2703,15 @@ class EarthRadioApp(Gtk.Application):
                         self._refresh_history_ui()
                     if self.song_log_store.record(active_st, snap.stream_title):
                         self._refresh_songs_ui()
+        can_prev = bool(active_cid and self.topic_queue_store.previous_before(active_cid) is not None)
+        can_next = bool(active_cid and self.topic_queue_store.next_after(active_cid) is not None)
         if self.mpris is not None:
+            self.mpris.set_queue_nav(can_prev=can_prev, can_next=can_next)
             self.mpris.update(snap)
 
         is_fav = bool(active_st and not snap.is_on_demand and self.favorites_store.is_favorite(active_st.uuid))
         if self._now_bar is not None:
             self._now_bar.update(snap, is_favorite=is_fav)
-            can_prev = bool(active_cid and self.topic_queue_store.previous_before(active_cid) is not None)
-            can_next = bool(active_cid and self.topic_queue_store.next_after(active_cid) is not None)
             self._now_bar.set_episode_nav(can_prev=can_prev, can_next=can_next)
         map_st = None if snap.is_on_demand else active_st
         if self._globe is not None:

@@ -20,7 +20,8 @@ BarWidget {
 
   readonly property string togglePath: decodeURIComponent(Qt.resolvedUrl("earth-radio-map-toggle").toString().replace(/^file:\/\//, ""))
   readonly property string home: Quickshell.env("HOME") || ""
-  readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || ""
+  readonly property string rawRuntimeDir: Quickshell.env("XDG_RUNTIME_DIR") || ""
+  readonly property string runtimeDir: rawRuntimeDir.startsWith("/") ? rawRuntimeDir : ""
   readonly property string configDir: (Quickshell.env("XDG_CONFIG_HOME") || (root.home + "/.config")) + "/omarchy/earth-radio-map"
 
   property string languageSetting: "auto"

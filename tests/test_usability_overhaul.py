@@ -90,6 +90,9 @@ class _NoMpris:
     def update(self, *_a) -> None:
         pass
 
+    def set_queue_nav(self, **_kw) -> None:
+        pass
+
     def dispose(self) -> None:
         pass
 
@@ -289,9 +292,53 @@ class TestUsabilityOverhaulGtk(unittest.TestCase):
                     self.assertEqual(app._preview_name_lbl.get_text(), "FIP")
                     self.assertEqual(app.player.played_stations, [])
 
-                    # Second click on the same beacon starts playback
-                    widget._on_click_released(None, 1, 100.0, 100.0)
+                    # Second click on the same beacon (single OR rapid double-click n_press=2) starts playback
+                    widget._on_click_released(None, 2, 100.0, 100.0)
                     self.assertEqual([s.uuid for s in app.player.played_stations], ["single-1"])
+
+    def test_search_in_mini_player_stays_in_mini_player_from_library(self) -> None:
+        app = self._build_app()
+        app._select_view("library")
+        app._small_view = True
+        app._set_small_tab("stations")
+        app._search_entry.set_text("dlf")
+        self.assertTrue(app._small_view)
+        self.assertEqual(app._small_tab, "stations")
+
+    def test_focus_station_from_schedule_restores_map(self) -> None:
+        app = self._build_app()
+        app._set_schedule_open(True)
+        self.assertEqual(app._main_stack.get_visible_child_name(), "schedule")
+        app._focus_station(_station("geo-1", "Deutschlandfunk"))
+        self.assertEqual(app._page, "explore")
+        self.assertFalse(app._settings_open)
+        self.assertEqual(app._main_stack.get_visible_child_name(), "geo")
+
+    def test_close_queue_in_mini_player_switches_to_favorites(self) -> None:
+        app = self._build_app()
+        app.settings_store.set("drawer_open", True)
+        app._small_view = True
+        app._set_small_tab("queue")
+        app._close_queue_panel()
+        self.assertTrue(app._small_view)
+        self.assertEqual(app._small_tab, "favorites")
+        self.assertTrue(app.settings_store.get("drawer_open"))
+
+    def test_mpris_queue_nav_availability(self) -> None:
+        from radio.mpris import MprisService
+
+        svc = MprisService.__new__(MprisService)
+        svc._snapshot = PlaybackSnapshot(status="playing", is_on_demand=True)
+        svc._can_prev_episode = True
+        svc._can_next_episode = False
+        svc._emitted_can_prev = True
+        svc._emitted_can_next = True
+        self.assertTrue(svc._effective_can_prev())
+        self.assertFalse(svc._effective_can_next())
+        # Live radio always allows Prev/Next
+        live = PlaybackSnapshot(status="playing", is_on_demand=False)
+        self.assertTrue(svc._effective_can_prev(live))
+        self.assertTrue(svc._effective_can_next(live))
 
     def test_handle_args_page_exits_mini_player(self) -> None:
         app = self._build_app()

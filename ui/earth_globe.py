@@ -431,14 +431,14 @@ class EarthGlobeWidget(Gtk.DrawingArea):
     def _on_click_released(self, _gesture, n_press: int, x: float, y: float) -> None:
         if self._drag_moved:
             return
-        if n_press >= 2:
+        hit = self._hit_cluster(x, y)
+        if n_press >= 2 and (hit is None or hit.count > 1):
             w = self.get_width()
             h = self.get_height()
             geo = self.camera.unproject(x, y, w * 0.5, h * 0.5, self.camera.radius(w, h))
             if geo is not None:
                 self.fly_to(geo[0], geo[1], zoom=min(6.0, self.camera.zoom * 1.65), duration=0.55)
             return
-        hit = self._hit_cluster(x, y)
         if hit is not None:
             if hit.count == 1:
                 self._selected_cluster = None

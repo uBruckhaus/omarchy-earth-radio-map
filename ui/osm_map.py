@@ -412,11 +412,11 @@ class OsmMapWidget(Gtk.Widget):
     def _on_click_released(self, _gesture, n_press: int, x: float, y: float) -> None:
         if self._drag_moved:
             return
-        if n_press >= 2:
+        hit = self._hit_cluster(x, y)
+        if n_press >= 2 and (hit is None or hit.count > 1):
             lat, lon = self.screen_to_geo(x, y, float(self.get_width()), float(self.get_height()))
             self.fly_to(lat, lon, zoom=min(float(self._skin.max_zoom), self.zoom + 1.5), duration=0.35)
             return
-        hit = self._hit_cluster(x, y)
         if hit is not None:
             if hit.count == 1:
                 self._selected_cluster = None

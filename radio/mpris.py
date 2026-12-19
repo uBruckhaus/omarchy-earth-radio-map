@@ -109,6 +109,10 @@ class MprisService:
         self._on_seek_relative = on_seek_relative
 
         self._snapshot = PlaybackSnapshot()
+        self._can_prev_episode: bool = False
+        self._can_next_episode: bool = False
+        self._emitted_can_prev: bool = True
+        self._emitted_can_next: bool = True
         self._conn = None
         self._owner_id = 0
         self._reg_ids: list[int] = []
@@ -181,6 +185,41 @@ class MprisService:
             meta["mpris:trackid"] = GLib.Variant("o", "/org/mpris/MediaPlayer2/TrackList/NoTrack")
         return GLib.Variant("a{sv}", meta)
 
+    def _effective_can_prev(self, snap: PlaybackSnapshot | None = None) -> bool:
+        s = self._snapshot if snap is None else snap
+        return self._can_prev_episode if s.is_on_demand else True
+
+    def _effective_can_next(self, snap: PlaybackSnapshot | None = None) -> bool:
+        s = self._snapshot if snap is None else snap
+        return self._can_next_episode if s.is_on_demand else True
+
+    def set_queue_nav(self, *, can_prev: bool, can_next: bool) -> None:
+        self._can_prev_episode = bool(can_prev)
+        self._can_next_episode = bool(can_next)
+        if self._conn is None or self._glib is None:
+            return
+        GLib = self._glib
+        changed: dict[str, object] = {}
+        eff_prev = self._effective_can_prev()
+        eff_next = self._effective_can_next()
+        if eff_prev != self._emitted_can_prev:
+            self._emitted_can_prev = eff_prev
+            changed["CanGoPrevious"] = GLib.Variant("b", eff_prev)
+        if eff_next != self._emitted_can_next:
+            self._emitted_can_next = eff_next
+            changed["CanGoNext"] = GLib.Variant("b", eff_next)
+        if changed:
+            try:
+                self._conn.emit_signal(
+                    None,
+                    OBJECT_PATH,
+                    IFACE_PROPS,
+                    "PropertiesChanged",
+                    GLib.Variant("(sa{sv}as)", (IFACE_PLAYER, changed, [])),
+                )
+            except Exception:
+                pass
+
     def update(self, snap: PlaybackSnapshot) -> None:
         prev = self._snapshot
         self._snapshot = snap
@@ -194,6 +233,14 @@ class MprisService:
             changed["CanSeek"] = GLib.Variant(
                 "b", bool(snap.is_on_demand and (self._on_seek is not None or self._on_seek_relative is not None))
             )
+        eff_prev = self._effective_can_prev(snap)
+        eff_next = self._effective_can_next(snap)
+        if eff_prev != self._emitted_can_prev:
+            self._emitted_can_prev = eff_prev
+            changed["CanGoPrevious"] = GLib.Variant("b", eff_prev)
+        if eff_next != self._emitted_can_next:
+            self._emitted_can_next = eff_next
+            changed["CanGoNext"] = GLib.Variant("b", eff_next)
         prev_st = prev.station
         cur_st = snap.station
         prev_c = prev.contribution
@@ -290,7 +337,11 @@ class MprisService:
             if prop_name == "Position":
                 pos_us = _usec(self._snapshot.position_sec) if self._snapshot.is_on_demand else 0
                 return GLib.Variant("x", pos_us)
-            if prop_name in ("CanGoNext", "CanGoPrevious", "CanPlay", "CanPause", "CanControl"):
+            if prop_name == "CanGoNext":
+                return GLib.Variant("b", self._effective_can_next())
+            if prop_name == "CanGoPrevious":
+                return GLib.Variant("b", self._effective_can_prev())
+            if prop_name in ("CanPlay", "CanPause", "CanControl"):
                 return GLib.Variant("b", True)
             if prop_name == "CanSeek":
                 return GLib.Variant(

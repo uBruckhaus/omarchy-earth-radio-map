@@ -221,8 +221,10 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
 
 - **Files it writes** (all private files are written atomically in the Python app: a 0600 temp file made with
   `O_EXCL|O_NOFOLLOW` in the same folder, then renamed; Python reads use `O_NOFOLLOW`, regular files only,
-  size-capped. `BarWidget.qml` reads status, settings, schedules, and theme files via QuickShell's `FileView`,
-  enforcing size and entry caps before `JSON.parse()`):
+  size-capped. `BarWidget.qml` reads status, settings, schedules, and theme files via QuickShell's `FileView`
+  API, which has no pre-read `O_NOFOLLOW` or byte-cap parameter; the widget rejects relative `XDG_RUNTIME_DIR`
+  values and applies post-read size/entry caps before `JSON.parse()` — 64 KiB for status/settings, 256 KiB /
+  100 entries for schedules — and strict hex regex extraction for theme colors):
   - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`): settings, favorites, history, songs, last
     station, queue; `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
     with a copy of its station that is re-checked like any station on every read) and its 0600 lock file
@@ -273,6 +275,10 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     index 64 KiB, signature 4 KiB, continent file 1 MiB), then the Radio Browser country lists of that continent
     (`radio/radio_browser.py` → `fetch_continent()`, at most 60 countries × 250 stations). The repository's own
     `guides/` folder is that published data (signed, never code); the plugin never reads it from its checkout.
+  - only on **Search Hugging Face** / **Install** / **Ask AI advisor** inside **Settings › AI & Models › Local
+    Translation Models** (never in the background): searches `huggingface.co` for GGUF models, optionally asks
+    your selected AI helper via `plugin_ai.py` to recommend a model, or asks your local Ollama server
+    (`127.0.0.1:11434`) to pull a chosen model tag (Ollama performs the downstream model download itself).
 - **Signals and the singleton** (`earth-radio-map-toggle`): `SIGUSR1` only to a process that is this user's,
   whose `/proc/<pid>/exe` is the toggle's own Python, whose script argument resolves to this plugin's own
   `earth_radio_app.py` and whose start time matches the record. Requests are passed as a NUL-separated private

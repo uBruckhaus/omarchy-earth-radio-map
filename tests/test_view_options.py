@@ -51,6 +51,9 @@ class _NoMpris:
     def update(self, *_a) -> None:
         pass
 
+    def set_queue_nav(self, **_kw) -> None:
+        pass
+
     def dispose(self) -> None:
         pass
 
