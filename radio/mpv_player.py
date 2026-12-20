@@ -19,6 +19,7 @@ Security invariants:
 
 from __future__ import annotations
 
+import array
 import json
 import math
 import os
@@ -69,11 +70,16 @@ RELAY_START_ERROR = N_("Could not start the local stream relay")
 
 # mpv/ffmpeg network options: talk to nothing but the relay (argv is checked by the tests)
 _LAVF_LOCKDOWN = "max_redirects=0,protocol_whitelist=[http,tcp,crypto]"
-# FFmpeg demuxers mpv may use: audio containers, MPEG-TS/MP4 (HLS segments) and HLS itself (only ever
+# FFmpeg demuxers mpv/ffmpeg may use: audio containers, MPEG-TS/MP4 (HLS segments) and HLS itself (only ever
 # fed the relay's rewritten playlists). No dash, concat, sdp, rtsp, image or other URL-following ones.
-_FORMAT_WHITELIST = "format_whitelist=[aac,ac3,aiff,asf,caf,eac3,flac,hls,loas,matroska,mov,mp3,mpegts,ogg,wav,wv]"
+_FORMAT_WHITELIST_NAMES = "aac,ac3,aiff,asf,caf,eac3,flac,hls,loas,matroska,mov,mp3,mpegts,ogg,wav,wv"
+_FORMAT_WHITELIST = f"format_whitelist=[{_FORMAT_WHITELIST_NAMES}]"
 _PROXY_ENV = ("http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy")
 _curl_support: dict[str, bool] = {}
+
+_FF_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+_FF_AUDIO_RE = re.compile(r"Audio:\s*([A-Za-z0-9_+-]+).*?(\d+)\s*kb/s")
+_FF_STREAM_TITLE_RE = re.compile(r"^\s*StreamTitle\s*:\s*(.+)$")
 
 
 def _bounded_stdout(argv: list[str], *, timeout: float, max_bytes: int) -> str:
@@ -197,6 +203,11 @@ class MpvPlayer:
         self._proc: subprocess.Popen | None = None
         self._sock: socket.socket | None = None
         self._reader_thread: threading.Thread | None = None
+        self._ff_proc: subprocess.Popen | None = None
+        self._sink_proc: subprocess.Popen | None = None
+        self._ff_pump_thread: threading.Thread | None = None
+        self._ff_err_thread: threading.Thread | None = None
+        self._ff_gen = 0
         self._connect_timer: threading.Timer | None = None
         self._reconnect_timer: threading.Timer | None = None
         self._req_id = 1
@@ -318,6 +329,85 @@ class MpvPlayer:
     def mpv_env() -> dict[str, str]:
         return {k: v for k, v in os.environ.items() if k.lower() not in _PROXY_ENV}
 
+    @staticmethod
+    def ffmpeg_command(ffmpeg_bin: str, relay_url: str, proxy_url: str,
+                       start_sec: float = 0.0) -> list[str]:
+        """ffmpeg's argv: no remote URL, same lavf lockdown as mpv, outputs raw 48kHz s16le PCM."""
+        cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel", "info",
+            "-vn",
+            "-sn",
+            "-dn",
+            "-protocol_whitelist", "http,tcp,crypto",
+            "-format_whitelist", _FORMAT_WHITELIST_NAMES,
+            "-max_redirects", "0",
+            "-http_proxy", proxy_url,
+            "-user_agent", USER_AGENT,
+            "-reconnect", "1",
+            "-reconnect_streamed", "1",
+            "-reconnect_delay_max", "5",
+            "-reconnect_on_network_error", "1",
+        ]
+        if start_sec > 1.0:
+            cmd.extend(["-ss", f"{start_sec:.1f}"])
+        cmd.extend(["-i", relay_url, "-f", "s16le", "-ac", "2", "-ar", "48000", "pipe:1"])
+        return cmd
+
+    @staticmethod
+    def audio_sink_command() -> list[str] | None:
+        """Stock Omarchy audio sink: PipeWire (pw-play) or ALSA (aplay)."""
+        pw = shutil.which("pw-play")
+        if pw:
+            return [pw, "--raw", "--rate=48000", "--channels=2", "--format=s16", "-"]
+        aplay = shutil.which("aplay")
+        if aplay:
+            return [aplay, "-q", "-f", "S16_LE", "-r", "48000", "-c", "2", "-t", "raw", "-"]
+        return None
+
+    @staticmethod
+    def _scale_s16le(chunk: bytes, volume: int, muted: bool) -> bytes:
+        if muted or volume <= 0:
+            return b"\x00" * len(chunk)
+        if volume >= 100:
+            return chunk
+        even_len = len(chunk) - (len(chunk) % 2)
+        if even_len <= 0:
+            return chunk
+        samples = array.array("h")
+        samples.frombytes(chunk[:even_len])
+        gain = (volume / 100.0) ** 1.5
+        scaled = array.array("h", (int(s * gain) for s in samples))
+        out = scaled.tobytes()
+        return out if even_len == len(chunk) else out + chunk[even_len:]
+
+    def _using_ffmpeg_backend(self) -> bool:
+        if shutil.which("mpv") is not None:
+            return False
+        if shutil.which("ffmpeg") is None:
+            return False
+        return getattr(self._spawn_and_connect_mpv, "__func__", None) is MpvPlayer._spawn_and_connect_mpv
+
+    def _stop_backend_locked(self) -> None:
+        self._send_cmd_locked(["stop"])
+        self._teardown_ffmpeg_locked()
+
+    def _teardown_ffmpeg_locked(self) -> None:
+        self._ff_gen += 1
+        ff_proc, self._ff_proc = self._ff_proc, None
+        sink_proc, self._sink_proc = self._sink_proc, None
+        for proc in (ff_proc, sink_proc):
+            if proc is None:
+                continue
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                threading.Thread(target=self._kill_proc, args=(proc,), daemon=True).start()
+
     def _spawn_and_connect_mpv(
         self, volume: int, muted: bool, sock_path: Path, proxy_url: str = "http://127.0.0.1:9/"
     ) -> tuple[subprocess.Popen | None, socket.socket | None, str]:
@@ -435,7 +525,7 @@ class MpvPlayer:
                 self._want_playing = False
                 self._file_loaded = False
                 self._resume_start_sec = 0.0
-                self._send_cmd_locked(["stop"])
+                self._stop_backend_locked()
                 self._drop_relay_locked()
                 self._station = station
                 self._is_on_demand = is_on_demand
@@ -473,7 +563,7 @@ class MpvPlayer:
             self._status = "connecting"
             # stop the previous station now, before the background host check: otherwise its
             # IPC events (ICY title, codec, bitrate) would keep arriving and be credited to B
-            self._send_cmd_locked(["stop"])
+            self._stop_backend_locked()
             self._drop_relay_locked()
 
         self._emit()
@@ -495,7 +585,7 @@ class MpvPlayer:
                 self._file_loaded = False
                 self._resume_start_sec = 0.0
                 self._position_sec = 0.0
-                self._send_cmd_locked(["stop"])
+                self._stop_backend_locked()
                 self._drop_relay_locked()
                 self._status = "error"
                 self._error_message = RELAY_ERRORS["blocked"]
@@ -534,7 +624,7 @@ class MpvPlayer:
             self._generation += 1
             self._file_loaded = False
             self._resume_start_sec = 0.0
-            self._send_cmd_locked(["stop"])
+            self._stop_backend_locked()
             self._drop_relay_locked()
             self._status = "error"
             self._error_message = message
@@ -551,6 +641,9 @@ class MpvPlayer:
 
     def _start_stream_locked_spawn(self, station: RadioStation, gen: int, relay_url: str = "",
                                    proxy_url: str = "http://127.0.0.1:9/") -> None:
+        if self._using_ffmpeg_backend():
+            self._start_ffmpeg_locked_spawn(station, gen, relay_url, proxy_url)
+            return
         need_spawn = False
         old_proc: subprocess.Popen | None = None
         old_sock: socket.socket | None = None
@@ -652,10 +745,301 @@ class MpvPlayer:
             if self._disposed or gen != self._generation or not self._want_playing:
                 return
             if self._status in ("connecting", "buffering"):
-                self._send_cmd_locked(["stop"])
+                self._stop_backend_locked()
                 self._drop_relay_locked()
                 self._schedule_reconnect_locked(gen, reason="Connection timed out")
         self._emit()
+
+    def _start_ffmpeg_locked_spawn(self, station: RadioStation, gen: int, relay_url: str,
+                                   proxy_url: str) -> None:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        sink_cmd = self.audio_sink_command()
+        if not ffmpeg_bin or not sink_cmd:
+            with self._lock:
+                if self._disposed or gen != self._generation or not self._want_playing:
+                    return
+                self._status = "error"
+                self._error_message = "Audio player (mpv or ffmpeg) is not installed"
+                self._want_playing = False
+                self._drop_relay_locked()
+            self._emit()
+            return
+
+        with self._lock:
+            if self._disposed or gen != self._generation or not self._want_playing:
+                return
+            if not relay_url or self._relay is None:
+                return
+            self._teardown_ffmpeg_locked()
+            ff_gen = self._ff_gen
+            start_sec = self._resume_start_sec if (self._is_on_demand and self._resume_start_sec > 1.0) else 0.0
+
+        ff_cmd = self.ffmpeg_command(ffmpeg_bin, relay_url, proxy_url, start_sec=start_sec)
+        env = self.mpv_env()
+        sink_proc: subprocess.Popen | None = None
+        try:
+            sink_proc = subprocess.Popen(
+                sink_cmd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                start_new_session=True,
+            )
+            ff_proc = subprocess.Popen(
+                ff_cmd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                close_fds=True,
+                start_new_session=True,
+            )
+        except OSError:
+            if sink_proc is not None:
+                self._kill_proc(sink_proc)
+            with self._lock:
+                if self._disposed or gen != self._generation or not self._want_playing:
+                    return
+                self._status = "error"
+                self._error_message = "Failed to start ffmpeg"
+                self._want_playing = False
+                self._drop_relay_locked()
+            self._emit()
+            return
+
+        with self._lock:
+            if self._disposed or gen != self._generation or not self._want_playing or ff_gen != self._ff_gen:
+                self._kill_proc(ff_proc)
+                self._kill_proc(sink_proc)
+                return
+            self._ff_proc = ff_proc
+            self._sink_proc = sink_proc
+            self._connect_timer = threading.Timer(
+                CONNECT_TIMEOUT_SECS, self._on_connect_timeout, args=(gen,)
+            )
+            self._connect_timer.daemon = True
+            self._connect_timer.start()
+            self._ff_pump_thread = threading.Thread(
+                target=self._ffmpeg_pump,
+                args=(ff_proc, sink_proc, gen, ff_gen, start_sec),
+                name="ffmpeg-pcm-pump",
+                daemon=True,
+            )
+            self._ff_err_thread = threading.Thread(
+                target=self._ffmpeg_stderr_reader,
+                args=(ff_proc, gen, ff_gen),
+                name="ffmpeg-stderr-reader",
+                daemon=True,
+            )
+            self._ff_pump_thread.start()
+            self._ff_err_thread.start()
+
+    def _ffmpeg_pump(self, ff_proc: subprocess.Popen, sink_proc: subprocess.Popen,
+                     gen: int, ff_gen: int, start_sec: float) -> None:
+        stdout = ff_proc.stdout
+        sink_in = sink_proc.stdin
+        bytes_written = 0
+        was_loaded = False
+        pending = b""
+        try:
+            while stdout is not None and sink_in is not None:
+                chunk = stdout.read(16384)
+                if not chunk:
+                    break
+                data = pending + chunk
+                frame_rem = len(data) % 4
+                if frame_rem:
+                    pending = data[-frame_rem:]
+                    data = data[:-frame_rem]
+                else:
+                    pending = b""
+                if not data:
+                    continue
+                emit_now = False
+                with self._lock:
+                    if self._disposed or gen != self._generation or ff_gen != self._ff_gen or not self._want_playing:
+                        break
+                    vol = self._volume
+                    muted = self._muted
+                    if not was_loaded:
+                        was_loaded = True
+                        self._file_loaded = True
+                        self._status = "playing"
+                        self._reconnect_attempts = 0
+                        if self._connect_timer is not None:
+                            self._connect_timer.cancel()
+                            self._connect_timer = None
+                        emit_now = True
+                scaled = self._scale_s16le(data, vol, muted)
+                try:
+                    sink_in.write(scaled)
+                    sink_in.flush()
+                except OSError:
+                    break
+                bytes_written += len(data)
+                if self._is_on_demand:
+                    pos = min(start_sec + bytes_written / (48000.0 * 4.0), MAX_MEDIA_SECS)
+                    with self._lock:
+                        if self._disposed or gen != self._generation or ff_gen != self._ff_gen:
+                            break
+                        prev_sec = int(self._position_sec)
+                        self._position_sec = pos
+                        now_mono = time.monotonic()
+                        if int(pos) != prev_sec or (now_mono - self._last_pos_emit_ts) >= 0.5:
+                            self._last_pos_emit_ts = now_mono
+                            emit_now = True
+                if emit_now:
+                    self._emit()
+        except (OSError, ValueError):
+            pass
+
+        if sink_in is not None:
+            try:
+                sink_in.close()
+            except OSError:
+                pass
+        if stdout is not None:
+            try:
+                stdout.close()
+            except OSError:
+                pass
+        try:
+            ff_proc.wait(timeout=1.0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if ff_proc.poll() is None:
+            self._kill_proc(ff_proc)
+        try:
+            sink_proc.wait(timeout=1.0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if sink_proc.poll() is None:
+            self._kill_proc(sink_proc)
+
+        changed = False
+        eof_fired = False
+        eof_contribution: AudioContribution | None = None
+        with self._lock:
+            if self._ff_proc is ff_proc:
+                self._ff_proc = None
+            if self._sink_proc is sink_proc:
+                self._sink_proc = None
+            if not self._disposed and gen == self._generation and ff_gen == self._ff_gen:
+                self._file_loaded = False
+                rc = ff_proc.poll()
+                at_end = self._duration_sec > 0.0 and self._position_sec >= self._duration_sec - 1.0
+                if rc == 0 and self._is_on_demand and self._want_playing and (was_loaded or at_end or start_sec > 0.0):
+                    premature_drop = (
+                        was_loaded
+                        and self._duration_sec > 30.0
+                        and self._position_sec > 0.0
+                        and (self._duration_sec - self._position_sec) > 15.0
+                    )
+                    if premature_drop:
+                        self._resume_start_sec = self._position_sec
+                        self._schedule_reconnect_locked(gen)
+                        changed = True
+                    else:
+                        self._cancel_timers_locked()
+                        self._want_playing = False
+                        self._resume_start_sec = 0.0
+                        self._drop_relay_locked()
+                        self._status = "stopped"
+                        if self._duration_sec > 0.0:
+                            self._position_sec = self._duration_sec
+                        eof_fired = True
+                        eof_contribution = self._contribution
+                        changed = True
+                elif self._want_playing and self._relay is not None:
+                    if self._is_on_demand and self._position_sec > 1.0:
+                        self._resume_start_sec = self._position_sec
+                    self._schedule_reconnect_locked(gen)
+                    changed = True
+                elif not self._want_playing:
+                    self._drop_relay_locked()
+        if changed:
+            self._emit()
+        if eof_fired and self._on_eof is not None:
+            try:
+                self._on_eof(eof_contribution)
+            except Exception:
+                pass
+
+    def _ffmpeg_stderr_reader(self, ff_proc: subprocess.Popen, gen: int, ff_gen: int) -> None:
+        stderr = ff_proc.stderr
+        if stderr is None:
+            return
+        buf = bytearray()
+        skipping = False
+        try:
+            while True:
+                chunk = stderr.read1(4096) if hasattr(stderr, "read1") else stderr.read(4096)
+                if not chunk:
+                    break
+                buf += chunk
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
+                        if len(buf) > MAX_IPC_LINE:
+                            buf.clear()
+                            skipping = True
+                        break
+                    line = bytes(buf[:nl])
+                    del buf[: nl + 1]
+                    if skipping:
+                        skipping = False
+                        continue
+                    if len(line) > MAX_IPC_LINE:
+                        continue
+                    self._handle_ffmpeg_stderr_line(line.decode("utf-8", "replace"), gen, ff_gen)
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stderr.close()
+            except OSError:
+                pass
+
+    def _handle_ffmpeg_stderr_line(self, line: str, gen: int, ff_gen: int) -> None:
+        changed = False
+        with self._lock:
+            if self._disposed or gen != self._generation or ff_gen != self._ff_gen:
+                return
+            dur_m = _FF_DURATION_RE.search(line)
+            if dur_m and self._is_on_demand:
+                try:
+                    dur = int(dur_m.group(1)) * 3600 + int(dur_m.group(2)) * 60 + float(dur_m.group(3))
+                except ValueError:
+                    dur = 0.0
+                dur_clean = _finite_secs(dur)
+                if dur_clean and dur_clean > 0.0 and abs(dur_clean - self._duration_sec) >= 0.5:
+                    self._duration_sec = dur_clean
+                    changed = True
+            aud_m = _FF_AUDIO_RE.search(line)
+            if aud_m:
+                codec = sanitize_text(aud_m.group(1), 16).upper()
+                if codec and codec != self._live_codec:
+                    self._live_codec = codec
+                    changed = True
+                try:
+                    kbps = max(0, min(100_000, int(aud_m.group(2))))
+                except ValueError:
+                    kbps = 0
+                if kbps != self._live_bitrate:
+                    self._live_bitrate = kbps
+                    changed = True
+            st_m = _FF_STREAM_TITLE_RE.match(line)
+            if st_m and not self._is_on_demand:
+                title = sanitize_text(st_m.group(1), 180)
+                if title:
+                    self._has_icy_metadata = True
+                    if title != self._stream_title:
+                        self._stream_title = title
+                        changed = True
+        if changed:
+            self._emit()
 
     def pause(self) -> None:
         with self._lock:
@@ -672,7 +1056,7 @@ class MpvPlayer:
             else:
                 self._generation += 1
                 self._file_loaded = False
-                self._send_cmd_locked(["stop"])
+                self._stop_backend_locked()
                 self._drop_relay_locked()
                 if self._station is not None:
                     self._status = "paused"
@@ -723,21 +1107,35 @@ class MpvPlayer:
     def seek(self, seconds: float) -> bool:
         if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not math.isfinite(seconds):
             return False
+        restart_contrib: AudioContribution | None = None
+        target = 0.0
         with self._lock:
-            if (
-                not self._is_on_demand
-                or not self._file_loaded
-                or self._sock is None
-                or self._status not in ("playing", "paused", "buffering")
-            ):
+            if not self._is_on_demand or self._status not in ("playing", "paused", "buffering"):
                 return False
             target = min(max(0.0, float(seconds)), MAX_MEDIA_SECS)
             if self._duration_sec > 0.0:
-                target = min(target, self._duration_sec)
-            ok = self._send_cmd_locked(["seek", target, "absolute"])
-            if ok:
+                target = min(target, max(0.0, self._duration_sec - 0.05))
+            if self._ff_proc is not None or (self._sock is None and self._using_ffmpeg_backend() and self._contribution is not None):
+                if self._status != "paused" and self._contribution is None:
+                    return False
                 self._position_sec = target
+                self._resume_start_sec = target
                 self._last_pos_emit_ts = time.monotonic()
+                if self._status == "paused":
+                    ok = True
+                else:
+                    restart_contrib = self._contribution
+                    ok = True
+            else:
+                if not self._file_loaded or self._sock is None:
+                    return False
+                ok = self._send_cmd_locked(["seek", target, "absolute"])
+                if ok:
+                    self._position_sec = target
+                    self._last_pos_emit_ts = time.monotonic()
+        if restart_contrib is not None:
+            self.play_contribution(restart_contrib, start_sec=target)
+            return True
         if ok:
             self._emit()
         return ok
@@ -745,21 +1143,35 @@ class MpvPlayer:
     def seek_relative(self, delta: float) -> bool:
         if not isinstance(delta, (int, float)) or isinstance(delta, bool) or not math.isfinite(delta):
             return False
+        restart_contrib: AudioContribution | None = None
+        target = 0.0
         with self._lock:
-            if (
-                not self._is_on_demand
-                or not self._file_loaded
-                or self._sock is None
-                or self._status not in ("playing", "paused", "buffering")
-            ):
+            if not self._is_on_demand or self._status not in ("playing", "paused", "buffering"):
                 return False
-            ok = self._send_cmd_locked(["seek", float(delta), "relative"])
-            if ok:
-                target = min(max(0.0, self._position_sec + float(delta)), MAX_MEDIA_SECS)
-                if self._duration_sec > 0.0:
-                    target = min(target, self._duration_sec)
+            target = min(max(0.0, self._position_sec + float(delta)), MAX_MEDIA_SECS)
+            if self._duration_sec > 0.0:
+                target = min(target, max(0.0, self._duration_sec - 0.05))
+            if self._ff_proc is not None or (self._sock is None and self._using_ffmpeg_backend() and self._contribution is not None):
+                if self._status != "paused" and self._contribution is None:
+                    return False
                 self._position_sec = target
+                self._resume_start_sec = target
                 self._last_pos_emit_ts = time.monotonic()
+                if self._status == "paused":
+                    ok = True
+                else:
+                    restart_contrib = self._contribution
+                    ok = True
+            else:
+                if not self._file_loaded or self._sock is None:
+                    return False
+                ok = self._send_cmd_locked(["seek", float(delta), "relative"])
+                if ok:
+                    self._position_sec = target
+                    self._last_pos_emit_ts = time.monotonic()
+        if restart_contrib is not None:
+            self.play_contribution(restart_contrib, start_sec=target)
+            return True
         if ok:
             self._emit()
         return ok
@@ -771,7 +1183,7 @@ class MpvPlayer:
             self._file_loaded = False
             self._resume_start_sec = 0.0
             self._generation += 1
-            self._send_cmd_locked(["stop"])
+            self._stop_backend_locked()
             self._send_cmd_locked(["set_property", "pause", False])
             self._drop_relay_locked()
             self._status = "stopped"
@@ -814,7 +1226,7 @@ class MpvPlayer:
         if self._reconnect_attempts >= MAX_RECONNECTS:
             self._want_playing = False
             self._generation += 1
-            self._send_cmd_locked(["stop"])
+            self._stop_backend_locked()
             self._drop_relay_locked()
             self._status = "error"
             self._error_message = reason
@@ -1033,6 +1445,7 @@ class MpvPlayer:
                 pass
 
     def _teardown_process_locked(self) -> None:
+        self._teardown_ffmpeg_locked()
         if self._sock is not None:
             try:
                 self._sock.sendall(b'{"command":["quit"]}\n')

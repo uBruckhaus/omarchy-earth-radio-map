@@ -204,7 +204,7 @@ links (station homepage, episode page, song look-up) open in your browser only w
 
 ## Requirements
 
-- `python3` with PyGObject (`GTK 4.0`, `python-cairo`) and `mpv` (optional `python-numpy` for GPU-like shaded 3D Atlas raycasting; falls back cleanly to a pure-Cairo vector globe if absent).
+- `python3` with PyGObject (`GTK 4.0`, `python-cairo`) and either `ffmpeg` + `pw-play` / `aplay` (stock Omarchy) or `mpv` (optional `python-numpy` for GPU-like shaded 3D Atlas raycasting; falls back cleanly to a pure-Cairo vector globe if absent).
 - Optional: `ssh-keygen` (OpenSSH) to verify guide-list updates, `notify-send` (libnotify) for scheduled-start
   notifications while the window is hidden, systemd user session for starts while the app is closed.
 
@@ -299,6 +299,12 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     on the command line. To know whether this mpv has the curl options, `mpv --no-config --list-options` is run
     once (5 s, 1 MiB output cap). mpv is started on the first play and stays idle between plays (Stop only stops
     playback over IPC); it is quit when the app quits.
+  - `ffmpeg` + `pw-play` / `aplay` fallback (`radio/mpv_player.py` → `_start_ffmpeg_locked_spawn()`, argv from
+    `ffmpeg_command()` and `audio_sink_command()`): used automatically when `mpv` is not installed (such as stock
+    Omarchy 4.6+). `ffmpeg` receives only the local `StreamRelay` URL (never a remote URL) with the same
+    `-protocol_whitelist http,tcp,crypto`, `-format_whitelist`, `-max_redirects 0`, `-http_proxy`, and stripped
+    `*_proxy` environment, decoding to raw 48 kHz stereo `s16le` PCM on stdout while Python scales volume/mute and
+    pipes to `pw-play --raw` (or `aplay -t raw`). Both processes are terminated on stop, pause, seek, error, or quit.
   - AI agents (`plugin_ai.py` → `ask()`), only after you submit a question on the **Ask AI** page or submit the
     model advisor form in **Settings › Local Translation Models** (the advisor sends your reply language, the
     public model catalog, and a default question if blank; it is separate from the Ask AI composer's **Only send
