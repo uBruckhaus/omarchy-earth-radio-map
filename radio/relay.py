@@ -35,10 +35,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import posixpath
 import re
 import secrets
 import socket
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -458,6 +460,64 @@ class IcyStripper:
         return bytes(out)
 
 
+def _proc_tcp_addr(ip: str, port: int) -> str | None:
+    try:
+        packed = socket.inet_aton(ip)
+    except OSError:
+        return None
+    val = int.from_bytes(packed, sys.byteorder)
+    return f"{val:08X}:{port:04X}"
+
+
+def _proc_tcp6_v4mapped_addr(ip: str, port: int) -> str | None:
+    try:
+        packed = socket.inet_aton(ip)
+    except OSError:
+        return None
+    val = int.from_bytes(packed, sys.byteorder)
+    mapped_word = int.from_bytes(b"\x00\x00\xff\xff", sys.byteorder)
+    return f"0000000000000000{mapped_word:08X}{val:08X}:{port:04X}"
+
+
+def _scan_proc_tcp(path: str, want_local: str, want_remote: str) -> int | None:
+    try:
+        with open(path, "r", encoding="ascii", errors="replace") as fh:
+            next(fh, None)  # skip header
+            for line in fh:
+                parts = line.split()
+                if len(parts) < 8:
+                    continue
+                if parts[1] == want_local and parts[2] == want_remote and parts[3] != "06":
+                    return int(parts[7])
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _linux_peer_uid(
+    peer_ip: str,
+    peer_port: int,
+    local_ip: str,
+    local_port: int,
+    proc_net_tcp_path: str = "/proc/net/tcp",
+) -> int | None:
+    """Return the Linux socket owner UID for a loopback TCP peer, or None if unknown."""
+    if peer_ip != "127.0.0.1" or local_ip != "127.0.0.1":
+        return None
+    want_local = _proc_tcp_addr(peer_ip, peer_port)
+    want_remote = _proc_tcp_addr(local_ip, local_port)
+    if not want_local or not want_remote:
+        return None
+    uid = _scan_proc_tcp(proc_net_tcp_path, want_local, want_remote)
+    if uid is not None or proc_net_tcp_path != "/proc/net/tcp":
+        return uid
+    want_local6 = _proc_tcp6_v4mapped_addr(peer_ip, peer_port)
+    want_remote6 = _proc_tcp6_v4mapped_addr(local_ip, local_port)
+    if want_local6 and want_remote6:
+        return _scan_proc_tcp("/proc/net/tcp6", want_local6, want_remote6)
+    return None
+
+
 class StreamRelay:
     """One play's relay. :meth:`start` returns the URL to hand mpv; :meth:`stop` ends everything."""
 
@@ -467,10 +527,12 @@ class StreamRelay:
         *,
         on_error: Callable[[str], None] | None = None,
         opener: Callable[..., net.StreamResponse] | None = None,
+        proc_net_tcp_path: str = "/proc/net/tcp",
     ) -> None:
         self._upstream = upstream_url
         self._on_error = on_error
         self._opener = opener or net.open_stream
+        self._proc_net_tcp_path = proc_net_tcp_path
         self._key = secrets.token_bytes(32)
         self._lock = threading.Lock()
         self._routes: OrderedDict[int, _Route] = OrderedDict()
@@ -640,10 +702,40 @@ class StreamRelay:
         with self._lock:
             self._active.discard(obj)
 
+    def _peer_allowed(self, conn: socket.socket) -> bool:
+        """Bind loopback relay access to the current effective OS user on Linux."""
+        if not sys.platform.startswith("linux"):
+            return True
+        my_uid = os.geteuid() if hasattr(os, "geteuid") else (os.getuid() if hasattr(os, "getuid") else None)
+        if my_uid is None:
+            return True
+        try:
+            peer_ip, peer_port = conn.getpeername()[:2]
+            local_ip, local_port = conn.getsockname()[:2]
+        except OSError:
+            return False
+        uid = _linux_peer_uid(peer_ip, peer_port, local_ip, local_port, self._proc_net_tcp_path)
+        return uid is not None and uid == my_uid
+
+    @staticmethod
+    def _drain_before_close(conn: socket.socket) -> None:
+        try:
+            conn.shutdown(socket.SHUT_WR)
+            conn.setblocking(False)
+            for _ in range(4):
+                if not conn.recv(4096):
+                    break
+        except OSError:
+            pass
+
     def _handle(self, conn: socket.socket) -> None:
         state = {"sent": False}
         try:
             self._track(conn)
+            if not self._peer_allowed(conn):
+                self._simple(conn, 403, "Forbidden", state)
+                self._drain_before_close(conn)
+                return
             parsed = self._read_request(conn)
             if parsed is None:
                 self._simple(conn, 400, "Bad Request", state)

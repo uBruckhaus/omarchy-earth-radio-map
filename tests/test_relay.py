@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import re
 import shutil
 import socket
@@ -1444,6 +1445,91 @@ class RealMpvLockdownTests(RelayCase):
         follow = [q for q in stand_in.requests if f":{cp}/".encode() in q.split(b"\r\n", 1)[0]]
         for q in follow:
             self.assertTrue(q.startswith(b"GET http://127.0.0.1:"), q[:80])
+
+
+class PeerUidTests(RelayCase):
+    def test_same_uid_allowed_by_real_proc_net_tcp(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("Linux /proc/net/tcp only")
+        self.up.routes["/audio.mp3"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/mpeg"}, MP3ISH)
+        r, entry = self.start(self.url("/audio.mp3"))
+        status, _, body = http_get(r.port, self.target(entry))
+        self.assertEqual((status, body), (200, MP3ISH))
+
+    def test_other_uid_rejected_with_403_even_with_valid_token(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("Linux /proc/net/tcp only")
+        self.up.routes["/audio.mp3"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/mpeg"}, MP3ISH)
+        with tempfile.TemporaryDirectory() as td:
+            fake_proc = Path(td) / "tcp"
+            fake_proc.write_text(
+                "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+            )
+            r = relay.StreamRelay(
+                self.url("/audio.mp3"),
+                proc_net_tcp_path=str(fake_proc),
+            )
+            self.addCleanup(r.stop)
+            entry = r.start()
+
+            # Missing entry -> fail closed (403)
+            status, _, body = http_get(r.port, self.target(entry))
+            self.assertEqual((status, body), (403, b""))
+
+            # Entry owned by another UID -> 403
+            other_uid = os.getuid() + 1
+            srv_hex = relay._proc_tcp_addr("127.0.0.1", r.port)
+            with socket.create_connection(("127.0.0.1", r.port), timeout=5) as c:
+                cli_port = c.getsockname()[1]
+                cli_hex = relay._proc_tcp_addr("127.0.0.1", cli_port)
+                fake_proc.write_text(
+                    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                    f"   0: {cli_hex} {srv_hex} 01 00000000:00000000 00:00000000 00000000 {other_uid:5d} 0 1 1 0\n"
+                )
+                c.sendall(f"GET {self.target(entry)} HTTP/1.1\r\nHost: 127.0.0.1:{r.port}\r\n\r\n".encode())
+                resp = c.recv(4096)
+                self.assertTrue(resp.startswith(b"HTTP/1.1 403 Forbidden"), resp)
+
+            # TIME_WAIT (st=06) owned by current UID -> still rejected (403)
+            with socket.create_connection(("127.0.0.1", r.port), timeout=5) as c:
+                cli_port = c.getsockname()[1]
+                cli_hex = relay._proc_tcp_addr("127.0.0.1", cli_port)
+                fake_proc.write_text(
+                    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                    f"   0: {cli_hex} {srv_hex} 06 00000000:00000000 00:00000000 00000000 {os.getuid():5d} 0 1 1 0\n"
+                )
+                c.sendall(f"GET {self.target(entry)} HTTP/1.1\r\nHost: 127.0.0.1:{r.port}\r\n\r\n".encode())
+                resp = c.recv(4096)
+                self.assertTrue(resp.startswith(b"HTTP/1.1 403 Forbidden"), resp)
+
+            # Matching effective UID in fake file -> 200 OK
+            with socket.create_connection(("127.0.0.1", r.port), timeout=5) as c:
+                cli_port = c.getsockname()[1]
+                cli_hex = relay._proc_tcp_addr("127.0.0.1", cli_port)
+                fake_proc.write_text(
+                    "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                    f"   0: {cli_hex} {srv_hex} 01 00000000:00000000 00:00000000 00000000 {os.geteuid():5d} 0 1 1 0\n"
+                )
+                c.sendall(f"GET {self.target(entry)} HTTP/1.1\r\nHost: 127.0.0.1:{r.port}\r\n\r\n".encode())
+                resp = c.recv(4096)
+                self.assertTrue(resp.startswith(b"HTTP/1.1 200 OK"), resp)
+
+    def test_unreadable_proc_net_tcp_fails_closed(self):
+        if not sys.platform.startswith("linux"):
+            self.skipTest("Linux /proc/net/tcp only")
+        self.up.routes["/audio.mp3"] = reply("HTTP/1.1 200 OK", {"Content-Type": "audio/mpeg"}, MP3ISH)
+        r = relay.StreamRelay(
+            self.url("/audio.mp3"),
+            proc_net_tcp_path="/nonexistent/proc/net/tcp",
+        )
+        self.addCleanup(r.stop)
+        entry = r.start()
+        status, _, body = http_get(r.port, self.target(entry))
+        self.assertEqual((status, body), (403, b""))
+
+    def test_linux_peer_uid_rejects_non_loopback(self):
+        self.assertIsNone(relay._linux_peer_uid("10.0.0.2", 12345, "127.0.0.1", 8000))
+        self.assertIsNone(relay._linux_peer_uid("127.0.0.1", 12345, "0.0.0.0", 8000))
 
 
 if __name__ == "__main__":

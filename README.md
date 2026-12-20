@@ -375,7 +375,9 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     capped at 64 KiB) and `grim` for F12, only when the focused window is this app's own; `mise which <agent>`
     only when a mise shim for that agent exists.
 - **Local network listener** (`radio/relay.py` → `StreamRelay.start()`): while a station or episode plays, one
-  HTTP server on `127.0.0.1` (random port, never another interface) for mpv only; it serves nothing without the
+  HTTP server on `127.0.0.1` (random port, never another interface) for mpv/ffmpeg only; on Linux it binds
+  loopback access to the current effective user via `/proc/net/tcp` (and `/proc/net/tcp6`), rejecting other local
+  accounts with `403 Forbidden` even if they read the URL from process arguments. It serves nothing without the
   per-play 160-bit token, answers GET/HEAD only, handles at most 8 connections, caps request heads at 8 KiB within
   one 3 s deadline and is closed with every open connection on Stop, next station, error, reconnect, the end of an
   episode and quit. Its upstream requests follow the
