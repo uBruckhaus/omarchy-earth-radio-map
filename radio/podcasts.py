@@ -13,6 +13,8 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
+import math
+import threading
 import time
 import urllib.parse
 from dataclasses import dataclass
@@ -21,7 +23,7 @@ from typing import Any, Callable
 
 from .net import fetch as net_fetch
 from .paths import atomic_write_json, podcasts_file, read_json_file
-from .station import sanitize_text
+from .station import finite_float, sanitize_text
 from .topic_search import (
     AudioContribution,
     MAX_RESPONSE_BYTES,
@@ -37,7 +39,7 @@ from .topic_search import (
 MAX_PODCAST_SUBSCRIPTIONS = 200
 MAX_PODCAST_FAVORITES = 200
 MAX_PODCAST_PROGRESS = 500
-MAX_PODCAST_STORE_BYTES = 512 * 1024
+MAX_PODCAST_STORE_BYTES = 4 * 1024 * 1024
 MAX_PODCAST_FEED_EPISODES = 100
 MAX_PODCAST_FEED_CACHE = 30
 PODCAST_FEED_CACHE_TTL_SEC = 600.0
@@ -106,10 +108,13 @@ class PodcastShow:
         if not title:
             return None
         raw_count = raw.get("episode_count") or raw.get("episodeCount") or 0
-        try:
-            count = max(0, min(100_000, int(raw_count))) if not isinstance(raw_count, bool) else 0
-        except (TypeError, ValueError):
+        if isinstance(raw_count, bool):
             count = 0
+        elif isinstance(raw_count, int):
+            count = max(0, min(100_000, raw_count))
+        else:
+            f_count = finite_float(raw_count)
+            count = max(0, min(100_000, int(f_count))) if f_count is not None else 0
         return PodcastShow(
             id=PodcastShow.id_for_feed(feed_url),
             title=title,
@@ -156,12 +161,17 @@ class PodcastProgress:
             return None
         cid = self.contribution_id or self.key
         web = self.web_url if is_safe_https_url(self.web_url) else ""
+        dur_int = (
+            int(round(self.duration_sec))
+            if (math.isfinite(self.duration_sec) and self.duration_sec > 0)
+            else 0
+        )
         return AudioContribution(
             id=cid,
             title=self.title,
             broadcaster=self.broadcaster,
             show_title=self.show_title,
-            duration_sec=int(round(self.duration_sec)) if self.duration_sec > 0 else 0,
+            duration_sec=min(7 * 86400, dur_int),
             audio_url=self.audio_url,
             web_url=web,
             provider_id=self.provider_id or "podcast_rss",
@@ -201,16 +211,16 @@ class PodcastProgress:
         if not key:
             return None
         pos_raw = raw.get("position_sec")
-        dur_raw = raw.get("duration_sec") or 0.0
-        if isinstance(pos_raw, bool) or isinstance(dur_raw, bool):
+        dur_raw = raw.get("duration_sec")
+        pos = None if isinstance(pos_raw, str) else finite_float(pos_raw)
+        if pos is None or pos < 0:
             return None
-        try:
-            pos = float(pos_raw)
-            dur = float(dur_raw)
-        except (TypeError, ValueError):
-            return None
-        if pos != pos or dur != dur or pos < 0 or dur < 0:
-            return None
+        if dur_raw is None:
+            dur = 0.0
+        else:
+            dur = None if isinstance(dur_raw, str) else finite_float(dur_raw)
+            if dur is None or dur < 0:
+                return None
         pos = min(pos, 7 * 86400.0)
         dur = min(dur, 7 * 86400.0)
         audio = str(raw.get("audio_url") or "").strip()
@@ -358,10 +368,14 @@ class PodcastStore:
     ) -> bool:
         if not is_safe_https_url(contribution.audio_url):
             return False
-        if position_sec != position_sec or position_sec < 5.0:
+        if not isinstance(position_sec, (int, float)) or isinstance(position_sec, bool):
             return False
-        dur = max(0.0, float(duration_sec or contribution.duration_sec or 0.0))
-        pos = max(0.0, min(position_sec, dur if dur > 0 else 7 * 86400.0))
+        pos_f = float(position_sec)
+        if not math.isfinite(pos_f) or pos_f < 5.0:
+            return False
+        dur_in = float(duration_sec or contribution.duration_sec or 0.0)
+        dur = max(0.0, min(7 * 86400.0, dur_in)) if math.isfinite(dur_in) else 0.0
+        pos = max(0.0, min(pos_f, dur if dur > 0 else 7 * 86400.0))
         key = podcast_progress_key(contribution)
         completed = dur > 0 and pos >= dur - 5.0
         now_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -401,7 +415,8 @@ class PodcastStore:
     ) -> None:
         if not is_safe_https_url(contribution.audio_url):
             return
-        dur = max(0.0, float(duration_sec or contribution.duration_sec or 0.0))
+        dur_in = float(duration_sec or contribution.duration_sec or 0.0)
+        dur = max(0.0, min(7 * 86400.0, dur_in)) if math.isfinite(dur_in) else 0.0
         key = podcast_progress_key(contribution)
         now_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
         self._progress[key] = PodcastProgress(
@@ -439,6 +454,7 @@ class PodcastClient:
         self._fetch = fetcher or net_fetch
         self._clock = clock or time.monotonic
         self._cache: dict[str, tuple[float, PodcastFeedResult]] = {}
+        self._cache_lock = threading.Lock()
 
     def search_shows(self, query: str, *, language: str = "", limit: int = 15) -> list[PodcastShow]:
         q = (query or "").strip()
@@ -500,19 +516,21 @@ class PodcastClient:
             raise ValueError("Only public https:// podcast RSS feed URLs are supported.")
         now = self._clock()
         if not force_refresh:
-            cached = self._cache.get(url)
-            if cached is not None and (now - cached[0]) < PODCAST_FEED_CACHE_TTL_SEC:
-                return PodcastFeedResult(
-                    show=cached[1].show,
-                    episodes=cached[1].episodes,
-                    from_cache=True,
-                )
+            with self._cache_lock:
+                cached = self._cache.get(url)
+                if cached is not None and (now - cached[0]) < PODCAST_FEED_CACHE_TTL_SEC:
+                    return PodcastFeedResult(
+                        show=cached[1].show,
+                        episodes=cached[1].episodes,
+                        from_cache=True,
+                    )
         raw = self._fetch(url, max_bytes=MAX_RESPONSE_BYTES, timeout=12.0, allow_truncate=True)
         result = self.parse_feed(raw, url, fallback_show=fallback_show)
-        if len(self._cache) >= MAX_PODCAST_FEED_CACHE:
-            oldest_key = min(self._cache, key=lambda k: self._cache[k][0])
-            self._cache.pop(oldest_key, None)
-        self._cache[url] = (now, result)
+        with self._cache_lock:
+            if len(self._cache) >= MAX_PODCAST_FEED_CACHE:
+                oldest_key = min(self._cache, key=lambda k: self._cache[k][0])
+                self._cache.pop(oldest_key, None)
+            self._cache[url] = (now, result)
         return result
 
     @staticmethod
@@ -522,8 +540,9 @@ class PodcastClient:
         *,
         fallback_show: PodcastShow | None = None,
     ) -> PodcastFeedResult:
-        cleaned = _close_truncated_rss(raw_bytes)
-        root = parse_safe_xml(cleaned)
+        bounded_raw = raw_bytes[:MAX_RESPONSE_BYTES]
+        cleaned = _close_truncated_rss(bounded_raw)
+        root = parse_safe_xml(cleaned, max_bytes=MAX_RESPONSE_BYTES + 64)
         channel = root.find("channel") if root.tag != "channel" else root
         if channel is None:
             show = fallback_show or PodcastShow(

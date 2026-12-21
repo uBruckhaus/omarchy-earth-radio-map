@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.earth-radio-map",
   "name": "Audio Atlas",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
   "description": "Live world radio and on-demand topic & podcast search on an interactive 3D Earth Atlas and OpenStreetMap continent maps (formerly Earth Radio Map). Now adds a compact Widget Player with pulsing live beacon, equalizer, scroll-wheel volume, inline schedule strip & drawer, per-station schedule badges, podcast favorites, Continue listening resume, and expandable RSS episodes — plus 205 programme guides, Ask AI, MPRIS, and 8 languages. Pure Python + QML.",

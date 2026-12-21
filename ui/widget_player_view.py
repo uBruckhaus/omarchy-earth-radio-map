@@ -35,6 +35,7 @@ from radio.schedules import ScheduleDoc, ScheduleEntry, local_zone
 from radio.station import RadioStation
 from radio.topic_search import AudioContribution, format_duration
 from radio.world_data import hex_to_rgb
+from .input_guard import guard_text_field
 
 
 def _animations_enabled() -> bool:
@@ -543,6 +544,7 @@ class WidgetPlayerView(Gtk.Box):
         # 4. Search Bar
         search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._search_entry = Gtk.SearchEntry()
+        guard_text_field(self._search_entry, max_length=160)
         self._search_entry.set_placeholder_text(_("Search favorites, stations & podcasts…"))
         self._search_entry.set_hexpand(True)
         self._search_entry.connect("search-changed", self._on_search_changed)

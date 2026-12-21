@@ -665,5 +665,6 @@
   "Use \"Schedule start…\" in a station menu or the Add start button.": "Gebruik “Start plannen…” in een zendermenu of de knop Toevoegen.",
   "Volume": "Volume",
   "Widget player": "Widget-speler",
-  "{0} left": "nog {0}"
+  "{0} left": "nog {0}",
+  "Could not load this podcast feed.": "Deze podcastfeed kon niet worden geladen."
 }

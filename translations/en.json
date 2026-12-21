@@ -665,5 +665,6 @@
   "Use \"Schedule start…\" in a station menu or the Add start button.": "Use \"Schedule start…\" in a station menu or the Add start button.",
   "Volume": "Volume",
   "Widget player": "Widget player",
-  "{0} left": "{0} left"
+  "{0} left": "{0} left",
+  "Could not load this podcast feed.": "Could not load this podcast feed."
 }

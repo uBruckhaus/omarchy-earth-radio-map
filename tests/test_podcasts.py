@@ -109,16 +109,41 @@ class TestPodcastStoreAndClient(unittest.TestCase):
     def test_hostile_json_and_urls_rejected(self) -> None:
         self.assertIsNone(PodcastShow.from_dict({"title": "Bad", "feed_url": "http://example.org/feed.xml"}))
         self.assertIsNone(PodcastShow.from_dict({"title": "SSRF", "feed_url": "https://127.0.0.1/feed.xml"}))
+        inf_show = PodcastShow.from_dict({"title": "Inf", "feed_url": "https://example.org/f.xml", "episode_count": float("inf")})
+        self.assertIsNotNone(inf_show)
+        assert inf_show is not None
+        self.assertEqual(inf_show.episode_count, 0)
         self.assertIsNone(PodcastProgress.from_dict({"key": "k", "position_sec": True}))
         self.assertIsNone(PodcastProgress.from_dict({"key": "k", "position_sec": -5}))
+        self.assertIsNone(PodcastProgress.from_dict({"key": "k", "position_sec": 10**400}))
+        self.assertIsNone(PodcastProgress.from_dict({"key": "k", "position_sec": "Infinity"}))
+        self.assertIsNone(PodcastProgress.from_dict({"key": "k", "position_sec": 10, "duration_sec": 10**400}))
         self.assertIsNone(PodcastProgress.from_dict({"key": "k", "position_sec": 10, "audio_url": "file:///etc/passwd"}))
 
         with tempfile.TemporaryDirectory(prefix="erm-pod-bad-") as tmp:
             path = Path(tmp) / "podcasts.json"
-            path.write_text('{"favorites": "nope", "progress": [{"key": "x", "position_sec": "NaN"}]}', encoding="utf-8")
+            path.write_text('{"favorites": "nope", "progress": [{"key": "x", "position_sec": "NaN"}, {"key": "y", "position_sec": 1e999}]}', encoding="utf-8")
             store = PodcastStore(path)
             self.assertEqual(store.favorites, [])
             self.assertEqual(store.resumable_entries(), [])
+            ep = AudioContribution(
+                id="ep-inf",
+                title="Inf",
+                broadcaster="B",
+                audio_url="https://cdn.example.org/ep.mp3",
+                provider_id="podcast_rss",
+            )
+            self.assertFalse(store.record_progress(ep, float("inf"), duration_sec=100.0))
+            self.assertFalse(store.record_progress(ep, float("nan"), duration_sec=100.0))
+
+    def test_exact_2mib_truncated_rss_parses_cleanly(self) -> None:
+        header = b'<?xml version="1.0"?><rss version="2.0"><channel><title>Big</title>'
+        item = b'<item><title>Ep</title><enclosure url="https://cdn.example.org/ep.mp3"/></item>'
+        pad_len = (2 * 1024 * 1024) - len(header) - len(item)
+        raw = header + (b" " * pad_len) + item
+        self.assertEqual(len(raw), 2 * 1024 * 1024)
+        res = PodcastClient.parse_feed(raw, "https://example.org/big.xml")
+        self.assertEqual(len(res.episodes), 1)
 
     def test_rss_parse_strips_html_filters_unsafe_urls_and_blocks_xxe(self) -> None:
         res = PodcastClient.parse_feed(_SAMPLE_RSS, "https://example.org/feed.xml")

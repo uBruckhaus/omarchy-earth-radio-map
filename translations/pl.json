@@ -665,5 +665,6 @@
   "Use \"Schedule start…\" in a station menu or the Add start button.": "Użyj „Zaplanuj start…” w menu stacji lub przycisku Dodaj.",
   "Volume": "Głośność",
   "Widget player": "Odtwarzacz Widget",
-  "{0} left": "pozostało {0}"
+  "{0} left": "pozostało {0}",
+  "Could not load this podcast feed.": "Nie udało się załadować tego kanału podcastu."
 }

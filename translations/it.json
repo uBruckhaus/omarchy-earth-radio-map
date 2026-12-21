@@ -665,5 +665,6 @@
   "Use \"Schedule start…\" in a station menu or the Add start button.": "Usa «Programma avvio…» nel menu di una stazione o il pulsante Aggiungi.",
   "Volume": "Volume",
   "Widget player": "Lettore Widget",
-  "{0} left": "{0} rimanenti"
+  "{0} left": "{0} rimanenti",
+  "Could not load this podcast feed.": "Impossibile caricare questo feed podcast."
 }

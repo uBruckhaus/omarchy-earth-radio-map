@@ -141,6 +141,7 @@ class EarthRadioApp(Gtk.Application):
         self.podcast_client = PodcastClient()
         self._last_saved_pod_key: str = ""
         self._last_saved_pod_sec: float = 0.0
+        self._last_saved_pod_status: str = ""
         self._podcast_results: list[PodcastShow] = []
         self._selected_podcast: PodcastShow | None = None
         self._selected_episodes: list[AudioContribution] = []
@@ -1454,6 +1455,7 @@ class EarthRadioApp(Gtk.Application):
             and self._page == "explore"
             and not is_non_geo
             and not self._small_view
+            and not self._widget_view
             and not self._is_map_hidden()
         )
         self._globe.set_active_visible(active_explore and view.is_globe)
@@ -2720,6 +2722,7 @@ class EarthRadioApp(Gtk.Application):
     def _open_podcast_show(self, show: PodcastShow) -> None:
         self._podcast_feed_gen += 1
         gen = self._podcast_feed_gen
+        self._loading_podcast_id = None
         self._selected_podcast = show
         self._podcast_feed_loading = True
         self._podcast_feed_error = None
@@ -2730,8 +2733,8 @@ class EarthRadioApp(Gtk.Application):
             err: str | None = None
             try:
                 res = self.podcast_client.load_feed(show.feed_url, fallback_show=show)
-            except Exception as exc:
-                err = str(exc)
+            except Exception:
+                err = _("Could not load this podcast feed.")
             GLib.idle_add(self._on_podcast_feed_loaded, gen, show, res, err, False)
 
         threading.Thread(target=worker, name="podcast-feed", daemon=True).start()
@@ -2748,8 +2751,8 @@ class EarthRadioApp(Gtk.Application):
             err: str | None = None
             try:
                 res = self.podcast_client.load_feed(show.feed_url, fallback_show=show)
-            except Exception as exc:
-                err = str(exc)
+            except Exception:
+                err = _("Could not load this podcast feed.")
             GLib.idle_add(self._on_podcast_feed_loaded, gen, show, res, err, True)
 
         threading.Thread(target=worker, name="podcast-play", daemon=True).start()
@@ -2783,6 +2786,9 @@ class EarthRadioApp(Gtk.Application):
 
     def _on_widget_search_changed(self, text: str) -> None:
         q = text.strip()
+        if q != self._search_query:
+            self._podcast_search_gen += 1
+            self._podcast_searching = False
         self._search_query = q
         if self._search_entry is not None and self._search_entry.get_text() != q:
             self._search_entry.set_text(q)
@@ -2817,6 +2823,9 @@ class EarthRadioApp(Gtk.Application):
 
     def _on_podcast_search_done(self, gen: int, query: str, shows: list[PodcastShow]) -> bool:
         if gen != self._podcast_search_gen or query != self._search_query:
+            if gen == self._podcast_search_gen:
+                self._podcast_searching = False
+                self._refresh_widget_view()
             return False
         self._podcast_searching = False
         self._podcast_results = shows
@@ -3056,14 +3065,18 @@ class EarthRadioApp(Gtk.Application):
             dur = float(getattr(snap, "duration_sec", 0.0) or 0.0)
             if pos >= 5.0:
                 pkey = podcast_progress_key(snap.contribution)
+                entering_pause = snap.status == "paused" and self._last_saved_pod_status != "paused"
                 if (
                     pkey != self._last_saved_pod_key
                     or abs(pos - self._last_saved_pod_sec) >= 5.0
-                    or snap.status == "paused"
+                    or entering_pause
                 ):
                     self.podcast_store.record_progress(snap.contribution, pos, duration_sec=dur)
                     self._last_saved_pod_key = pkey
                     self._last_saved_pod_sec = pos
+                    self._last_saved_pod_status = snap.status
+        else:
+            self._last_saved_pod_status = snap.status
         if not same_core:
             self._publish_status()
             self._sync_ai_context()

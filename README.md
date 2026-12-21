@@ -231,8 +231,8 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   values and applies post-read JavaScript character-length (UTF-16 code unit) checks before `JSON.parse()` —
   65,536 chars for status/settings/colors, 262,144 chars for schedules (then caps parsed schedules at 100 entries)
   — and strict hex regex extraction for theme colors):
-  - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`): settings, favorites, history, songs, last
-    station, queue; `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
+  - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`, `radio/podcasts.py`): settings, favorites, history, songs, last
+    station, queue, `podcasts.json` (favorite/subscribed shows and episode resume progress, atomic `0600`, 4 MiB read cap); `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
     with a copy of its station that is re-checked like any station on every read) and its 0600 lock file
     `schedules.json.lock` (`flock`, serialises the app, the timer start and the in-app check).
   - `$XDG_CACHE_HOME/omarchy-earth-radio-map/programme_cache.json` (`radio/programme.py` → `ProgrammeService`):
@@ -272,6 +272,11 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   click report without user presence, and local Ollama/model-server calls use direct loopback HTTP; all other
   requests are triggered by user action): Radio Browser mirrors, the Topic Search providers and the map tile servers as before,
   and new in 0.7.0:
+  - **Widget Player podcasts** (`radio/podcasts.py` → `PodcastClient`, added in `v0.9.0`): only when you submit a
+    podcast search or open/play a podcast show — `itunes.apple.com/search?entity=podcast` (2 MiB, 10 s, no cover images
+    fetched) and arbitrary public HTTPS podcast RSS feed URLs returned by that search or saved in `podcasts.json`
+    (`radio.net.fetch()`, max 3 redirects, 12 s timeout, 2 MiB body cap with `allow_truncate=True`, validated by
+    `parse_safe_xml()` blocking `<!DOCTYPE`/`<!ENTITY>` across all encodings).
   - only when you open **Programme…** or ask in **Programme & schedule** (`radio/programme.py` →
     `ProgrammeService.fetch_file()`, 1 MiB, 8 s, redirects only to the same host, at most 4 requests per host and
     60 files per Ask): `rdns.deutschlandradio.de`, `de{wdr,swr,br,hr,mdr,rbb,sr,rb}.radiodns.ard.de`,
