@@ -96,11 +96,14 @@ class TestViewOptionSettingsAndTranslations(unittest.TestCase):
             reloaded = SettingsStore(path)
             self.assertTrue(reloaded.get("start_small_view"))
             self.assertTrue(reloaded.get("hide_map"))
-            # Hostile / wrong-type JSON values fall back to False
-            path.write_text('{"start_small_view": "yes", "hide_map": 1}', encoding="utf-8")
+            # Hostile / wrong-type JSON values fall back to defaults
+            path.write_text('{"start_small_view": "yes", "hide_map": 1, "default_view": "bogus"}', encoding="utf-8")
             bad = SettingsStore(path)
             self.assertIs(bad.get("start_small_view"), False)
             self.assertIs(bad.get("hide_map"), False)
+            self.assertEqual(bad.get("default_view"), "full")
+            bad.set("default_view", "widget")
+            self.assertEqual(SettingsStore(path).get("default_view"), "widget")
 
     def test_all_locales_have_view_option_translations(self) -> None:
         keys = [
@@ -227,6 +230,81 @@ class TestViewOptionsGtk(unittest.TestCase):
         self.assertFalse(app._small_view)
         self.assertFalse(app._is_map_hidden())
         self.assertEqual(app._main_stack.get_visible_child_name(), "geo")
+
+    def test_widget_view_schedules_podcasts_and_overlay_return(self) -> None:
+        from radio.podcasts import PodcastShow
+        from radio.schedules import Recurrence
+        from radio.topic_search import AudioContribution
+
+        app = self._build_app(start_small_view=False, hide_map=False)
+        st = _station("fav-1", "Deutschlandfunk")
+        app.schedule_store.create_entry(
+            station=st,
+            recurrence=Recurrence.repeating("daily", "07:30"),
+            label="Morning News",
+        )
+        pod = PodcastShow(
+            id=PodcastShow.id_for_feed("https://example.org/tech.xml"),
+            title="Tech Briefing",
+            feed_url="https://example.org/tech.xml",
+            author="Tech Desk",
+        )
+        ep = AudioContribution(
+            id="ep-1",
+            title="Episode 1",
+            broadcaster="Tech Desk",
+            show_title="Tech Briefing",
+            duration_sec=1200,
+            audio_url="https://cdn.example.org/ep1.mp3",
+            provider_id="podcast_rss",
+        )
+        app.podcast_store.toggle_favorite(pod)
+        app.podcast_store.record_progress(ep, 300.0, duration_sec=1200.0)
+
+        app._handle_args(["--widget"], from_startup=False)
+        self.assertTrue(app._widget_view)
+        self.assertTrue(app._widget_view_ctrl.get_visible())
+        self.assertFalse(app._body_row.get_visible())
+        self.assertFalse(app._now_bar.get_visible())
+
+        w = app._widget_view_ctrl
+        # Schedule pill & strip reflect the defined schedule
+        self.assertTrue(w._sched_box.get_visible())
+        self.assertIn("Morning News", w._sched_strip_text.get_text())
+        w._toggle_schedules_drawer()
+        self.assertTrue(w._sched_revealer.get_reveal_child())
+        app._set_schedules_paused(True)
+        self.assertEqual(w._sched_strip_text.get_text(), "Schedules paused")
+
+        # Paused on-demand playback keeps Stop enabled and shows seek row
+        app._apply_playback_snapshot(
+            PlaybackSnapshot(
+                status="paused",
+                station=None,
+                volume=60,
+                muted=True,
+                is_on_demand=True,
+                contribution=ep,
+                position_sec=300.0,
+                duration_sec=1200.0,
+            )
+        )
+        self.assertTrue(w._stop_btn.get_sensitive())
+        self.assertTrue(w._seek_row.get_visible())
+
+        # Open Settings from widget view -> closing returns to widget view
+        app._set_settings_open(True)
+        self.assertFalse(app._widget_view)
+        self.assertEqual(app._page, "settings")
+        app._set_page("explore")
+        self.assertTrue(app._widget_view)
+        self.assertTrue(app._widget_view_ctrl.get_visible())
+
+        # --full exits widget view cleanly
+        app._handle_args(["--full"], from_startup=False)
+        self.assertFalse(app._widget_view)
+        self.assertTrue(app._body_row.get_visible())
+        self.assertTrue(app._now_bar.get_visible())
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "favorites_open": True,
     "drawer_open": True,
     "start_small_view": False,
+    "default_view": "full",      # full | widget | small
     "hide_map": False,
     "screenshots": True,
     "window_size": [1260, 780],
@@ -60,7 +61,10 @@ class SettingsStore:
                 val = raw.get(key)
                 if val is None:
                     continue
-                if key == "skin":
+                if key == "default_view":
+                    if isinstance(val, str) and val in ("full", "widget", "small"):
+                        merged[key] = val
+                elif key == "skin":
                     if isinstance(val, str) and (val == "auto" or val in VALID_SKIN_IDS):
                         merged[key] = val
                 elif key == "volume":

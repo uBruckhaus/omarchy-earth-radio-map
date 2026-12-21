@@ -155,6 +155,7 @@ class ThemeManager:
 
         surface = blend_hex(bg, fg, 0.05 if dark else 0.03)
         surface_alt = blend_hex(bg, fg, 0.11 if dark else 0.07)
+        surface_raised = blend_hex(bg, fg, 0.15 if dark else 0.11)
 
         # Guarantee readable contrast on every Omarchy theme (many themes ship a very
         # dark terminal `muted` like #54546D that has < 2.2:1 contrast on dark surfaces).
@@ -835,6 +836,164 @@ class ThemeManager:
             min-height: 3px;
             background-color: {accent};
             border-radius: {r_small}px;
+        }}
+        .erm-widget-root {{
+            background-color: transparent;
+        }}
+        .erm-widget-hero {{
+            background-color: {surface_alt};
+            border: 1px solid {border};
+            border-radius: {r_card}px;
+            padding: 10px 12px;
+            transition: background-color 220ms ease, border-color 220ms ease;
+        }}
+        .erm-widget-hero.active {{
+            background-color: {blend_hex(surface_alt, accent, 0.08)};
+            border-color: {rgba_css(accent, 0.45)};
+        }}
+        .erm-widget-hero.error {{
+            border-color: {rgba_css(red, 0.65)};
+        }}
+        .erm-widget-play-btn {{
+            min-width: 44px;
+            min-height: 44px;
+            padding: 0;
+            border-radius: 999px;
+            background-color: {accent};
+            color: {accent_fg};
+            border: none;
+            font-size: 16px;
+            font-weight: 700;
+            transition: transform 120ms ease, background-color 180ms ease;
+        }}
+        .erm-widget-play-btn:hover {{
+            background-color: {blend_hex(accent, "#ffffff" if not is_dark_color(accent) else "#f8fafc", 0.12)};
+        }}
+        .erm-widget-play-btn:active {{
+            transform: scale(0.93);
+        }}
+        .erm-widget-play-btn:disabled {{
+            opacity: 0.45;
+        }}
+        .erm-widget-badge {{
+            font-size: 11px;
+            font-weight: 700;
+            padding: 1px 6px;
+            border-radius: {r_small}px;
+            background-color: {surface_raised};
+            color: {text_secondary};
+        }}
+        .erm-widget-badge.active {{
+            background-color: {rgba_css(accent, 0.22)};
+            color: {accent_readable};
+        }}
+        .erm-widget-sched-box {{
+            background-color: {surface_alt};
+            border: 1px solid {border};
+            border-radius: {r_ctrl}px;
+        }}
+        .erm-widget-sched-box.warn {{
+            border-color: {rgba_css(red, 0.6)};
+        }}
+        .erm-widget-sched-strip {{
+            background: transparent;
+            border: none;
+            padding: 6px 10px;
+            min-height: 36px;
+            border-radius: {r_ctrl}px;
+            color: {fg};
+        }}
+        .erm-widget-sched-strip:hover {{
+            background-color: {surface_raised};
+        }}
+        .erm-widget-sched-drawer {{
+            padding: 4px 10px 8px 10px;
+            border-top: 1px solid {border};
+        }}
+        .erm-widget-sched-badge {{
+            font-size: 11px;
+            font-weight: 600;
+            padding: 1px 5px;
+            border-radius: {r_small}px;
+            background-color: {rgba_css(accent, 0.18)};
+            color: {accent_readable};
+        }}
+        .erm-widget-sched-badge.paused {{
+            background-color: {surface_raised};
+            color: {text_secondary};
+        }}
+        .erm-widget-slot {{
+            font-size: 11px;
+            font-weight: 600;
+            padding: 1px 5px;
+            border-radius: {r_small}px;
+            background-color: {surface_raised};
+            color: {text_secondary};
+        }}
+        .erm-widget-chip {{
+            background-color: {surface_alt};
+            color: {text_secondary};
+            border: 1px solid {border};
+            border-radius: {r_ctrl}px;
+            padding: 4px 10px;
+            min-height: 32px;
+            font-size: 12px;
+            font-weight: 600;
+            transition: background-color 150ms ease, border-color 150ms ease;
+        }}
+        .erm-widget-chip:hover {{
+            background-color: {surface_raised};
+            color: {fg};
+        }}
+        .erm-widget-chip.active {{
+            background-color: {rgba_css(accent, 0.18)};
+            border-color: {accent};
+            color: {accent_readable};
+        }}
+        .erm-widget-row {{
+            border-radius: {r_ctrl}px;
+            padding: 4px 6px;
+            transition: background-color 140ms ease;
+        }}
+        .erm-widget-row:hover {{
+            background-color: {surface_raised};
+        }}
+        .erm-widget-row.active {{
+            background-color: {rgba_css(accent, 0.14)};
+        }}
+        .erm-widget-art {{
+            min-width: 44px;
+            min-height: 44px;
+            border-radius: {r_ctrl}px;
+            background-color: {surface_raised};
+            color: {text_secondary};
+            font-size: 20px;
+        }}
+        .erm-widget-art.active {{
+            background-color: {rgba_css(accent, 0.22)};
+            color: {accent_readable};
+        }}
+        .erm-widget-episodes {{
+            margin-left: 16px;
+            padding-left: 8px;
+            border-left: 2px solid {border};
+        }}
+        .erm-widget-error-banner {{
+            background-color: {rgba_css(red, 0.16)};
+            border: 1px solid {rgba_css(red, 0.5)};
+            border-radius: {r_ctrl}px;
+            padding: 6px 8px;
+            color: {red_readable};
+        }}
+        progressbar.erm-widget-progress > trough {{
+            min-height: 3px;
+            background-color: {surface_raised};
+            border-radius: 2px;
+        }}
+        progressbar.erm-widget-progress > trough > progress {{
+            min-height: 3px;
+            background-color: {accent};
+            border-radius: 2px;
         }}
         """
         self._provider.load_from_string(css)

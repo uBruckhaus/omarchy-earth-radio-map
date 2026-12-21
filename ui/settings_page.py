@@ -212,6 +212,20 @@ class SettingsPage(Gtk.Box):
             )
         )
 
+        dv_ids = ["full", "widget", "small"]
+        dv_labels = [_("Full app"), _("Widget player"), _("Small view")]
+        dv_initial = str(settings.get("default_view") or "")
+        if dv_initial not in dv_ids:
+            dv_initial = "small" if bool(settings.get("start_small_view", False)) else "full"
+        self._default_view_dd = self._dropdown(dv_ids, dv_labels, dv_initial, "default_view")
+        card_win.append(
+            self._row(
+                _("Default view"),
+                self._default_view_dd,
+                _("Choose whether to open the full workspace, the compact Widget player, or the mini-player"),
+            )
+        )
+
         self._small_view_sw = self._switch(bool(settings.get("start_small_view", False)), "start_small_view")
         card_win.append(
             self._row(
