@@ -24,7 +24,7 @@ try:
 
     gi.require_version("Gdk", "4.0")
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gdk, Gtk
+    from gi.repository import Gdk, GLib, Gtk
     from ui import app as appmod
 
     HAVE_DISPLAY = Gdk.Display.get_default() is not None
@@ -305,6 +305,107 @@ class TestViewOptionsGtk(unittest.TestCase):
         self.assertFalse(app._widget_view)
         self.assertTrue(app._body_row.get_visible())
         self.assertTrue(app._now_bar.get_visible())
+
+    def test_widget_search_typing_stays_local_until_enter(self) -> None:
+        import time
+        from radio.podcasts import PodcastShow
+
+        app = self._build_app(start_small_view=False, hide_map=False)
+        app._all_stations = [
+            _station("local-1", "Deutschlandfunk"),
+            _station("local-2", "Radio Paradise"),
+        ]
+        remote_station = _station("remote-1", "Unmatched Remote Radio")
+        remote_pod = PodcastShow(
+            id=PodcastShow.id_for_feed("https://example.org/unmatched.xml"),
+            title="Unmatched Podcast",
+            feed_url="https://example.org/unmatched.xml",
+            author="Host",
+        )
+        remote_calls: list[str] = []
+        podcast_calls: list[str] = []
+
+        def fake_remote(q, tag=None, limit=60):
+            remote_calls.append(q)
+            return [remote_station]
+
+        def fake_podcast_search(q, language="en"):
+            podcast_calls.append(q)
+            return [remote_pod]
+
+        def pump_until(pred, timeout: float = 2.0) -> None:
+            ctx = GLib.MainContext.default()
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                while ctx.pending():
+                    ctx.iteration(False)
+                if pred():
+                    return
+                time.sleep(0.01)
+
+        with (
+            mock.patch.object(app.catalog_client, "search_remote", side_effect=fake_remote),
+            mock.patch.object(app.podcast_client, "search_shows", side_effect=fake_podcast_search),
+        ):
+            # 3. Switching from Full view into Widget view cancels any pending main debounce timer
+            app._search_query = "pending"
+            app._remote_searching = True
+            app._search_timer_id = GLib.timeout_add(5000, app._trigger_remote_search)
+            app._handle_args(["--widget"], from_startup=False)
+            self.assertTrue(app._widget_view)
+            self.assertEqual(app._search_timer_id, 0)
+            self.assertFalse(app._remote_searching)
+            app._search_query = ""
+
+            w = app._widget_view_ctrl
+            # 1. Typing >= 3 chars stays strictly local and never touches main search entry or network
+            w._search_entry.set_text("Deutschlandfunk")
+            pump_until(lambda: app._widget_search_query == "Deutschlandfunk")
+            self.assertEqual(app._widget_search_query, "Deutschlandfunk")
+            self.assertEqual(app._search_entry.get_text(), "")
+            self.assertEqual(app._search_timer_id, 0)
+            self.assertFalse(app._widget_remote_searching)
+            self.assertFalse(app._remote_searching)
+            self.assertFalse(app._podcast_searching)
+            self.assertEqual(remote_calls, [])
+            self.assertEqual(podcast_calls, [])
+            self.assertEqual([s.name for s in app._widget_dir_stations()], ["Deutschlandfunk"])
+
+            w._search_entry.set_text("zzzz_unmatched_query")
+            pump_until(lambda: app._widget_search_query == "zzzz_unmatched_query")
+            self.assertEqual(app._widget_search_query, "zzzz_unmatched_query")
+            self.assertEqual(app._search_entry.get_text(), "")
+            self.assertEqual(app._search_timer_id, 0)
+            self.assertFalse(app._widget_remote_searching)
+            self.assertFalse(app._remote_searching)
+            self.assertFalse(app._podcast_searching)
+            self.assertEqual(remote_calls, [])
+            self.assertEqual(podcast_calls, [])
+            self.assertEqual(app._widget_dir_stations(), [])
+
+            # 2. Direct call to _trigger_remote_search while in widget view is a no-op
+            self.assertFalse(app._trigger_remote_search())
+            self.assertEqual(remote_calls, [])
+
+            # 4. Explicit submission via Enter triggers online radio & podcast searches
+            w._search_entry.emit("activate")
+            pump_until(lambda: not app._widget_remote_searching and not app._podcast_searching)
+            self.assertEqual(remote_calls, ["zzzz_unmatched_query"])
+            self.assertEqual(podcast_calls, ["zzzz_unmatched_query"])
+            self.assertEqual([s.uuid for s in app._widget_remote_hits], ["remote-1"])
+            self.assertEqual([p.id for p in app._podcast_results], [remote_pod.id])
+
+            # 5. Subsequent typing clears stale online results and makes no further online calls
+            w._search_entry.set_text("changed_local_only")
+            pump_until(lambda: app._widget_search_query == "changed_local_only")
+            self.assertEqual(app._widget_search_query, "changed_local_only")
+            self.assertEqual(app._widget_remote_hits, [])
+            self.assertEqual(app._podcast_results, [])
+            self.assertEqual(app._search_timer_id, 0)
+            self.assertFalse(app._widget_remote_searching)
+            self.assertFalse(app._podcast_searching)
+            self.assertEqual(remote_calls, ["zzzz_unmatched_query"])
+            self.assertEqual(podcast_calls, ["zzzz_unmatched_query"])
 
 
 if __name__ == "__main__":

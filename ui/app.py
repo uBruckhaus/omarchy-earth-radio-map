@@ -203,6 +203,10 @@ class EarthRadioApp(Gtk.Application):
         self._continent_filter_only: bool = True
         self._active_category: str = "all"
         self._search_query: str = ""
+        self._widget_search_query: str = ""
+        self._widget_remote_hits: list[RadioStation] = []
+        self._widget_remote_searching: bool = False
+        self._widget_remote_search_gen: int = 0
         self._sort_by: str = "popular"
         self._hd_only: bool = False
         self._exact_geo_only: bool = False
@@ -2188,6 +2192,8 @@ class EarthRadioApp(Gtk.Application):
         if len(self._search_query) < 3:
             self._remote_hits = []
             self._remote_searching = False
+        elif self._widget_view:
+            self._remote_searching = False
         else:
             self._remote_searching = True
             self._search_timer_id = GLib.timeout_add(450, self._trigger_remote_search)
@@ -2214,6 +2220,10 @@ class EarthRadioApp(Gtk.Application):
 
     def _trigger_remote_search(self) -> bool:
         self._search_timer_id = 0
+        if self._widget_view:
+            self._remote_searching = False
+            self._refresh_drawer()
+            return False
         q = self._search_query
         cat = self._active_category
         if len(q) < 2:
@@ -2281,6 +2291,8 @@ class EarthRadioApp(Gtk.Application):
             self._hud_count_lbl.set_text(_("{0} stations").format(len(geo_stations)) + suffix)
             self._update_skin_hud_mode()
         self._refresh_drawer()
+        if self._widget_view:
+            self._refresh_widget_view()
 
     def _on_cluster_selected(self, cluster: StationCluster) -> None:
         self._selected_cluster = cluster
@@ -2743,6 +2755,7 @@ class EarthRadioApp(Gtk.Application):
         self._podcast_feed_gen += 1
         gen = self._podcast_feed_gen
         self._loading_podcast_id = show.id
+        self._podcast_feed_loading = False
         self._podcast_feed_error = None
         self._refresh_widget_view()
 
@@ -2784,31 +2797,71 @@ class EarthRadioApp(Gtk.Application):
         self._refresh_widget_view()
         return False
 
+    def _widget_dir_stations(self) -> list[RadioStation]:
+        if not self._widget_search_query:
+            return list(self._all_stations)
+        pool = (
+            merge_stations(self._all_stations, self._widget_remote_hits)
+            if self._widget_remote_hits
+            else self._all_stations
+        )
+        filtered = filter_stations(
+            pool,
+            category_id="all",
+            query=self._widget_search_query,
+            continent_id=None,
+            hd_only=False,
+            exact_geo_only=False,
+        )
+        c_lat, c_lon = self._current_map_center()
+        return sort_stations(
+            filtered,
+            sort_by=self._sort_by,
+            center_lat=c_lat,
+            center_lon=c_lon,
+        )
+
     def _on_widget_search_changed(self, text: str) -> None:
         q = text.strip()
-        if q != self._search_query:
+        if q != self._widget_search_query:
+            self._widget_remote_search_gen += 1
+            self._widget_remote_searching = False
+            self._widget_remote_hits = []
             self._podcast_search_gen += 1
             self._podcast_searching = False
-        self._search_query = q
-        if self._search_entry is not None and self._search_entry.get_text() != q:
-            self._search_entry.set_text(q)
-        if not q:
             self._podcast_results = []
-            self._podcast_searching = False
-            self._remote_hits = []
-            self._remote_searching = False
-        self._apply_filters()
+        self._widget_search_query = q
+        if self._search_timer_id:
+            GLib.source_remove(self._search_timer_id)
+            self._search_timer_id = 0
+        self._refresh_widget_view()
 
     def _on_widget_search_submitted(self, text: str) -> None:
         q = text.strip()
         if not q:
             return
-        self._search_query = q
-        self._remote_searching = True
-        self._podcast_searching = True
+        self._widget_search_query = q
+        self._widget_remote_search_gen += 1
+        rgen = self._widget_remote_search_gen
         self._podcast_search_gen += 1
-        gen = self._podcast_search_gen
-        self._trigger_remote_search()
+        pgen = self._podcast_search_gen
+        if len(q) >= 2:
+            self._widget_remote_searching = True
+
+            def radio_worker() -> None:
+                hits: list[RadioStation] = []
+                try:
+                    hits = self.catalog_client.search_remote(q, tag=None, limit=60)
+                except Exception:  # noqa: BLE001 - never leave the spinner running
+                    hits = []
+                finally:
+                    GLib.idle_add(self._on_widget_remote_search_done, rgen, q, hits)
+
+            threading.Thread(target=radio_worker, name="widget-remote-search", daemon=True).start()
+        else:
+            self._widget_remote_searching = False
+            self._widget_remote_hits = []
+        self._podcast_searching = True
         self._refresh_widget_view()
 
         def worker() -> None:
@@ -2817,12 +2870,23 @@ class EarthRadioApp(Gtk.Application):
                 shows = self.podcast_client.search_shows(q, language=current_language())
             except Exception:
                 shows = []
-            GLib.idle_add(self._on_podcast_search_done, gen, q, shows)
+            GLib.idle_add(self._on_podcast_search_done, pgen, q, shows)
 
         threading.Thread(target=worker, name="podcast-search", daemon=True).start()
 
+    def _on_widget_remote_search_done(self, gen: int, query: str, hits: list[RadioStation]) -> bool:
+        if gen != self._widget_remote_search_gen or query != self._widget_search_query:
+            if gen == self._widget_remote_search_gen:
+                self._widget_remote_searching = False
+                self._refresh_widget_view()
+            return False
+        self._widget_remote_searching = False
+        self._widget_remote_hits = hits
+        self._refresh_widget_view()
+        return False
+
     def _on_podcast_search_done(self, gen: int, query: str, shows: list[PodcastShow]) -> bool:
-        if gen != self._podcast_search_gen or query != self._search_query:
+        if gen != self._podcast_search_gen or query != self._widget_search_query:
             if gen == self._podcast_search_gen:
                 self._podcast_searching = False
                 self._refresh_widget_view()
@@ -2851,7 +2915,7 @@ class EarthRadioApp(Gtk.Application):
         self._widget_view_ctrl.set_state(
             snapshot=self._last_snapshot,
             fav_stations=self.favorites_store.items,
-            dir_stations=self._filtered_stations,
+            dir_stations=self._widget_dir_stations(),
             podcast_store=self.podcast_store,
             podcast_results=self._podcast_results,
             selected_podcast=self._selected_podcast,
@@ -2859,7 +2923,7 @@ class EarthRadioApp(Gtk.Application):
             loading_podcast_id=self._loading_podcast_id,
             podcast_feed_loading=self._podcast_feed_loading,
             podcast_feed_error=self._podcast_feed_error,
-            searching=self._remote_searching or self._podcast_searching,
+            searching=self._widget_remote_searching or self._podcast_searching,
             schedule_book=doc,
             schedule_timer_failed=self._timer_failed,
             sleep_seconds_left=self._sleep_remaining,
@@ -3397,6 +3461,10 @@ class EarthRadioApp(Gtk.Application):
         on_side_page = self._page in ("settings", "schedule")
 
         if self._widget_view:
+            if self._search_timer_id:
+                GLib.source_remove(self._search_timer_id)
+                self._search_timer_id = 0
+            self._remote_searching = False
             if self._window is not None:
                 self._window.set_size_request(340, 420)
             if self._body_row is not None:
