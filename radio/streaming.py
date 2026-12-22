@@ -89,15 +89,46 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
-def spotify_uri_to_web_url(uri: str) -> str:
-    """Convert a `spotify:<kind>:<id>` URI into its `https://open.spotify.com/` URL."""
+_SPOTIFY_WEB_KINDS = frozenset({"track", "album", "playlist", "episode", "show", "artist"})
+
+
+def _spotify_open_url(uri: str) -> str:
+    """Return a canonical https://open.spotify.com/<kind>/<id> URL, or '' if invalid."""
     u = str(uri or "").strip()
-    if u.startswith("https://") or u.startswith("http://"):
-        return u
-    parts = u.split(":")
-    if len(parts) >= 3 and parts[0] == "spotify" and re.match(r"^[A-Za-z0-9]+$", parts[2]):
-        return f"https://open.spotify.com/{parts[1]}/{parts[2]}"
-    return "https://open.spotify.com/"
+    if not u:
+        return ""
+    if u.startswith("spotify:"):
+        parts = u.split(":")
+        if (
+            len(parts) == 3
+            and parts[0] == "spotify"
+            and parts[1] in _SPOTIFY_WEB_KINDS
+            and re.match(r"^[A-Za-z0-9]{1,64}$", parts[2])
+        ):
+            return f"https://open.spotify.com/{parts[1]}/{parts[2]}"
+        return ""
+    if not _is_https_url(u):
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(u)
+        if parsed.port is not None:
+            return ""
+    except ValueError:
+        return ""
+    if (parsed.hostname or "").lower() != "open.spotify.com":
+        return ""
+    segs = [s for s in (parsed.path or "").split("/") if s]
+    # Support optional locale prefix like /intl-de/track/<id>
+    if segs and segs[0].startswith("intl-"):
+        segs = segs[1:]
+    if len(segs) >= 2 and segs[0] in _SPOTIFY_WEB_KINDS and re.match(r"^[A-Za-z0-9]{1,64}$", segs[1]):
+        return f"https://open.spotify.com/{segs[0]}/{segs[1]}"
+    return ""
+
+
+def spotify_uri_to_web_url(uri: str) -> str:
+    """Convert a `spotify:<kind>:<id>` URI or open.spotify.com URL into a canonical Spotify web URL."""
+    return _spotify_open_url(uri) or "https://open.spotify.com/"
 
 
 _APPLE_STOREFRONTS = frozenset({
@@ -943,8 +974,9 @@ class SpotifyClient:
 
     def play_with_outcome(self, uri: str = "") -> str:
         """Start Spotify Connect playback; returns 'playing', 'opened_external', or 'failed'."""
-        if uri and is_safe_streaming_uri(uri) and not self.is_connected():
-            return "opened_external" if _open_external_url(spotify_uri_to_web_url(uri)) else "failed"
+        if uri and not self.is_connected():
+            web_url = _spotify_open_url(uri)
+            return "opened_external" if (web_url and _open_external_url(web_url)) else "failed"
         body: dict[str, Any] | None = None
         if uri:
             if ":track:" in uri or ":episode:" in uri:
@@ -954,8 +986,9 @@ class SpotifyClient:
         status, _ = self._api("me/player/play", method="PUT", payload=body)
         if status in (200, 202, 204):
             return "playing"
-        if status in (403, 404) and uri and is_safe_streaming_uri(uri):
-            return "opened_external" if _open_external_url(spotify_uri_to_web_url(uri)) else "failed"
+        if status in (403, 404) and uri:
+            web_url = _spotify_open_url(uri)
+            return "opened_external" if (web_url and _open_external_url(web_url)) else "failed"
         return "failed"
 
     def play(self, uri: str = "") -> bool:
@@ -1017,7 +1050,7 @@ def _spotify_track_item(row: dict[str, Any]) -> StreamingItem | None:
             "subtitle": artists,
             "artwork_url": _first_image_url(album.get("images")),
             "uri": uri,
-            "duration_sec": int((row.get("duration_ms") or 0) // 1000),
+            "duration_sec": _duration_sec_from_ms(row.get("duration_ms")),
         }
     )
 
@@ -1107,15 +1140,14 @@ def _spotify_episode_item(row: dict[str, Any], *, fallback_show_name: str = "") 
     parts = [p for p in (show_name, release_date) if p]
     resume_point = row.get("resume_point")
     if isinstance(resume_point, dict):
-        pos_ms = resume_point.get("resume_position_ms") or 0
+        pos_sec = _duration_sec_from_ms(resume_point.get("resume_position_ms"))
         if resume_point.get("fully_played") is True:
             parts.append("Played")
-        elif isinstance(pos_ms, (int, float)) and not isinstance(pos_ms, bool) and pos_ms >= 5000:
-            parts.append(_fmt_ms(int(pos_ms)))
+        elif pos_sec >= 5:
+            parts.append(_fmt_ms(pos_sec * 1000))
     uri = str(row.get("uri") or ((row.get("external_urls") or {}).get("spotify") if isinstance(row.get("external_urls"), dict) else "") or "")
     raw_id = str(row.get("id") or uri)
-    dur_ms = row.get("duration_ms") or 0
-    dur_sec = int(dur_ms // 1000) if isinstance(dur_ms, (int, float)) and not isinstance(dur_ms, bool) and dur_ms >= 0 else 0
+    dur_sec = _duration_sec_from_ms(row.get("duration_ms"))
     return StreamingItem.from_dict(
         {
             "id": raw_id,
@@ -1159,11 +1191,17 @@ def _is_apple_music_url(url: str) -> bool:
 
 
 def _duration_sec_from_ms(raw: Any) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+    if isinstance(raw, bool):
         return 0
-    if not math.isfinite(raw) or raw <= 0:
-        return 0
-    return min(int(raw) // 1000, 86400 * 7)
+    if isinstance(raw, int):
+        if raw <= 0:
+            return 0
+        return min(raw // 1000, 86400 * 7)
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or raw <= 0:
+            return 0
+        return min(int(raw) // 1000, 86400 * 7)
+    return 0
 
 
 class AppleMusicClient:

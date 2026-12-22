@@ -1,6 +1,6 @@
 # Audio Atlas
 
-![Audio Atlas 1.0.0: 3D Earth Atlas, Colorful Widget Player, Mixed Playlists & Playlist Builder](preview.png)
+![Audio Atlas: 3D Earth Atlas, Visual Playlist Builder, Mixed Playlists & Colorful Widget Player](preview.png)
 
 **World Radio, Colorful Widget Player Skins, Mixed Audio Playlists, Spotify & Apple Podcasts, Ask AI Curation, Programme Guides & On-Demand Search on an interactive 3D Earth Atlas** — formerly *Earth Radio Map*, companion Omarchy shell plugin to **Maprisma Audio Atlas** (pure Python + QML for effortless Omarchy plugin installation).
 

@@ -718,6 +718,39 @@ class TestStreamingModelsAndStores(unittest.TestCase):
                 self.assertEqual([i.id for i in pub_items], ["2"])
                 self.assertEqual(pub_items[0].duration_sec, 0)
 
+            # Huge integer (10**400), infinite float, and string durations must not raise
+            from radio.streaming import _duration_sec_from_ms, _spotify_episode_item, _spotify_track_item
+
+            self.assertEqual(_duration_sec_from_ms(10**400), 86400 * 7)
+            self.assertEqual(_duration_sec_from_ms(float("inf")), 0)
+            self.assertEqual(_duration_sec_from_ms("not-a-number"), 0)
+            tr = _spotify_track_item({"id": "t1", "name": "T", "uri": "spotify:track:abc123", "duration_ms": "bad"})
+            self.assertIsNotNone(tr)
+            self.assertEqual(tr.duration_sec, 0)
+            ep = _spotify_episode_item(
+                {
+                    "id": "e1",
+                    "name": "E",
+                    "uri": "spotify:episode:abc123",
+                    "duration_ms": float("inf"),
+                    "resume_point": {"resume_position_ms": float("inf")},
+                }
+            )
+            self.assertIsNotNone(ep)
+            self.assertEqual(ep.duration_sec, 0)
+
+            # Spotify play_with_outcome refuses arbitrary https hosts
+            sp = SpotifyClient(auth)
+            with unittest.mock.patch("radio.streaming._open_external_url", return_value=True) as m_sp_open:
+                self.assertEqual(sp.play_with_outcome("https://evil.example/phish"), "failed")
+                self.assertEqual(sp.play_with_outcome("spotify:evil:abc123"), "failed")
+                self.assertEqual(m_sp_open.call_count, 0)
+                self.assertEqual(
+                    sp.play_with_outcome("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"),
+                    "opened_external",
+                )
+                self.assertEqual(m_sp_open.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
