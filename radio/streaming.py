@@ -8,6 +8,7 @@ import html
 import http.client
 import http.server
 import json
+import math
 import os
 import re
 import secrets
@@ -1129,6 +1130,42 @@ def _spotify_episode_item(row: dict[str, Any], *, fallback_show_name: str = "") 
     )
 
 
+_APPLE_MUSIC_HOSTS = frozenset(
+    {
+        "music.apple.com",
+        "beta.music.apple.com",
+        "itunes.apple.com",
+        "podcasts.apple.com",
+    }
+)
+
+
+def _is_apple_music_url(url: str) -> bool:
+    """Return True only for HTTPS Apple Music / iTunes / Apple Podcasts URLs with a resource path."""
+    u = str(url or "").strip()
+    if not _is_https_url(u):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(u)
+        if parsed.port is not None:
+            return False
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in _APPLE_MUSIC_HOSTS:
+        return False
+    path = parsed.path or ""
+    return path.startswith("/") and len(path) > 1
+
+
+def _duration_sec_from_ms(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0
+    if not math.isfinite(raw) or raw <= 0:
+        return 0
+    return min(int(raw) // 1000, 86400 * 7)
+
+
 class AppleMusicClient:
     """Apple Music API client (Developer JWT + Music User Token, HTTPS only)."""
 
@@ -1162,14 +1199,24 @@ class AppleMusicClient:
             if not isinstance(row, dict):
                 continue
             attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            row_id = str(row.get("id") or "").strip()
+            raw_url = str(attrs.get("url") or "").strip()
+            if raw_url:
+                uri = raw_url if _is_apple_music_url(raw_url) else ""
+            elif re.match(r"^[A-Za-z0-9._-]+$", row_id):
+                uri = f"https://music.apple.com/library/playlist/{row_id}"
+            else:
+                uri = ""
+            if not uri:
+                continue
             item = StreamingItem.from_dict(
                 {
-                    "id": str(row.get("id") or ""),
+                    "id": row_id,
                     "provider": "apple_music",
                     "kind": "playlist",
                     "title": str(attrs.get("name") or ""),
                     "subtitle": str((attrs.get("curatorName") or "Apple Music")),
-                    "uri": str(attrs.get("url") or f"https://music.apple.com/library/playlist/{row.get('id', '')}"),
+                    "uri": uri,
                 }
             )
             if item is not None:
@@ -1195,6 +1242,9 @@ class AppleMusicClient:
                 if not isinstance(row, dict):
                     continue
                 attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+                item_url = str(attrs.get("url") or "").strip()
+                if not _is_apple_music_url(item_url):
+                    continue
                 art = attrs.get("artwork") if isinstance(attrs.get("artwork"), dict) else {}
                 art_url = str(art.get("url") or "").replace("{w}", "200").replace("{h}", "200")
                 item = StreamingItem.from_dict(
@@ -1205,8 +1255,8 @@ class AppleMusicClient:
                         "title": str(attrs.get("name") or ""),
                         "subtitle": str(attrs.get("artistName") or attrs.get("curatorName") or ""),
                         "artwork_url": art_url if _is_https_url(art_url) else "",
-                        "uri": str(attrs.get("url") or ""),
-                        "duration_sec": int((attrs.get("durationInMillis") or 0) // 1000),
+                        "uri": item_url,
+                        "duration_sec": _duration_sec_from_ms(attrs.get("durationInMillis")),
                     }
                 )
                 if item is not None:
@@ -1238,6 +1288,9 @@ class AppleMusicClient:
             if not isinstance(row, dict):
                 continue
             attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            item_url = str(attrs.get("url") or "").strip()
+            if not _is_apple_music_url(item_url):
+                continue
             art = attrs.get("artwork") if isinstance(attrs.get("artwork"), dict) else {}
             art_url = str(art.get("url") or "").replace("{w}", "256").replace("{h}", "256")
             item = StreamingItem.from_dict(
@@ -1248,8 +1301,8 @@ class AppleMusicClient:
                     "title": str(attrs.get("name") or ""),
                     "subtitle": str(attrs.get("artistName") or "Apple Music"),
                     "artwork_url": art_url if _is_https_url(art_url) else "",
-                    "uri": str(attrs.get("url") or ""),
-                    "duration_sec": int((attrs.get("durationInMillis") or 0) // 1000),
+                    "uri": item_url,
+                    "duration_sec": _duration_sec_from_ms(attrs.get("durationInMillis")),
                 }
             )
             if item is not None:
@@ -1304,15 +1357,10 @@ class AppleMusicClient:
             track_id = row.get("trackId")
             name = str(row.get("trackName") or "").strip()
             view_url = str(row.get("trackViewUrl") or "").strip()
-            if track_id is None or not name or not _is_https_url(view_url):
+            if track_id is None or not name or not _is_apple_music_url(view_url):
                 continue
             art_url = str(row.get("artworkUrl100") or "").replace("100x100bb", "256x256bb")
-            dur_ms = row.get("trackTimeMillis")
-            dur_sec = (
-                int(dur_ms) // 1000
-                if isinstance(dur_ms, (int, float)) and not isinstance(dur_ms, bool) and dur_ms > 0
-                else 0
-            )
+            dur_sec = _duration_sec_from_ms(row.get("trackTimeMillis"))
             item = StreamingItem.from_dict(
                 {
                     "id": str(track_id),
@@ -1427,7 +1475,7 @@ class AppleMusicClient:
                 kind = "song" if parts[1] in ("track", "song") else parts[1]
                 if kind in ("song", "playlist", "album"):
                     u = f"https://music.apple.com/{_default_apple_storefront()}/{kind}/{parts[2]}"
-        if not _is_https_url(u):
+        if not _is_apple_music_url(u):
             return False
         return _open_external_url(u)
 

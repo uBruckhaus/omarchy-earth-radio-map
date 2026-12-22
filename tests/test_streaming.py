@@ -632,6 +632,92 @@ class TestStreamingModelsAndStores(unittest.TestCase):
                 )
                 self.assertIn("open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC", m_open.call_args.args[0])
 
+    def test_apple_music_rejects_non_apple_urls_and_malformed_durations(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = StreamingAuthStore(Path(tmp) / "auth.json")
+            auth.set_apple_music(developer_token="dev-jwt")
+            am = AppleMusicClient(auth)
+
+            # open_item refuses arbitrary https hosts and only allows Apple Music hosts with a path
+            with unittest.mock.patch("radio.streaming._open_external_url", return_value=True) as m_open:
+                self.assertFalse(am.open_item("https://evil.example/phish"))
+                self.assertFalse(am.open_item("https://music.apple.com/"))
+                self.assertFalse(am.open_item("https://music.apple.com:8443/us/song/123"))
+                self.assertTrue(am.open_item("https://music.apple.com/us/song/123"))
+                self.assertEqual(m_open.call_count, 1)
+
+            # search_catalog & search_tracks drop non-Apple URLs and tolerate bad durationInMillis
+            catalog_reply = {
+                "results": {
+                    "songs": {
+                        "data": [
+                            {
+                                "id": "evil1",
+                                "attributes": {
+                                    "name": "Evil Redirect",
+                                    "artistName": "Attacker",
+                                    "url": "https://evil.example/landing",
+                                    "durationInMillis": 180000,
+                                },
+                            },
+                            {
+                                "id": "good1",
+                                "attributes": {
+                                    "name": "Good Song",
+                                    "artistName": "Artist",
+                                    "url": "https://music.apple.com/us/song/good1",
+                                    "durationInMillis": "not-a-number",
+                                },
+                            },
+                            {
+                                "id": "good2",
+                                "attributes": {
+                                    "name": "Second Song",
+                                    "artistName": "Artist",
+                                    "url": "https://music.apple.com/us/song/good2",
+                                    "durationInMillis": 210000,
+                                },
+                            },
+                        ]
+                    }
+                }
+            }
+            with unittest.mock.patch.object(am, "_api", return_value=(200, catalog_reply)):
+                cat_items = am.search_catalog("test")
+                self.assertEqual([i.id for i in cat_items], ["good1", "good2"])
+                self.assertEqual(cat_items[0].duration_sec, 0)
+                self.assertEqual(cat_items[1].duration_sec, 210)
+                track_items = am.search_tracks(query="test")
+                self.assertEqual([i.id for i in track_items], ["good1", "good2"])
+
+            # search_public_itunes_tracks rejects non-Apple trackViewUrl
+            itunes_body = json.dumps(
+                {
+                    "results": [
+                        {
+                            "trackId": 1,
+                            "trackName": "Phish",
+                            "artistName": "Bad",
+                            "trackViewUrl": "https://evil.example/track/1",
+                            "trackTimeMillis": 120000,
+                        },
+                        {
+                            "trackId": 2,
+                            "trackName": "Valid Track",
+                            "artistName": "Good",
+                            "trackViewUrl": "https://music.apple.com/us/album/valid/2?i=2",
+                            "trackTimeMillis": "bad",
+                        },
+                    ]
+                }
+            ).encode("utf-8")
+            with unittest.mock.patch("radio.net.fetch", return_value=itunes_body):
+                pub_items = am.search_public_itunes_tracks(query="test")
+                self.assertEqual([i.id for i in pub_items], ["2"])
+                self.assertEqual(pub_items[0].duration_sec, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
