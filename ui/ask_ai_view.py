@@ -16,6 +16,7 @@ from radio.ask_ai import (
     SERVER_FAVORITES_NOTE,
     MAX_ANSWER_CHARS,
     MAX_PROMPT_CHARS,
+    PlaylistAction,
     RadioAiAnswer,
     StationFilterAction,
     TopicSearchAction,
@@ -31,12 +32,14 @@ from radio.ask_ai import (
 )
 from radio.categories import CATEGORY_BY_ID
 from radio.i18n import N_, _
+from radio.streaming import StreamingItem
 
 from .input_guard import guard_text_field
 
 CATEGORY_SPECS: tuple[tuple[str, str, str], ...] = (
     ("topics", "🎙", N_("Topics scout")),
     ("stations", "🌍", N_("Station finder")),
+    ("playlists", "♫", N_("Playlists")),
     ("now_playing", "🎵", N_("Now playing")),
     ("briefing", "📋", N_("Listening briefing")),
     ("programme", "📅", N_("Programme & schedule")),
@@ -59,6 +62,10 @@ def _category_description(cat: str) -> str:
             "Find programmes in the guides of public stations and schedule, list, move or delete starts. "
             "Works without an AI helper, too."
         )
+    if cat == "playlists":
+        return _(
+            "Create, rename, sort, add to, or clean up mixed playlists combining podcasts and music streaming items."
+        )
     if cat == "now_playing":
         return _(
             "Get concise background on the active station, current song, or on-demand episode (never song lyrics)."
@@ -73,6 +80,8 @@ def _category_placeholder(cat: str) -> str:
         return _("Ask which broadcasters or shows cover a topic…")
     if cat == "stations":
         return _("Describe a mood, genre, city, or vibe (e.g. late-night Tokyo jazz)…")
+    if cat == "playlists":
+        return _("Ask to create, sort, expand, rename, or clean up a playlist…")
     if cat == "now_playing":
         return _("Ask about the current station, artist, or episode…")
     if cat == "programme":
@@ -99,6 +108,12 @@ def _category_examples(cat: str, ctx: dict[str, Any] | None) -> list[str]:
             _("Science programmes this week"),
             _("Start WDR 5 tomorrow at 7 for an hour"),
             _("Show my scheduled starts"),
+        ]
+    if cat == "playlists":
+        return [
+            _("Create a Morning Mix playlist with science news and calm jazz"),
+            _("Sort my playlist so podcast episodes play first"),
+            _("Add two space podcast episodes to my existing playlist"),
         ]
     if cat == "now_playing":
         if isinstance(ctx, dict) and ctx.get("mode") == "on_demand" and isinstance(ctx.get("contribution"), dict):
@@ -144,6 +159,12 @@ class AskAiView(Gtk.Box):
         on_apply_station_filter: Callable[[StationFilterAction], None],
         on_set_typed_only: Callable[[bool], None] | None = None,
         on_set_share_favorites: Callable[[bool], None] | None = None,
+        on_play_streaming: Callable[[StreamingItem], None] | None = None,
+        on_toggle_favorite_streaming: Callable[[StreamingItem], bool] | None = None,
+        on_schedule_streaming: Callable[[StreamingItem], None] | None = None,
+        is_streaming_favorite: Callable[[StreamingItem], bool] | None = None,
+        on_apply_playlist_action: Callable[[PlaylistAction, Callable[[bool, str], None]], None] | None = None,
+        on_add_streaming_to_playlist: Callable[[StreamingItem], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("erm-ask-view")
@@ -165,6 +186,12 @@ class AskAiView(Gtk.Box):
         self._on_apply_station_filter = on_apply_station_filter
         self._on_set_typed_only = on_set_typed_only
         self._on_set_share_favorites = on_set_share_favorites
+        self._on_play_streaming = on_play_streaming
+        self._on_toggle_fav_streaming = on_toggle_favorite_streaming
+        self._on_schedule_streaming = on_schedule_streaming
+        self._is_streaming_fav = is_streaming_favorite
+        self._on_apply_playlist_action = on_apply_playlist_action
+        self._on_add_streaming_to_playlist = on_add_streaming_to_playlist
 
         self._category: str = "topics"
         self._running: bool = False
@@ -186,6 +213,7 @@ class AskAiView(Gtk.Box):
         self._last_question: str = ""
         self._last_answer: RadioAiAnswer | None = None
         self._last_widget: Gtk.Widget | None = None    # a programme answer card (ui/programme_answer.py)
+        self._streaming_results: list[StreamingItem] = []
         self._last_error: str | None = None
 
         self._cat_btns: dict[str, Gtk.Button] = {}
@@ -615,7 +643,12 @@ class AskAiView(Gtk.Box):
         self._last_question = (question or "").strip()
         self._last_answer = None
         self._last_widget = widget
+        self._streaming_results = []
         self.set_error(None)
+        self._rebuild_answer()
+
+    def set_streaming_results(self, items: list[StreamingItem]) -> None:
+        self._streaming_results = list(items)
         self._rebuild_answer()
 
     def dispose_timers(self) -> None:
@@ -937,6 +970,7 @@ class AskAiView(Gtk.Box):
         self._last_question = ""
         self._last_widget = None
         self._last_answer = None
+        self._streaming_results = []
         self.set_error(None)
         self._rebuild_answer()
         self._entry.grab_focus()
@@ -951,10 +985,15 @@ class AskAiView(Gtk.Box):
         ans = self._last_answer
         if ans is None and self._last_widget is not None:
             self._answer_box.append(self._widget_card())
+            self._append_streaming_results_card()
             self._answer_box.set_visible(True)
             return
         if ans is None:
-            self._answer_box.set_visible(False)
+            if self._streaming_results:
+                self._append_streaming_results_card()
+                self._answer_box.set_visible(True)
+            else:
+                self._answer_box.set_visible(False)
             return
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -1054,8 +1093,119 @@ class AskAiView(Gtk.Box):
 
             card.append(chips)
 
+        if ans.playlist_actions and self._on_apply_playlist_action is not None:
+            pl_hdr = Gtk.Label(label=_("PLAYLIST ACTIONS"))
+            pl_hdr.add_css_class("erm-section-title")
+            pl_hdr.set_xalign(0.0)
+            pl_hdr.set_margin_top(4)
+            card.append(pl_hdr)
+            for act in ans.playlist_actions:
+                arow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                arow.add_css_class("erm-station-row")
+                albl = Gtk.Label(label="")
+                albl.set_use_markup(False)
+                albl.set_text(act.label)
+                albl.set_xalign(0.0)
+                albl.set_hexpand(True)
+                albl.set_ellipsize(Pango.EllipsizeMode.END)
+                arow.append(albl)
+                apply_btn = Gtk.Button(label=_("Apply"))
+                apply_btn.add_css_class("erm-btn")
+                apply_btn.add_css_class("accent")
+                apply_btn.set_focus_on_click(False)
+
+                def _on_apply(b: Gtk.Button, a: PlaylistAction = act) -> None:
+                    b.set_sensitive(False)
+
+                    def _done(ok: bool, _msg: str) -> None:
+                        b.set_label(_("Applied") if ok else _("Apply"))
+                        b.set_sensitive(not ok)
+
+                    self._on_apply_playlist_action(a, _done)  # type: ignore[misc]
+
+                apply_btn.connect("clicked", _on_apply)
+                arow.append(apply_btn)
+                card.append(arow)
+
         self._answer_box.append(card)
+        self._append_streaming_results_card()
         self._answer_box.set_visible(True)
+
+    def _append_streaming_results_card(self) -> None:
+        if not self._streaming_results:
+            return
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.add_css_class("erm-ask-answer")
+        hdr = Gtk.Label(label=_("MUSIC SERVICES"))
+        hdr.add_css_class("erm-section-title")
+        hdr.set_xalign(0.0)
+        card.append(hdr)
+        for item in self._streaming_results:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.add_css_class("erm-station-row")
+            meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            meta.set_hexpand(True)
+            t_lbl = Gtk.Label(label=item.title)
+            t_lbl.set_use_markup(False)
+            t_lbl.add_css_class("erm-station-name")
+            t_lbl.set_xalign(0.0)
+            t_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            meta.append(t_lbl)
+            prov = item.provider.replace("_", " ").title()
+            sub_txt = " · ".join(p for p in (prov, item.kind, item.subtitle) if p)
+            s_lbl = Gtk.Label(label=sub_txt)
+            s_lbl.set_use_markup(False)
+            s_lbl.add_css_class("erm-station-meta")
+            s_lbl.set_xalign(0.0)
+            s_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            meta.append(s_lbl)
+            row.append(meta)
+
+            play_btn = Gtk.Button(label="▶")
+            play_btn.add_css_class("erm-btn")
+            play_btn.set_focus_on_click(False)
+            play_btn.set_tooltip_text(_("Play"))
+            play_btn.connect(
+                "clicked",
+                lambda _b, it=item: self._on_play_streaming(it) if self._on_play_streaming is not None else None,
+            )
+            row.append(play_btn)
+
+            is_fav = bool(self._is_streaming_fav(item)) if self._is_streaming_fav is not None else False
+            fav_btn = Gtk.Button(label="★" if is_fav else "☆")
+            fav_btn.add_css_class("erm-btn")
+            fav_btn.set_focus_on_click(False)
+            fav_btn.set_tooltip_text(_("Favorite"))
+            fav_btn.connect("clicked", lambda b, it=item: self._on_streaming_fav_btn(b, it))
+            row.append(fav_btn)
+
+            if self._on_add_streaming_to_playlist is not None:
+                pl_btn = Gtk.Button(label="+PL")
+                pl_btn.add_css_class("erm-btn")
+                pl_btn.set_focus_on_click(False)
+                pl_btn.set_tooltip_text(_("Add to playlist"))
+                pl_btn.connect(
+                    "clicked",
+                    lambda _b, it=item: self._on_add_streaming_to_playlist(it) if self._on_add_streaming_to_playlist is not None else None,
+                )
+                row.append(pl_btn)
+
+            sched_btn = Gtk.Button(label="⏰")
+            sched_btn.add_css_class("erm-btn")
+            sched_btn.set_focus_on_click(False)
+            sched_btn.set_tooltip_text(_("Schedule"))
+            sched_btn.connect(
+                "clicked",
+                lambda _b, it=item: self._on_schedule_streaming(it) if self._on_schedule_streaming is not None else None,
+            )
+            row.append(sched_btn)
+            card.append(row)
+        self._answer_box.append(card)
+
+    def _on_streaming_fav_btn(self, btn: Gtk.Button, item: StreamingItem) -> None:
+        if self._on_toggle_fav_streaming is not None:
+            now_fav = bool(self._on_toggle_fav_streaming(item))
+            btn.set_label("★" if now_fav else "☆")
 
     def _widget_card(self) -> Gtk.Widget:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -1087,5 +1237,6 @@ class AskAiView(Gtk.Box):
     def _clear_answer_only(self) -> None:
         self._last_widget = None
         self._last_answer = None
+        self._streaming_results = []
         self._last_question = ""
         self._rebuild_answer()

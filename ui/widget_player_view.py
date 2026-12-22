@@ -29,13 +29,41 @@ from gi.repository import Gdk, GLib, Gtk, Pango
 
 from radio.i18n import _
 from radio.mpv_player import PlaybackSnapshot
+from radio.playlists import AudioPlaylist
 from radio.podcasts import PodcastProgress, PodcastShow, PodcastStore, podcast_progress_key
 from radio.schedule_text import duration_label, format_relative, format_time, format_when, repeat_label
 from radio.schedules import ScheduleDoc, ScheduleEntry, local_zone
 from radio.station import RadioStation
+from radio.streaming import StreamingItem
 from radio.topic_search import AudioContribution, format_duration
 from radio.world_data import hex_to_rgb
 from .input_guard import guard_text_field
+from .responsive import WidthWatcher
+from .widget_background import WidgetBackgroundCanvas
+
+
+TIER_STRIP = "strip"
+TIER_CARD = "card"
+TIER_DRAWER = "drawer"
+SNAP_SIZES: tuple[tuple[int, int], ...] = ((380, 120), (380, 320), (400, 560))
+
+
+def tier_for_height(height: int) -> str:
+    """Return adaptive widget layout tier for a given viewport height."""
+    if height < 220:
+        return TIER_STRIP
+    if height < 440:
+        return TIER_CARD
+    return TIER_DRAWER
+
+
+def next_snap_size(height: int) -> tuple[int, int]:
+    """Cycle Strip (380x120) -> Card (380x320) -> Drawer (400x560) based on current height."""
+    if height < 220:
+        return SNAP_SIZES[1]
+    if height < 440:
+        return SNAP_SIZES[2]
+    return SNAP_SIZES[0]
 
 
 def _animations_enabled() -> bool:
@@ -94,10 +122,20 @@ class _PulsingDot(Gtk.DrawingArea):
         self.set_draw_func(self._on_draw)
         self._active = False
         self._visible_win = True
+        self._animations_setting = True
         self._color_rgb = (0.40, 0.79, 0.55)
         self._tick_id = 0
         self._phase = 0.0
+        self.connect("realize", lambda _w: self._sync_tick())
         self.connect("unrealize", lambda _w: self._stop_tick())
+        self.connect("map", lambda _w: self._sync_tick())
+        self.connect("unmap", lambda _w: self._stop_tick())
+        self.connect("notify::visible", lambda _w, _p: self._sync_tick())
+
+    def set_animations_enabled(self, enabled: bool) -> None:
+        self._animations_setting = bool(enabled)
+        self._sync_tick()
+        self.queue_draw()
 
     def set_state(self, *, active: bool, hex_color: str) -> None:
         self._active = bool(active)
@@ -115,18 +153,37 @@ class _PulsingDot(Gtk.DrawingArea):
             self._tick_id = 0
 
     def _sync_tick(self) -> None:
-        want = self._active and self._visible_win and _animations_enabled()
+        want = (
+            self._active
+            and self._visible_win
+            and self._animations_setting
+            and self.get_visible()
+            and self.get_mapped()
+            and _animations_enabled()
+        )
         if want and self._tick_id == 0:
+            self._last_draw = 0.0
             self._tick_id = self.add_tick_callback(self._on_tick)
         elif not want and self._tick_id != 0:
             self._stop_tick()
             self._phase = 0.0
 
     def _on_tick(self, _widget, _clock) -> bool:
-        if not (self._active and self._visible_win and _animations_enabled()):
+        if not (
+            self._active
+            and self._visible_win
+            and self._animations_setting
+            and self.get_visible()
+            and self.get_mapped()
+            and _animations_enabled()
+        ):
             self._tick_id = 0
             return False
-        self._phase = 0.5 - 0.5 * math.cos(time.monotonic() * 2.2)
+        now = time.monotonic()
+        if now - getattr(self, "_last_draw", 0.0) < 0.033:
+            return True
+        self._last_draw = now
+        self._phase = 0.5 - 0.5 * math.cos(now * 2.2)
         self.queue_draw()
         return True
 
@@ -156,11 +213,20 @@ class _WidgetEqualizer(Gtk.DrawingArea):
         self.set_draw_func(self._on_draw)
         self._playing = bool(playing)
         self._visible_win = True
+        self._animations_setting = True
         self._color_rgb = hex_to_rgb(hex_color)
         self._tick_id = 0
         self._phase = 0.0
         self.connect("realize", lambda _w: self._sync_tick())
         self.connect("unrealize", lambda _w: self._stop_tick())
+        self.connect("map", lambda _w: self._sync_tick())
+        self.connect("unmap", lambda _w: self._stop_tick())
+        self.connect("notify::visible", lambda _w, _p: self._sync_tick())
+
+    def set_animations_enabled(self, enabled: bool) -> None:
+        self._animations_setting = bool(enabled)
+        self._sync_tick()
+        self.queue_draw()
 
     def set_state(self, *, playing: bool, hex_color: str) -> None:
         self._playing = bool(playing)
@@ -178,17 +244,36 @@ class _WidgetEqualizer(Gtk.DrawingArea):
             self._tick_id = 0
 
     def _sync_tick(self) -> None:
-        want = self._playing and self._visible_win and _animations_enabled()
+        want = (
+            self._playing
+            and self._visible_win
+            and self._animations_setting
+            and self.get_visible()
+            and self.get_mapped()
+            and _animations_enabled()
+        )
         if want and self._tick_id == 0:
+            self._last_draw = 0.0
             self._tick_id = self.add_tick_callback(self._on_tick)
         elif not want and self._tick_id != 0:
             self._stop_tick()
 
     def _on_tick(self, _widget, _clock) -> bool:
-        if not (self._playing and self._visible_win and _animations_enabled()):
+        if not (
+            self._playing
+            and self._visible_win
+            and self._animations_setting
+            and self.get_visible()
+            and self.get_mapped()
+            and _animations_enabled()
+        ):
             self._tick_id = 0
             return False
-        self._phase = time.monotonic() * 5.6
+        now = time.monotonic()
+        if now - getattr(self, "_last_draw", 0.0) < 0.033:
+            return True
+        self._last_draw = now
+        self._phase = now * 5.6
         self.queue_draw()
         return True
 
@@ -201,7 +286,7 @@ class _WidgetEqualizer(Gtk.DrawingArea):
         static_h = (0.45, 0.90, 0.62, 0.80)
         freqs = (1.0, 1.85, 0.9, 1.55)
         offsets = (0.0, 1.1, 2.3, 0.6)
-        animated = self._playing and _animations_enabled()
+        animated = self._playing and self._animations_setting and _animations_enabled()
         for i in range(bars):
             if animated:
                 val = 0.28 + 0.72 * abs(math.sin(self._phase * freqs[i] + offsets[i]))
@@ -247,13 +332,21 @@ class WidgetPlayerView(Gtk.Box):
         on_set_schedule_enabled: Callable[[str, bool], None],
         on_set_schedules_paused: Callable[[bool], None],
         on_dismiss_podcast_error: Callable[[], None],
+        on_snap_size: Callable[[int, int], None] | None = None,
+        on_play_streaming: Callable[[StreamingItem], None] | None = None,
+        on_streaming_play_pause: Callable[[], None] | None = None,
+        on_streaming_prev: Callable[[], None] | None = None,
+        on_streaming_next: Callable[[], None] | None = None,
+        on_play_playlist: Callable[[str], None] | None = None,
+        on_add_to_playlist: Callable[[AudioContribution], None] | None = None,
+        animations_enabled: bool = True,
+        background_style: str = "none",
+        background_color: str = "rainbow",
+        bg_color: str = "#161924",
+        fg_color: str = "#e5eaf5",
     ) -> None:
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.add_css_class("erm-widget-root")
-        self.set_margin_top(10)
-        self.set_margin_bottom(10)
-        self.set_margin_start(10)
-        self.set_margin_end(10)
         self.set_vexpand(True)
         self.set_hexpand(True)
 
@@ -284,8 +377,17 @@ class WidgetPlayerView(Gtk.Box):
         self._cb_sched_enabled = on_set_schedule_enabled
         self._cb_sched_paused = on_set_schedules_paused
         self._cb_dismiss_pod_err = on_dismiss_podcast_error
+        self._cb_snap_size = on_snap_size
+        self._cb_play_streaming = on_play_streaming
+        self._cb_streaming_play_pause = on_streaming_play_pause
+        self._cb_streaming_prev = on_streaming_prev
+        self._cb_streaming_next = on_streaming_next
+        self._cb_play_playlist = on_play_playlist
+        self._cb_add_to_playlist = on_add_to_playlist
 
-        self._filter = "all"  # all | stations | podcasts
+        self._filter = "all"  # all | stations | podcasts | playlists
+        self._playlists: list[AudioPlaylist] = []
+        self._active_playlist_id: str | None = None
         self._query = ""
         self._schedules_expanded = False
         self._expanded_podcast_id: str | None = None
@@ -296,9 +398,17 @@ class WidgetPlayerView(Gtk.Box):
         self._suppress_seek = False
         self._suppress_search = False
         self._window_visible = True
+        self._animations_setting = bool(animations_enabled)
+        self._tier = TIER_DRAWER
+        self._last_alloc_height = 0
+        self._pending_tier_id = 0
         self._accent = "#3584e4"
         self._green = "#34d399"
         self._red = "#e06c75"
+        self._bg_color = bg_color
+        self._fg_color = fg_color
+        self._background_style = background_style
+        self._background_color = background_color
 
         # Cached snapshot state for re-renders
         self._snap = PlaybackSnapshot(status="stopped", station=None, volume=75)
@@ -315,13 +425,170 @@ class WidgetPlayerView(Gtk.Box):
         self._schedule_book: ScheduleDoc = ScheduleDoc()
         self._schedule_timer_failed = False
         self._sleep_seconds_left = 0
+        self._streaming_now: dict[str, Any] | None = None
+        self._streaming_favorites: list[StreamingItem] = []
         self._row_equalizers: list[_WidgetEqualizer] = []
 
         self._build_ui()
+        self.set_animations_enabled(self._animations_setting)
 
     def _build_ui(self) -> None:
+        self._bg_overlay = Gtk.Overlay()
+        self._bg_overlay.set_vexpand(True)
+        self._bg_overlay.set_hexpand(True)
+        self._bg_canvas = WidgetBackgroundCanvas(
+            style=self._background_style,
+            color_palette=self._background_color,
+            animations_enabled=self._animations_setting,
+            accent=self._accent,
+            bg=self._bg_color,
+            fg=self._fg_color,
+            green=self._green,
+        )
+        self._bg_overlay.set_child(self._bg_canvas)
+        self._content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._content_box.set_margin_top(10)
+        self._content_box.set_margin_bottom(10)
+        self._content_box.set_margin_start(10)
+        self._content_box.set_margin_end(10)
+        self._content_box.set_vexpand(True)
+        self._content_box.set_hexpand(True)
+        self._bg_overlay.add_overlay(self._content_box)
+        self.append(self._bg_overlay)
+
+        # 0. Tier 1: Micro / Horizontal Strip (height < 220)
+        self._strip_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._strip_bar.add_css_class("erm-widget-strip")
+        self._strip_bar.set_valign(Gtk.Align.CENTER)
+        strip_scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+        strip_scroll.connect("scroll", self._on_hero_scroll)
+        self._strip_bar.add_controller(strip_scroll)
+
+        strip_art_wrap = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        strip_art_wrap.set_valign(Gtk.Align.CENTER)
+        self._strip_art = Gtk.Label(label="◉")
+        self._strip_art.add_css_class("erm-widget-art")
+        self._strip_art.set_valign(Gtk.Align.CENTER)
+        strip_art_wrap.append(self._strip_art)
+        self._strip_dot = _PulsingDot()
+        strip_art_wrap.append(self._strip_dot)
+        self._strip_bar.append(strip_art_wrap)
+
+        strip_meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        strip_meta.set_hexpand(True)
+        strip_meta.set_valign(Gtk.Align.CENTER)
+        self._strip_title = _plain_label(_("Ready to listen"), css=("erm-station-name",), ellipsize=True)
+        strip_meta.append(self._strip_title)
+
+        self._strip_sub_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        self._strip_eq = _WidgetEqualizer(playing=False, hex_color=self._accent)
+        self._strip_eq.set_visible(False)
+        self._strip_sub_row.append(self._strip_eq)
+        self._strip_sub = _plain_label(_("Pick a favorite or search below"), css=("erm-muted",), ellipsize=True)
+        self._strip_sub.set_hexpand(True)
+        self._strip_sub_row.append(self._strip_sub)
+        strip_meta.append(self._strip_sub_row)
+
+        self._strip_seek_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self._strip_seek_row.set_visible(False)
+        self._strip_pos_lbl = _plain_label("0:00", css=("erm-muted",))
+        self._strip_seek_row.append(self._strip_pos_lbl)
+        self._strip_seek = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self._strip_seek.set_draw_value(False)
+        self._strip_seek.set_hexpand(True)
+        self._strip_seek.set_tooltip_text(_("Playback position"))
+        self._strip_seek.connect("change-value", self._on_seek_change_value)
+        strip_drag = Gtk.GestureClick.new()
+        strip_drag.connect("pressed", lambda _g, _n, _x, _y: self._set_dragging_seek(True))
+        strip_drag.connect("released", lambda _g, _n, _x, _y: self._finish_seek_drag())
+        self._strip_seek.add_controller(strip_drag)
+        self._strip_seek_row.append(self._strip_seek)
+        self._strip_dur_lbl = _plain_label("0:00", css=("erm-muted",))
+        self._strip_seek_row.append(self._strip_dur_lbl)
+        strip_meta.append(self._strip_seek_row)
+        self._strip_bar.append(strip_meta)
+
+        self._strip_prev_btn = Gtk.Button(label="⏮")
+        self._strip_prev_btn.add_css_class("erm-btn")
+        self._strip_prev_btn.set_focus_on_click(False)
+        self._strip_prev_btn.set_valign(Gtk.Align.CENTER)
+        self._strip_prev_btn.set_tooltip_text(_("Previous station"))
+        self._strip_prev_btn.connect("clicked", self._on_prev_clicked)
+        self._strip_bar.append(self._strip_prev_btn)
+
+        self._strip_play_btn = Gtk.Button()
+        self._strip_play_btn.add_css_class("erm-widget-play-btn")
+        self._strip_play_btn.set_focus_on_click(False)
+        self._strip_play_btn.set_valign(Gtk.Align.CENTER)
+        self._strip_play_btn.set_tooltip_text(_("Play"))
+        self._strip_play_stack = Gtk.Stack()
+        self._strip_play_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self._strip_play_stack.set_transition_duration(150 if self._animations_active() else 0)
+        self._strip_play_stack.add_named(Gtk.Label(label="▶"), "play")
+        self._strip_play_stack.add_named(Gtk.Label(label="⏸"), "pause")
+        self._strip_play_spinner = Gtk.Spinner()
+        self._strip_play_stack.add_named(self._strip_play_spinner, "busy")
+        self._strip_play_btn.set_child(self._strip_play_stack)
+        self._strip_play_btn.connect("clicked", lambda _b: self._on_play_clicked())
+        self._strip_bar.append(self._strip_play_btn)
+
+        self._strip_next_btn = Gtk.Button(label="⏭")
+        self._strip_next_btn.add_css_class("erm-btn")
+        self._strip_next_btn.set_focus_on_click(False)
+        self._strip_next_btn.set_valign(Gtk.Align.CENTER)
+        self._strip_next_btn.set_tooltip_text(_("Next station"))
+        self._strip_next_btn.connect("clicked", self._on_next_clicked)
+        self._strip_bar.append(self._strip_next_btn)
+
+        self._strip_vol_btn = Gtk.MenuButton(label="󰕾")
+        self._strip_vol_btn.add_css_class("erm-btn")
+        self._strip_vol_btn.set_focus_on_click(False)
+        self._strip_vol_btn.set_valign(Gtk.Align.CENTER)
+        self._strip_vol_btn.set_tooltip_text(_("Volume"))
+        vol_pop = Gtk.Popover()
+        vol_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        vol_box.set_margin_top(6)
+        vol_box.set_margin_bottom(6)
+        vol_box.set_margin_start(8)
+        vol_box.set_margin_end(8)
+        self._strip_mute_btn = Gtk.Button(label="󰕾")
+        self._strip_mute_btn.add_css_class("erm-btn")
+        self._strip_mute_btn.set_focus_on_click(False)
+        self._strip_mute_btn.connect("clicked", lambda _b: self._cb_mute())
+        vol_box.append(self._strip_mute_btn)
+        self._strip_vol_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self._strip_vol_scale.set_draw_value(False)
+        self._strip_vol_scale.set_size_request(110, -1)
+        self._strip_vol_scale.set_value(75)
+        self._strip_vol_scale.connect("value-changed", self._on_vol_changed)
+        vol_box.append(self._strip_vol_scale)
+        vol_pop.set_child(vol_box)
+        self._strip_vol_btn.set_popover(vol_pop)
+        self._strip_bar.append(self._strip_vol_btn)
+
+        self._strip_snap_btn = Gtk.Button(label="◰")
+        self._strip_snap_btn.add_css_class("erm-btn")
+        self._strip_snap_btn.set_focus_on_click(False)
+        self._strip_snap_btn.set_valign(Gtk.Align.CENTER)
+        self._strip_snap_btn.set_tooltip_text(_("Snap widget size (Strip / Card / Drawer)"))
+        self._strip_snap_btn.connect("clicked", self._on_snap_clicked)
+        self._strip_bar.append(self._strip_snap_btn)
+
+        self._strip_full_btn = Gtk.Button(label="⤢")
+        self._strip_full_btn.add_css_class("erm-btn")
+        self._strip_full_btn.set_focus_on_click(False)
+        self._strip_full_btn.set_valign(Gtk.Align.CENTER)
+        self._strip_full_btn.set_tooltip_text(_("Open Full App"))
+        self._strip_full_btn.connect("clicked", lambda _b: self._cb_open_full())
+        self._strip_bar.append(self._strip_full_btn)
+        self._strip_bar.set_visible(False)
+        self._strip_watcher = WidthWatcher(self._strip_bar, self._on_strip_width)
+        self._strip_watcher.set_visible(False)
+        self._content_box.append(self._strip_watcher)
+
         # 1. Header
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._header_box = hdr
         self._header_dot = _PulsingDot()
         hdr.append(self._header_dot)
 
@@ -336,6 +603,13 @@ class WidgetPlayerView(Gtk.Box):
         self._sched_header_btn.connect("clicked", lambda _b: self._toggle_schedules_drawer())
         hdr.append(self._sched_header_btn)
 
+        self._snap_btn = Gtk.Button(label="◰")
+        self._snap_btn.add_css_class("erm-btn")
+        self._snap_btn.set_focus_on_click(False)
+        self._snap_btn.set_tooltip_text(_("Snap widget size (Strip / Card / Drawer)"))
+        self._snap_btn.connect("clicked", self._on_snap_clicked)
+        hdr.append(self._snap_btn)
+
         self._full_btn = Gtk.Button(label=f"⤢ {_('Full app')}")
         self._full_btn.add_css_class("erm-btn")
         self._full_btn.set_focus_on_click(False)
@@ -349,7 +623,7 @@ class WidgetPlayerView(Gtk.Box):
         self._settings_btn.set_tooltip_text(_("Settings"))
         self._settings_btn.connect("clicked", lambda _b: self._cb_open_settings())
         hdr.append(self._settings_btn)
-        self.append(hdr)
+        self._content_box.append(hdr)
 
         # 2. Hero Now Playing card
         self._hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -399,7 +673,7 @@ class WidgetPlayerView(Gtk.Box):
         self._title_stack.set_hexpand(True)
         self._title_stack.set_halign(Gtk.Align.FILL)
         self._title_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self._title_stack.set_transition_duration(180 if _animations_enabled() else 0)
+        self._title_stack.set_transition_duration(180 if self._animations_active() else 0)
         self._title_a = _plain_label(_("Ready to listen"), css=("erm-station-name",), ellipsize=True)
         self._title_a.set_hexpand(True)
         self._title_b = _plain_label(_("Ready to listen"), css=("erm-station-name",), ellipsize=True)
@@ -454,7 +728,7 @@ class WidgetPlayerView(Gtk.Box):
         self._play_spinner = Gtk.Spinner()
         self._play_stack.add_named(self._play_spinner, "busy")
         self._play_btn.set_child(self._play_stack)
-        self._play_btn.connect("clicked", lambda _b: self._cb_toggle_play())
+        self._play_btn.connect("clicked", lambda _b: self._on_play_clicked())
         ctrl_row.append(self._play_btn)
 
         self._next_btn = Gtk.Button(label="⏭")
@@ -505,7 +779,15 @@ class WidgetPlayerView(Gtk.Box):
         self._dur_lbl = _plain_label("0:00", css=("erm-muted",))
         self._seek_row.append(self._dur_lbl)
         self._hero.append(self._seek_row)
-        self.append(self._hero)
+        self._content_box.append(self._hero)
+
+        # 2b. Tier 2: Quick Favorite Preset Strip (1-9)
+        self._preset_scroll = Gtk.ScrolledWindow()
+        self._preset_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        self._preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self._preset_scroll.set_child(self._preset_row)
+        self._preset_scroll.set_visible(False)
+        self._content_box.append(self._preset_scroll)
 
         # 3. Schedule Strip & Collapsible Inline Drawer
         self._sched_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -533,16 +815,19 @@ class WidgetPlayerView(Gtk.Box):
 
         self._sched_revealer = Gtk.Revealer()
         self._sched_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self._sched_revealer.set_transition_duration(200 if _animations_enabled() else 0)
+        self._sched_revealer.set_transition_duration(
+            200 if (self._animations_setting and _animations_enabled()) else 0
+        )
         self._sched_drawer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self._sched_drawer.add_css_class("erm-widget-sched-drawer")
         self._sched_revealer.set_child(self._sched_drawer)
         self._sched_box.append(self._sched_revealer)
         self._sched_box.set_visible(False)
-        self.append(self._sched_box)
+        self._content_box.append(self._sched_box)
 
         # 4. Search Bar
         search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._search_row = search_row
         self._search_entry = Gtk.SearchEntry()
         guard_text_field(self._search_entry, max_length=160)
         self._search_entry.set_placeholder_text(_("Search favorites, stations & podcasts…"))
@@ -553,19 +838,19 @@ class WidgetPlayerView(Gtk.Box):
         self._search_spinner = Gtk.Spinner()
         self._search_spinner.set_visible(False)
         search_row.append(self._search_spinner)
-        self.append(search_row)
+        self._content_box.append(search_row)
 
         # 5. Filter Chips
         self._chips_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._chip_buttons: dict[str, Gtk.Button] = {}
-        for cid, label in (("all", _("All")), ("stations", _("Stations")), ("podcasts", _("Podcasts"))):
+        for cid, label in (("all", _("All")), ("stations", _("Stations")), ("podcasts", _("Podcasts")), ("playlists", _("Playlists"))):
             btn = Gtk.Button(label=label)
             btn.add_css_class("erm-widget-chip")
             btn.set_focus_on_click(False)
             btn.connect("clicked", lambda _b, mode=cid: self._set_filter(mode))
             self._chip_buttons[cid] = btn
             self._chips_row.append(btn)
-        self.append(self._chips_row)
+        self._content_box.append(self._chips_row)
 
         # 6. Dismissible Podcast Feed Error Banner
         self._pod_err_revealer = Gtk.Revealer()
@@ -583,7 +868,7 @@ class WidgetPlayerView(Gtk.Box):
         err_close.connect("clicked", lambda _b: self._cb_dismiss_pod_err())
         err_box.append(err_close)
         self._pod_err_revealer.set_child(err_box)
-        self.append(self._pod_err_revealer)
+        self._content_box.append(self._pod_err_revealer)
 
         # 7. Scrollable List
         self._scroll = Gtk.ScrolledWindow()
@@ -591,23 +876,134 @@ class WidgetPlayerView(Gtk.Box):
         self._scroll.set_vexpand(True)
         self._list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._scroll.set_child(self._list_box)
-        self.append(self._scroll)
+        self._content_box.append(self._scroll)
 
         self._refresh_chips()
 
     # --- Public API ---
 
-    def apply_theme(self, *, accent: str, green: str, red: str) -> None:
+    @property
+    def current_tier(self) -> str:
+        return self._tier
+
+    def _animations_active(self) -> bool:
+        return self._animations_setting and _animations_enabled()
+
+    def set_animations_enabled(self, enabled: bool) -> None:
+        self._animations_setting = bool(enabled)
+        active = self._animations_active()
+        if active:
+            self.remove_css_class("no-anim")
+        else:
+            self.add_css_class("no-anim")
+        self._header_dot.set_animations_enabled(self._animations_setting)
+        self._strip_dot.set_animations_enabled(self._animations_setting)
+        self._hero_eq.set_animations_enabled(self._animations_setting)
+        self._strip_eq.set_animations_enabled(self._animations_setting)
+        for eq in self._row_equalizers:
+            eq.set_animations_enabled(self._animations_setting)
+        self._title_stack.set_transition_duration(180 if active else 0)
+        self._play_stack.set_transition_duration(150 if active else 0)
+        self._strip_play_stack.set_transition_duration(150 if active else 0)
+        self._sched_revealer.set_transition_duration(200 if active else 0)
+        self._pod_err_revealer.set_transition_duration(180 if active else 0)
+        self._bg_canvas.set_animations_enabled(self._animations_setting)
+
+    def set_background_style(self, style: str) -> None:
+        self._background_style = style
+        self._bg_canvas.set_style(style)
+
+    def set_background_color(self, palette: str) -> None:
+        self._background_color = palette
+        self._bg_canvas.set_color_palette(palette)
+
+    def _on_strip_width(self, width: int) -> None:
+        if width <= 0:
+            return
+        self._strip_vol_btn.set_visible(width >= 360)
+        self._strip_prev_btn.set_visible(width >= 330)
+        self._strip_next_btn.set_visible(width >= 330)
+        self._strip_snap_btn.set_visible(width >= 290)
+
+    def do_size_allocate(self, width: int, height: int, baseline: int) -> None:
+        Gtk.Box.do_size_allocate(self, width, height, baseline)
+        if height > 0:
+            self._last_alloc_height = height
+            target = tier_for_height(height)
+            self._pending_tier = target
+            if target != self._tier and self._pending_tier_id == 0:
+                self._pending_tier_id = GLib.idle_add(self._apply_pending_tier)
+
+    def _apply_pending_tier(self) -> bool:
+        self._pending_tier_id = 0
+        target = getattr(self, "_pending_tier", self._tier)
+        self._apply_tier(target)
+        return False
+
+    def set_viewport_height(self, height: int) -> None:
+        if height > 0:
+            self._last_alloc_height = height
+            self._apply_tier(tier_for_height(height))
+
+    def _apply_tier(self, tier: str) -> None:
+        if tier not in (TIER_STRIP, TIER_CARD, TIER_DRAWER):
+            tier = TIER_DRAWER
+        self._tier = tier
+        is_strip = tier == TIER_STRIP
+        is_card = tier == TIER_CARD
+        is_drawer = tier == TIER_DRAWER
+
+        self._strip_watcher.set_visible(is_strip)
+        self._strip_bar.set_visible(is_strip)
+        self._header_box.set_visible(not is_strip)
+        self._hero.set_visible(not is_strip)
+        self._preset_scroll.set_visible(
+            is_card and (bool(self._fav_stations) or bool(self._streaming_favorites))
+        )
+        self._sched_header_btn.set_visible(is_drawer)
+        for w in (self._search_row, self._chips_row, self._pod_err_revealer, self._scroll):
+            w.set_visible(is_drawer)
+        if is_drawer:
+            self._chips_row.set_visible(not self._query.strip())
+            self._update_schedules_ui()
+        else:
+            self._sched_box.set_visible(False)
+
+    def _on_snap_clicked(self, _btn: Gtk.Button) -> None:
+        cur_h = self._last_alloc_height or self.get_height()
+        if cur_h <= 0:
+            cur_h = 520 if self._tier == TIER_DRAWER else (320 if self._tier == TIER_CARD else 120)
+        w, h = next_snap_size(cur_h)
+        if self._cb_snap_size is not None:
+            self._cb_snap_size(w, h)
+
+    def apply_theme(
+        self,
+        *,
+        accent: str,
+        green: str,
+        red: str,
+        bg: str | None = None,
+        fg: str | None = None,
+    ) -> None:
         self._accent = accent
         self._green = green
         self._red = red
+        if bg is not None:
+            self._bg_color = bg
+        if fg is not None:
+            self._fg_color = fg
+        self._bg_canvas.set_colors(accent=self._accent, bg=self._bg_color, fg=self._fg_color, green=self._green)
         self._update_hero()
         self._rebuild_list()
 
     def set_window_visible(self, visible: bool) -> None:
         self._window_visible = bool(visible)
+        self._bg_canvas.set_window_visible(self._window_visible)
         self._header_dot.set_window_visible(self._window_visible)
+        self._strip_dot.set_window_visible(self._window_visible)
         self._hero_eq.set_window_visible(self._window_visible)
+        self._strip_eq.set_window_visible(self._window_visible)
         for eq in self._row_equalizers:
             eq.set_window_visible(self._window_visible)
 
@@ -652,6 +1048,8 @@ class WidgetPlayerView(Gtk.Box):
         schedule_book: ScheduleDoc,
         schedule_timer_failed: bool,
         sleep_seconds_left: int,
+        streaming_now: dict[str, Any] | None = None,
+        streaming_favorites: list[StreamingItem] | None = None,
     ) -> None:
         self._snap = snapshot
         self._fav_stations = list(fav_stations)
@@ -667,6 +1065,10 @@ class WidgetPlayerView(Gtk.Box):
         self._schedule_book = schedule_book
         self._schedule_timer_failed = schedule_timer_failed
         self._sleep_seconds_left = sleep_seconds_left
+        if streaming_now is not None:
+            self._streaming_now = dict(streaming_now) if streaming_now else None
+        if streaming_favorites is not None:
+            self._streaming_favorites = list(streaming_favorites)
 
         self._search_spinner.set_visible(searching)
         if searching:
@@ -681,6 +1083,7 @@ class WidgetPlayerView(Gtk.Box):
             self._pod_err_revealer.set_reveal_child(False)
 
         self._update_hero()
+        self._update_preset_strip()
         self._update_schedules_ui()
         self._refresh_chips()
         self._rebuild_list()
@@ -718,7 +1121,9 @@ class WidgetPlayerView(Gtk.Box):
         if dur <= 0:
             return True
         clamped = max(0.0, min(dur, float(value)))
-        self._pos_lbl.set_text(format_duration(clamped))
+        txt = format_duration(clamped)
+        self._pos_lbl.set_text(txt)
+        self._strip_pos_lbl.set_text(txt)
         self._pending_seek_sec = clamped
         if not self._dragging_seek:
             if self._seek_commit_timer != 0:
@@ -738,15 +1143,51 @@ class WidgetPlayerView(Gtk.Box):
             self._cb_seek(val)
         return False
 
+    def set_streaming_state(
+        self,
+        *,
+        streaming_now: dict[str, Any] | None = None,
+        streaming_favorites: list[StreamingItem] | None = None,
+    ) -> None:
+        self._streaming_now = dict(streaming_now) if streaming_now else None
+        if streaming_favorites is not None:
+            self._streaming_favorites = list(streaming_favorites)
+        self._update_hero()
+        if streaming_favorites is not None:
+            self._refresh_chips()
+            self._update_preset_strip()
+            self._rebuild_list()
+
+    def _is_streaming_hero_active(self) -> bool:
+        has_local_active = self._snap.status in ("playing", "connecting", "buffering")
+        has_streaming = bool(self._streaming_now and self._streaming_now.get("title"))
+        if has_local_active or not has_streaming:
+            return False
+        if bool(self._streaming_now and self._streaming_now.get("playing")):
+            return True
+        return self._snap.station is None and not self._snap.is_on_demand
+
+    def _on_play_clicked(self) -> None:
+        if self._is_streaming_hero_active() and self._cb_streaming_play_pause is not None:
+            self._cb_streaming_play_pause()
+        else:
+            self._cb_toggle_play()
+
     def _on_prev_clicked(self, _btn: Gtk.Button) -> None:
-        if self._snap.is_on_demand:
+        if self._is_streaming_hero_active() and self._cb_streaming_prev is not None:
+            self._cb_streaming_prev()
+        elif self._snap.is_on_demand:
             self._cb_seek_rel(-15.0)
         else:
             self._cb_prev()
 
     def _on_next_clicked(self, _btn: Gtk.Button) -> None:
-        if self._snap.is_on_demand:
+        if self._is_streaming_hero_active() and self._cb_streaming_next is not None:
+            self._cb_streaming_next()
+        elif self._snap.is_on_demand:
             self._cb_seek_rel(30.0)
+        elif self._is_streaming_hero_active() and self._cb_streaming_next is not None:
+            self._cb_streaming_next()
         else:
             self._cb_next()
 
@@ -860,7 +1301,7 @@ class WidgetPlayerView(Gtk.Box):
         if text == self._last_title_text:
             return
         self._last_title_text = text
-        self._title_stack.set_transition_duration(180 if _animations_enabled() else 0)
+        self._title_stack.set_transition_duration(180 if self._animations_active() else 0)
         self._title_toggle = not self._title_toggle
         if self._title_toggle:
             self._title_b.set_text(text)
@@ -874,49 +1315,77 @@ class WidgetPlayerView(Gtk.Box):
         st = snap.station
         contrib = snap.contribution
         is_od = bool(snap.is_on_demand)
-        is_playing = snap.status == "playing"
+        is_stream_now = self._is_streaming_hero_active()
+        stream_playing = bool(is_stream_now and self._streaming_now and self._streaming_now.get("playing"))
+        is_playing = snap.status == "playing" or stream_playing
         is_busy = snap.status in ("connecting", "buffering")
-        is_paused = snap.status == "paused"
+        is_paused = snap.status == "paused" or (is_stream_now and not stream_playing)
         is_err = snap.status == "error"
         active = is_playing or is_busy
 
         dot_color = self._red if is_err else (self._green if active else self._accent)
         self._header_dot.set_state(active=active, hex_color=dot_color)
+        self._strip_dot.set_state(active=active, hex_color=dot_color)
 
-        if active:
-            self._hero.add_css_class("active")
-        else:
-            self._hero.remove_css_class("active")
-        if is_err:
-            self._hero.add_css_class("error")
-        else:
-            self._hero.remove_css_class("error")
+        for box in (self._hero, self._strip_bar):
+            if active:
+                box.add_css_class("active")
+            else:
+                box.remove_css_class("active")
+            if is_err:
+                box.add_css_class("error")
+            else:
+                box.remove_css_class("error")
 
-        if is_od:
+        if is_stream_now and self._streaming_now is not None:
+            prov = str(self._streaming_now.get("provider") or "mpris").replace("_", " ").upper()
+            self._art_label.set_text("🎵")
+            self._strip_art.set_text("🎵")
+            primary = str(self._streaming_now.get("title") or _("Music"))
+            secondary = str(self._streaming_now.get("artist") or prov)
+            self._mode_badge.set_text(prov)
+            self._prev_btn.set_tooltip_text(_("Previous track"))
+            self._next_btn.set_tooltip_text(_("Next track"))
+            self._strip_prev_btn.set_tooltip_text(_("Previous track"))
+            self._strip_next_btn.set_tooltip_text(_("Next track"))
+        elif is_od:
             self._art_label.set_text("󰍬")
+            self._strip_art.set_text("󰍬")
             primary = contrib.title if contrib else (st.display_name if st else _("Podcast"))
             secondary = (contrib.show_title or contrib.broadcaster) if contrib else ""
             self._mode_badge.set_text(_("PODCAST"))
             self._prev_btn.set_tooltip_text(_("Back 15s"))
             self._next_btn.set_tooltip_text(_("Forward 30s"))
+            self._strip_prev_btn.set_tooltip_text(_("Back 15s"))
+            self._strip_next_btn.set_tooltip_text(_("Forward 30s"))
         else:
-            self._art_label.set_text("󰐹" if st is not None else "♪")
+            art_glyph = "󰐹" if st is not None else "♪"
+            self._art_label.set_text(art_glyph)
+            self._strip_art.set_text(art_glyph)
             primary = snap.stream_title or (st.display_name if st else _("Ready to listen"))
             secondary = st.display_name if st else _("Pick a favorite or search below")
             self._mode_badge.set_text(_("LIVE"))
             self._prev_btn.set_tooltip_text(_("Previous station"))
             self._next_btn.set_tooltip_text(_("Next station"))
+            self._strip_prev_btn.set_tooltip_text(_("Previous station"))
+            self._strip_next_btn.set_tooltip_text(_("Next station"))
 
         if active:
             self._art_label.add_css_class("active")
+            self._strip_art.add_css_class("active")
             self._mode_badge.add_css_class("active")
         else:
             self._art_label.remove_css_class("active")
+            self._strip_art.remove_css_class("active")
             self._mode_badge.remove_css_class("active")
 
         self._hero_eq.set_visible(is_playing)
         self._hero_eq.set_state(playing=is_playing, hex_color=self._accent)
+        self._strip_eq.set_visible(is_playing)
+        self._strip_eq.set_state(playing=is_playing, hex_color=self._accent)
         self._secondary_lbl.set_text(secondary)
+        self._strip_title.set_text(primary)
+        self._strip_sub.set_text(snap.error_message if (is_err and snap.error_message) else secondary)
         self._set_hero_title(primary)
 
         if self._sleep_seconds_left > 0:
@@ -932,7 +1401,9 @@ class WidgetPlayerView(Gtk.Box):
             self._error_lbl.set_visible(False)
 
         # Favorite button
-        if is_od:
+        if is_stream_now and self._streaming_now is not None:
+            self._hero_fav_btn.set_visible(False)
+        elif is_od:
             pod_show = self._find_playing_podcast_show()
             if pod_show is not None and self._podcast_store is not None:
                 is_fav = self._podcast_store.is_favorite(pod_show.id)
@@ -958,46 +1429,113 @@ class WidgetPlayerView(Gtk.Box):
             self._hero_fav_btn.set_visible(False)
 
         # Play/Pause/Spinner
-        self._play_stack.set_transition_duration(150 if _animations_enabled() else 0)
+        dur_ms = 150 if self._animations_active() else 0
+        self._play_stack.set_transition_duration(dur_ms)
+        self._strip_play_stack.set_transition_duration(dur_ms)
         if is_busy:
             self._play_stack.set_visible_child_name("busy")
+            self._strip_play_stack.set_visible_child_name("busy")
             self._play_spinner.start()
+            self._strip_play_spinner.start()
             self._play_btn.set_tooltip_text(_("Connecting…"))
+            self._strip_play_btn.set_tooltip_text(_("Connecting…"))
         else:
             self._play_spinner.stop()
-            self._play_stack.set_visible_child_name("pause" if is_playing else "play")
-            self._play_btn.set_tooltip_text(_("Pause") if is_playing else _("Play"))
+            self._strip_play_spinner.stop()
+            page_name = "pause" if is_playing else "play"
+            tip = _("Pause") if is_playing else _("Play")
+            self._play_stack.set_visible_child_name(page_name)
+            self._strip_play_stack.set_visible_child_name(page_name)
+            self._play_btn.set_tooltip_text(tip)
+            self._strip_play_btn.set_tooltip_text(tip)
 
         can_play = (
             st is not None
             or contrib is not None
+            or is_stream_now
             or bool(self._fav_stations)
+            or bool(self._streaming_favorites)
             or (self._podcast_store is not None and (bool(self._podcast_store.favorites) or bool(self._podcast_store.resumable_entries(1))))
         )
         self._play_btn.set_sensitive(can_play)
-        self._stop_btn.set_sensitive(active or is_paused)
+        self._strip_play_btn.set_sensitive(can_play)
+        self._stop_btn.set_sensitive((not is_stream_now) and (active or is_paused))
 
         # Volume
-        self._mute_btn.set_label("󰖁" if (snap.muted or snap.volume == 0) else "󰕾")
-        self._mute_btn.set_tooltip_text(_("Unmute") if snap.muted else _("Mute"))
+        vol_icon = "󰖁" if (snap.muted or snap.volume == 0) else "󰕾"
+        mute_tip = _("Unmute") if snap.muted else _("Mute")
+        self._mute_btn.set_label(vol_icon)
+        self._mute_btn.set_tooltip_text(mute_tip)
+        self._strip_vol_btn.set_label(vol_icon)
+        self._strip_mute_btn.set_label(vol_icon)
+        self._strip_mute_btn.set_tooltip_text(mute_tip)
+        vol_val = 0 if snap.muted else max(0, min(100, snap.volume))
         self._suppress_vol = True
-        self._vol_scale.set_value(0 if snap.muted else max(0, min(100, snap.volume)))
+        self._vol_scale.set_value(vol_val)
+        self._strip_vol_scale.set_value(vol_val)
         self._suppress_vol = False
 
         # Seek row
         dur = float(getattr(snap, "duration_sec", 0.0) or 0.0)
         pos = float(getattr(snap, "position_sec", 0.0) or 0.0)
-        if is_od and dur > 0:
+        if not is_stream_now and is_od and dur > 0:
             self._seek_row.set_visible(True)
+            self._strip_seek_row.set_visible(True)
+            self._strip_sub_row.set_visible(False)
             if not self._dragging_seek and self._pending_seek_sec is None:
                 self._suppress_seek = True
                 self._seek_scale.set_range(0, dur)
                 self._seek_scale.set_value(max(0.0, min(dur, pos)))
+                self._strip_seek.set_range(0, dur)
+                self._strip_seek.set_value(max(0.0, min(dur, pos)))
                 self._suppress_seek = False
-                self._pos_lbl.set_text(format_duration(pos))
-            self._dur_lbl.set_text(format_duration(dur))
+                pos_txt = format_duration(pos)
+                self._pos_lbl.set_text(pos_txt)
+                self._strip_pos_lbl.set_text(pos_txt)
+            dur_txt = format_duration(dur)
+            self._dur_lbl.set_text(dur_txt)
+            self._strip_dur_lbl.set_text(dur_txt)
         else:
             self._seek_row.set_visible(False)
+            self._strip_seek_row.set_visible(False)
+            self._strip_sub_row.set_visible(True)
+
+    def _update_preset_strip(self) -> None:
+        _clear_box(self._preset_row)
+        favs = self._fav_stations[:9]
+        s_favs = self._streaming_favorites[: max(0, 9 - len(favs))]
+        if not favs and not s_favs:
+            self._preset_scroll.set_visible(False)
+            return
+        active_uuid = self._snap.station.uuid if (self._snap.station is not None and not self._snap.is_on_demand) else ""
+        for idx, st in enumerate(favs, start=1):
+            btn = Gtk.Button()
+            btn.add_css_class("erm-widget-preset")
+            if st.uuid == active_uuid and self._snap.status in ("playing", "connecting", "buffering"):
+                btn.add_css_class("active")
+            btn.set_focus_on_click(False)
+            lbl = _plain_label(f"{idx} · {st.display_name}", ellipsize=True)
+            lbl.set_max_width_chars(14)
+            btn.set_child(lbl)
+            btn.set_tooltip_text(st.display_name)
+            btn.connect("clicked", lambda _b, station=st: self._cb_play_station(station))
+            self._preset_row.append(btn)
+        for s in s_favs:
+            btn = Gtk.Button()
+            btn.add_css_class("erm-widget-preset")
+            btn.set_focus_on_click(False)
+            lbl = _plain_label(f"♪ {s.title}", ellipsize=True)
+            lbl.set_max_width_chars(14)
+            btn.set_child(lbl)
+            btn.set_tooltip_text(f"{s.provider} · {s.title}")
+            btn.connect(
+                "clicked",
+                lambda _b, item=s: self._cb_play_streaming(item)
+                if self._cb_play_streaming is not None
+                else None,
+            )
+            self._preset_row.append(btn)
+        self._preset_scroll.set_visible(self._tier == TIER_CARD)
 
     def _update_schedules_ui(self) -> None:
         book = self._schedule_book
@@ -1029,7 +1567,7 @@ class WidgetPlayerView(Gtk.Box):
 
         # Strip + drawer visibility
         show_box = bool(entries) or self._schedules_expanded
-        self._sched_box.set_visible(show_box)
+        self._sched_box.set_visible(show_box and self._tier == TIER_DRAWER)
         if not show_box:
             return
         if self._schedule_timer_failed:
@@ -1066,7 +1604,9 @@ class WidgetPlayerView(Gtk.Box):
             self._sched_strip_more.set_visible(False)
 
         self._sched_strip_chev.set_text("▴" if self._schedules_expanded else "▾")
-        self._sched_revealer.set_transition_duration(200 if _animations_enabled() else 0)
+        self._sched_revealer.set_transition_duration(
+            200 if (self._animations_setting and _animations_enabled()) else 0
+        )
         self._sched_revealer.set_reveal_child(self._schedules_expanded)
 
         if not self._schedules_expanded:
@@ -1143,13 +1683,17 @@ class WidgetPlayerView(Gtk.Box):
         st_count = len(self._fav_stations)
         fav_pod_count = len(self._podcast_store.favorites) if self._podcast_store else 0
         extra_subs = len(self._deduped_subscribed())
+        stream_count = len(self._streaming_favorites)
         labels = {
-            "all": f"{_('All')} ({st_count + fav_pod_count})",
+            "all": f"{_('All')} ({st_count + fav_pod_count + stream_count})",
             "stations": f"{_('Stations')} ({st_count})",
             "podcasts": f"{_('Podcasts')} ({fav_pod_count + extra_subs})",
+            "playlists": f"{_('Playlists')} ({len(self._playlists)})",
         }
         for cid, btn in self._chip_buttons.items():
             btn.set_label(labels[cid])
+            if cid == "playlists":
+                btn.set_visible(bool(self._playlists))
             if cid == self._filter:
                 btn.add_css_class("active")
             else:
@@ -1160,6 +1704,37 @@ class WidgetPlayerView(Gtk.Box):
         lbl.set_margin_top(6)
         lbl.set_margin_bottom(2)
         self._list_box.append(lbl)
+
+    def set_playlists(
+        self,
+        playlists: list[AudioPlaylist],
+        active_playlist_id: str | None = None,
+    ) -> None:
+        self._playlists = list(playlists)
+        self._active_playlist_id = active_playlist_id
+        if "playlists" in self._chip_buttons:
+            self._chip_buttons["playlists"].set_visible(bool(self._playlists))
+        if self._filter == "playlists" and not self._playlists:
+            self._filter = "all"
+        self._rebuild_list()
+
+    def _build_playlist_row(self, pl: AudioPlaylist) -> Gtk.Box:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row.add_css_class("erm-widget-row")
+        if self._active_playlist_id == pl.id:
+            row.add_css_class("active")
+        meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        meta.set_hexpand(True)
+        meta.append(_plain_label(pl.name, css=("erm-station-name",)))
+        meta.append(_plain_label(_("{0} items").format(len(pl.items)), css=("erm-station-meta",)))
+        row.append(meta)
+        play_btn = Gtk.Button(label="▶")
+        play_btn.add_css_class("erm-btn")
+        play_btn.set_focus_on_click(False)
+        play_btn.set_sensitive(bool(pl.items) and self._cb_play_playlist is not None)
+        play_btn.connect("clicked", lambda _b, pid=pl.id: self._cb_play_playlist(pid) if self._cb_play_playlist else None)
+        row.append(play_btn)
+        return row
 
     def _rebuild_list(self) -> None:
         for eq in self._row_equalizers:
@@ -1179,24 +1754,31 @@ class WidgetPlayerView(Gtk.Box):
                 for p in (self._podcast_store.favorites if self._podcast_store else [])
                 if q in p.title.lower() or q in p.author.lower()
             ]
+            stream_hits = [
+                m
+                for m in self._streaming_favorites
+                if q in m.title.lower() or q in m.subtitle.lower() or q in m.provider.lower()
+            ]
             fav_ids = {s.uuid for s in fav_hits}
             fav_pod_ids = {p.id for p in fav_pod_hits}
             dir_hits = [s for s in self._dir_stations if s.uuid not in fav_ids][:30]
             pod_hits = [p for p in self._podcast_results if p.id not in fav_pod_ids][:15]
 
-            if not (fav_hits or fav_pod_hits or dir_hits or pod_hits):
+            if not (fav_hits or fav_pod_hits or stream_hits or dir_hits or pod_hits):
                 msg = _("Searching…") if self._searching else _("No matching stations or podcasts. Press Enter to search online.")
                 empty = _plain_label(msg, css=("erm-muted",), xalign=0.5, wrap=True)
                 empty.set_margin_top(24)
                 self._list_box.append(empty)
                 return
 
-            if fav_hits or fav_pod_hits:
+            if fav_hits or fav_pod_hits or stream_hits:
                 self._add_section_header(_("Favorites"))
                 for st in fav_hits:
                     self._list_box.append(self._build_station_row(st, slot=None, sched=sched_by_station.get(st.uuid), sched_paused=paused, tz=tz))
                 for show in fav_pod_hits:
                     self._list_box.append(self._build_podcast_section(show))
+                for m_item in stream_hits:
+                    self._list_box.append(self._build_streaming_row(m_item))
             if dir_hits:
                 self._add_section_header(_("Stations"))
                 for st in dir_hits:
@@ -1207,16 +1789,18 @@ class WidgetPlayerView(Gtk.Box):
                     self._list_box.append(self._build_podcast_section(show))
             return
 
-        stations = [] if self._filter == "podcasts" else self._fav_stations
-        fav_pods = [] if (self._filter == "stations" or self._podcast_store is None) else self._podcast_store.favorites
+        stations = [] if self._filter in ("podcasts", "playlists") else self._fav_stations
+        fav_pods = [] if (self._filter in ("stations", "playlists") or self._podcast_store is None) else self._podcast_store.favorites
+        stream_favs = [] if self._filter in ("stations", "podcasts", "playlists") else self._streaming_favorites
+        playlists = self._playlists if self._filter in ("all", "playlists") else []
         extra_subs = self._deduped_subscribed() if self._filter == "podcasts" else []
-        resumable = [] if (self._filter == "stations" or self._podcast_store is None) else self._podcast_store.resumable_entries(limit=4)
+        resumable = [] if (self._filter in ("stations", "playlists") or self._podcast_store is None) else self._podcast_store.resumable_entries(limit=4)
 
-        if not (stations or fav_pods or extra_subs or resumable):
+        if not (stations or fav_pods or stream_favs or playlists or extra_subs or resumable):
             title_txt = (
                 _("No favorite stations yet")
                 if self._filter == "stations"
-                else (_("No favorite podcasts yet") if self._filter == "podcasts" else _("No favorites yet"))
+                else (_("No favorite podcasts yet") if self._filter == "podcasts" else (_("No playlists yet") if self._filter == "playlists" else _("No favorites yet")))
             )
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             box.set_margin_top(28)
@@ -1226,6 +1810,10 @@ class WidgetPlayerView(Gtk.Box):
             self._list_box.append(box)
             return
 
+        if playlists:
+            self._add_section_header(_("Playlists"))
+            for pl in playlists:
+                self._list_box.append(self._build_playlist_row(pl))
         if resumable:
             self._add_section_header(_("Continue listening"))
             for prog in resumable:
@@ -1258,6 +1846,39 @@ class WidgetPlayerView(Gtk.Box):
             for show in extra_subs:
                 self._list_box.append(self._build_podcast_section(show))
 
+        if stream_favs:
+            self._add_section_header(_("Music"))
+            for m_item in stream_favs:
+                self._list_box.append(self._build_streaming_row(m_item))
+
+    def _build_streaming_row(self, item: StreamingItem) -> Gtk.Widget:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.add_css_class("erm-widget-row")
+        click = Gtk.GestureClick.new()
+        click.connect(
+            "released",
+            lambda _g, _n, _x, _y, it=item: self._cb_play_streaming(it) if self._cb_play_streaming is not None else None,
+        )
+        row.add_controller(click)
+        row.append(_plain_label("🎵", css=("erm-muted",)))
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        col.set_hexpand(True)
+        col.append(_plain_label(item.title, css=("erm-station-name",), ellipsize=True))
+        prov = item.provider.replace("_", " ").title()
+        sub = " · ".join(p for p in (prov, item.subtitle) if p)
+        col.append(_plain_label(sub, css=("erm-muted",), ellipsize=True))
+        row.append(col)
+        play_btn = Gtk.Button(label="▶")
+        play_btn.add_css_class("erm-btn")
+        play_btn.set_focus_on_click(False)
+        play_btn.set_tooltip_text(_("Play"))
+        play_btn.connect(
+            "clicked",
+            lambda _b, it=item: self._cb_play_streaming(it) if self._cb_play_streaming is not None else None,
+        )
+        row.append(play_btn)
+        return row
+
     def _build_resumable_row(self, prog: PodcastProgress) -> Gtk.Widget | None:
         ep = prog.to_contribution()
         if ep is None:
@@ -1282,6 +1903,7 @@ class WidgetPlayerView(Gtk.Box):
         if playing:
             eq = _WidgetEqualizer(playing=True, hex_color=self._accent)
             eq.set_window_visible(self._window_visible)
+            eq.set_animations_enabled(self._animations_setting)
             self._row_equalizers.append(eq)
             row.append(eq)
         else:
@@ -1329,6 +1951,7 @@ class WidgetPlayerView(Gtk.Box):
         if playing:
             eq = _WidgetEqualizer(playing=True, hex_color=self._accent)
             eq.set_window_visible(self._window_visible)
+            eq.set_animations_enabled(self._animations_setting)
             self._row_equalizers.append(eq)
             row.append(eq)
         else:
@@ -1397,6 +2020,7 @@ class WidgetPlayerView(Gtk.Box):
         elif playing:
             eq = _WidgetEqualizer(playing=True, hex_color=self._accent)
             eq.set_window_visible(self._window_visible)
+            eq.set_animations_enabled(self._animations_setting)
             self._row_equalizers.append(eq)
             row.append(eq)
         else:
@@ -1476,6 +2100,7 @@ class WidgetPlayerView(Gtk.Box):
         if playing:
             eq = _WidgetEqualizer(playing=True, hex_color=self._accent)
             eq.set_window_visible(self._window_visible)
+            eq.set_animations_enabled(self._animations_setting)
             self._row_equalizers.append(eq)
             row.append(eq)
         else:
@@ -1505,4 +2130,11 @@ class WidgetPlayerView(Gtk.Box):
         q_btn.set_tooltip_text(_("Remove from Up Next") if in_q else _("Add to Up Next"))
         q_btn.connect("clicked", lambda _b, item=ep: self._cb_toggle_queue(item))
         row.append(q_btn)
+        if self._cb_add_to_playlist is not None:
+            pl_btn = Gtk.Button(label="+PL")
+            pl_btn.add_css_class("flat")
+            pl_btn.set_focus_on_click(False)
+            pl_btn.set_tooltip_text(_("Add to playlist"))
+            pl_btn.connect("clicked", lambda _b, item=ep: self._cb_add_to_playlist(item))
+            row.append(pl_btn)
         return row

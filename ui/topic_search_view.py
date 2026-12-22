@@ -45,6 +45,7 @@ class TopicSearchView(Gtk.Box):
         on_open_website: Callable[[str], None],
         on_cancel: Callable[[], None] | None = None,
         on_ask_ai: Callable[[str], None] | None = None,
+        on_add_to_playlist: Callable[[AudioContribution], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("erm-topic-view")
@@ -61,6 +62,7 @@ class TopicSearchView(Gtk.Box):
         self._on_open_website = on_open_website
         self._on_cancel = on_cancel
         self._on_ask_ai = on_ask_ai
+        self._on_add_to_playlist = on_add_to_playlist
 
         self._language = ""
         self._broadcaster = ""
@@ -609,6 +611,14 @@ class TopicSearchView(Gtk.Box):
         queue_btn.set_tooltip_text(_("Remove from queue") if in_queue else _("Save to queue"))
         queue_btn.connect("clicked", lambda _b, c=item: self._on_toggle_queue(c))
         actions.append(queue_btn)
+
+        if self._on_add_to_playlist is not None:
+            pl_btn = Gtk.Button(label=f"+ {_('Playlist')}")
+            pl_btn.add_css_class("erm-btn")
+            pl_btn.set_focus_on_click(False)
+            pl_btn.set_tooltip_text(_("Add to playlist"))
+            pl_btn.connect("clicked", lambda _b, c=item: self._on_add_to_playlist(c))  # type: ignore[misc]
+            actions.append(pl_btn)
 
         if is_safe_https_url(item.web_url):
             web_btn = Gtk.Button(label=_("Open website"))

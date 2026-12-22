@@ -11,9 +11,10 @@ import subprocess
 import time
 from pathlib import Path
 
-CHOICES = ("windows", "slight", "rounded", "square")
+CHOICES = ("windows", "slight", "rounded", "pill", "square")
 SLIGHT = 6
 ROUNDED = 12
+PILL = 22
 MAX_RADIUS = 24
 MAX_LUA_BYTES = 256 * 1024
 THEME_LUA = Path.home() / ".local/state/omarchy/current/theme/hyprland.lua"
@@ -130,6 +131,8 @@ def radius(setting: str | None, window_rounding: int | None) -> int:
         return SLIGHT
     if s == "rounded":
         return ROUNDED
+    if s == "pill":
+        return PILL
     if s == "square":
         return 0
     return window_rounding if window_rounding is not None else 8

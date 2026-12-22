@@ -7,11 +7,18 @@ import http.server
 import io
 import shutil
 import struct
+import sys
 import threading
 import time
 import unittest
 import wave
+from pathlib import Path
 from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import tests  # noqa: E402,F401  (isolated XDG config/cache for the whole run)
 
 from radio import mpv_player
 from radio.mpv_player import MpvPlayer

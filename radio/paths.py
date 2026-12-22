@@ -38,6 +38,10 @@ def podcasts_file() -> Path:
     return config_dir() / "podcasts.json"
 
 
+def playlists_file() -> Path:
+    return config_dir() / "playlists.json"
+
+
 def cache_dir() -> Path:
     base = os.environ.get("XDG_CACHE_HOME")
     root = Path(base) if base and os.path.isabs(base) else Path.home() / ".cache"

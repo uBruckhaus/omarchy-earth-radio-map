@@ -14,6 +14,7 @@ import datetime as _dt
 import hashlib
 import json
 import math
+import re
 import threading
 import time
 import urllib.parse
@@ -44,8 +45,12 @@ MAX_PODCAST_FEED_EPISODES = 100
 MAX_PODCAST_FEED_CACHE = 30
 PODCAST_FEED_CACHE_TTL_SEC = 600.0
 _ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
+_ITUNES_LOOKUP_URL = "https://itunes.apple.com/lookup"
 _ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 _COUNTRY_FOR_LANG = {"de": "DE", "en": "GB", "fr": "FR", "es": "ES", "it": "IT", "pt": "PT", "nl": "NL", "pl": "PL"}
+_APPLE_PODCAST_ID_RE = re.compile(r"/id(\d{4,15})(?:[/?#]|$)")
+_APPLE_PODCAST_COUNTRY_RE = re.compile(r"^/([a-zA-Z]{2})/podcast/")
+_APPLE_EPISODE_ID_RE = re.compile(r"^\d{4,18}$")
 
 
 def _short_hash(value: str) -> str:
@@ -252,6 +257,61 @@ class PodcastFeedResult:
     from_cache: bool = False
 
 
+@dataclass(frozen=True)
+class ApplePodcastRef:
+    podcast_id: str
+    country_code: str = ""
+    episode_id: str = ""
+    canonical_url: str = ""
+
+
+@dataclass(frozen=True)
+class ApplePodcastResolution:
+    show: PodcastShow | None = None
+    episode_id: str = ""
+    web_fallback_url: str = ""
+    error: str = ""
+
+
+def parse_apple_podcast_url(raw_url: str) -> ApplePodcastRef | None:
+    """Parse an HTTPS podcasts.apple.com (or itunes.apple.com/.../podcast/...) URL."""
+    trimmed = str(raw_url or "").strip()
+    if not trimmed or len(trimmed) > 1024 or not is_safe_https_url(trimmed):
+        return None
+    try:
+        parsed = urllib.parse.urlparse(trimmed)
+        _ = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
+        return None
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or ""
+    if host != "podcasts.apple.com" and not (
+        host == "itunes.apple.com" and "/podcast/" in path.lower()
+    ):
+        return None
+    id_match = _APPLE_PODCAST_ID_RE.search(path)
+    if not id_match:
+        return None
+    podcast_id = id_match.group(1)
+    country_match = _APPLE_PODCAST_COUNTRY_RE.match(path)
+    country_code = country_match.group(1).lower() if country_match else ""
+    qs = urllib.parse.parse_qs(parsed.query)
+    raw_ep = (qs.get("i") or [""])[0].strip()
+    episode_id = raw_ep if _APPLE_EPISODE_ID_RE.match(raw_ep) else ""
+    canonical_path = f"/{country_code}/podcast/id{podcast_id}" if country_code else f"/podcast/id{podcast_id}"
+    canonical_url = f"https://podcasts.apple.com{canonical_path}"
+    if episode_id:
+        canonical_url = f"{canonical_url}?i={episode_id}"
+    return ApplePodcastRef(
+        podcast_id=podcast_id,
+        country_code=country_code,
+        episode_id=episode_id,
+        canonical_url=canonical_url,
+    )
+
+
 class PodcastStore:
     """Stores favorite podcasts, subscriptions, and episode resume progress in podcasts.json."""
 
@@ -454,7 +514,95 @@ class PodcastClient:
         self._fetch = fetcher or net_fetch
         self._clock = clock or time.monotonic
         self._cache: dict[str, tuple[float, PodcastFeedResult]] = {}
+        self._apple_cache: dict[str, tuple[float, ApplePodcastResolution]] = {}
         self._cache_lock = threading.Lock()
+
+    def resolve_apple_podcast_url(self, raw_url: str) -> ApplePodcastResolution:
+        """Resolve an Apple Podcasts URL to a subscribable RSS PodcastShow."""
+        ref = parse_apple_podcast_url(raw_url)
+        if ref is None:
+            return ApplePodcastResolution(error="Not a valid https://podcasts.apple.com/ link.")
+        cache_key = f"{ref.country_code}:{ref.podcast_id}"
+        now = self._clock()
+        with self._cache_lock:
+            cached = self._apple_cache.get(cache_key)
+            if cached is not None and (now - cached[0]) < PODCAST_FEED_CACHE_TTL_SEC:
+                res = cached[1]
+                return ApplePodcastResolution(
+                    show=res.show,
+                    episode_id=ref.episode_id,
+                    web_fallback_url=res.web_fallback_url,
+                    error=res.error,
+                )
+        params = {"id": ref.podcast_id, "entity": "podcast"}
+        if ref.country_code:
+            params["country"] = ref.country_code.upper()
+        url = f"{_ITUNES_LOOKUP_URL}?{urllib.parse.urlencode(params)}"
+        raw = self._fetch(url, max_bytes=MAX_RESPONSE_BYTES, timeout=10.0, allow_truncate=False)
+        try:
+            data = json.loads(raw.decode("utf-8", "replace"))
+        except (ValueError, RecursionError):
+            return ApplePodcastResolution(
+                episode_id=ref.episode_id,
+                web_fallback_url=ref.canonical_url,
+                error="Invalid response from Apple Podcasts lookup.",
+            )
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list) or not results:
+            return ApplePodcastResolution(
+                episode_id=ref.episode_id,
+                web_fallback_url=ref.canonical_url,
+                error="Podcast not found on Apple Podcasts.",
+            )
+        match: dict[str, Any] | None = None
+        for entry in results:
+            if not isinstance(entry, dict):
+                continue
+            kind = str(entry.get("kind") or "").lower()
+            wrapper = str(entry.get("wrapperType") or "").lower()
+            if kind == "podcast" or wrapper == "track":
+                match = entry
+                break
+        if match is None:
+            return ApplePodcastResolution(
+                episode_id=ref.episode_id,
+                web_fallback_url=ref.canonical_url,
+                error="Podcast not found on Apple Podcasts.",
+            )
+        feed_url = str(match.get("feedUrl") or "").strip()
+        view_url = str(match.get("collectionViewUrl") or "").strip()
+        safe_view_url = view_url if is_safe_https_url(view_url) else ref.canonical_url
+        if not is_safe_https_url(feed_url):
+            fallback = ApplePodcastResolution(
+                episode_id=ref.episode_id,
+                web_fallback_url=safe_view_url,
+                error="This Apple Podcast does not publish a public RSS feed.",
+            )
+            self._store_apple_cache(cache_key, now, fallback)
+            return fallback
+        title = sanitize_text(match.get("collectionName") or match.get("trackName"), 200)
+        ep_count = match.get("trackCount")
+        show = PodcastShow(
+            id=PodcastShow.id_for_feed(feed_url),
+            title=title or f"Apple Podcast {ref.podcast_id}",
+            feed_url=feed_url,
+            author=sanitize_text(match.get("artistName"), 150),
+            episode_count=int(ep_count) if isinstance(ep_count, int) and not isinstance(ep_count, bool) and ep_count > 0 else 0,
+        ).bounded()
+        resolved = ApplePodcastResolution(
+            show=show,
+            episode_id=ref.episode_id,
+            web_fallback_url=safe_view_url,
+        )
+        self._store_apple_cache(cache_key, now, resolved)
+        return resolved
+
+    def _store_apple_cache(self, key: str, now: float, result: ApplePodcastResolution) -> None:
+        with self._cache_lock:
+            if len(self._apple_cache) >= MAX_PODCAST_FEED_CACHE:
+                oldest_key = min(self._apple_cache, key=lambda k: self._apple_cache[k][0])
+                self._apple_cache.pop(oldest_key, None)
+            self._apple_cache[key] = (now, result)
 
     def search_shows(self, query: str, *, language: str = "", limit: int = 15) -> list[PodcastShow]:
         q = (query or "").strip()

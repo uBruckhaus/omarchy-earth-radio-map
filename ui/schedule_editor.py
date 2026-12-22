@@ -47,13 +47,17 @@ class ScheduleDraft:
     """The editor's form values and their validation, without any widgets (unit tested)."""
 
     def __init__(self, *, store: ScheduleStore, tz: _dt.tzinfo, station: RadioStation | None,
-                 entry: ScheduleEntry | None = None, start_at: int | None = None, duration_min: int = 0) -> None:
+                 entry: ScheduleEntry | None = None, start_at: int | None = None, duration_min: int = 0,
+                 streaming_uri: str = "", streaming_title: str = "", streaming_provider: str = "") -> None:
         self.store = store
         self.tz = tz
         self.entry = entry
         now = store.now()
         start = default_start(now, tz)
         self.station = entry.station if entry is not None else station
+        self.streaming_uri = entry.streaming_uri if entry is not None else streaming_uri
+        self.streaming_title = entry.streaming_title if entry is not None else streaming_title
+        self.streaming_provider = entry.streaming_provider if entry is not None else streaming_provider
         self.kind = "once"
         self.date = start.date()
         self.hour, self.minute = start.hour, start.minute
@@ -120,8 +124,16 @@ class ScheduleDraft:
             raise ScheduleError("time", err)
         rec = self.recurrence()
         if self.entry is None:
-            return self.store.create_entry(station=self.station, recurrence=rec, label=self.label,
-                                           duration_min=self.duration_min, source="manual")
+            return self.store.create_entry(
+                station=self.station,
+                recurrence=rec,
+                label=self.label,
+                duration_min=self.duration_min,
+                source="manual",
+                streaming_uri=self.streaming_uri,
+                streaming_title=self.streaming_title,
+                streaming_provider=self.streaming_provider,
+            )
         keep_programme = rec == self.entry.recurrence
         return self.store.update_entry(
             self.entry.id,
@@ -131,6 +143,9 @@ class ScheduleDraft:
             duration_min=self.duration_min,
             enabled=True,
             programme=True if keep_programme else None,
+            streaming_uri=self.streaming_uri,
+            streaming_title=self.streaming_title,
+            streaming_provider=self.streaming_provider,
         )
 
 
@@ -147,14 +162,26 @@ class ScheduleEditor(Gtk.Window):
         on_saved: Callable[[ScheduleEntry, bool], None],
         start_at: int | None = None,
         duration_min: int = 0,
+        streaming_uri: str = "",
+        streaming_title: str = "",
+        streaming_provider: str = "",
     ) -> None:
         title = _("Edit scheduled start") if entry is not None else _("Schedule a start")
         super().__init__(transient_for=parent, modal=True, title=title)
         self.add_css_class("erm-window")
         self.set_default_size(460, -1)
         self.set_resizable(False)
-        self._draft = ScheduleDraft(store=store, tz=tz, station=station, entry=entry, start_at=start_at,
-                                    duration_min=duration_min)
+        self._draft = ScheduleDraft(
+            store=store,
+            tz=tz,
+            station=station,
+            entry=entry,
+            start_at=start_at,
+            duration_min=duration_min,
+            streaming_uri=streaming_uri,
+            streaming_title=streaming_title,
+            streaming_provider=streaming_provider,
+        )
         self._search_stations = search_stations
         self._on_saved = on_saved
         self._syncing = False
@@ -248,6 +275,13 @@ class ScheduleEditor(Gtk.Window):
         self._stop_dd.connect("notify::selected", lambda *_a: self._on_stop())
         stop_row.append(self._stop_dd)
         stop_row.append(self._custom_stop)
+        supports_stop = (not self._draft.streaming_uri) or (self._draft.streaming_provider == "spotify")
+        self._stop_dd.set_sensitive(supports_stop)
+        self._custom_stop.set_sensitive(supports_stop)
+        if not supports_stop:
+            self._draft.duration_min = 0
+            self._stop_dd.set_selected(0)
+            self._custom_stop.set_visible(False)
         box.append(stop_row)
 
         # Optional label
@@ -379,6 +413,12 @@ class ScheduleEditor(Gtk.Window):
     def _on_stop(self) -> None:
         if not hasattr(self, "_stop_dd"):
             return
+        if self._draft.streaming_uri and self._draft.streaming_provider != "spotify":
+            self._draft.duration_min = 0
+            self._custom_stop.set_visible(False)
+            if hasattr(self, "_summary"):
+                self._sync()
+            return
         idx = self._stop_dd.get_selected()
         custom = idx >= len(STOP_CHOICES)
         self._custom_stop.set_visible(custom)
@@ -388,6 +428,12 @@ class ScheduleEditor(Gtk.Window):
 
     def _pick(self, st: RadioStation) -> None:
         self._draft.station = st
+        self._draft.streaming_uri = ""
+        self._draft.streaming_title = ""
+        self._draft.streaming_provider = ""
+        if hasattr(self, "_stop_dd"):
+            self._stop_dd.set_sensitive(True)
+            self._custom_stop.set_sensitive(True)
         self._search.set_text("")
         self._sync()
 

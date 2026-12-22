@@ -70,6 +70,7 @@ __all__ = [
     "AskError",
     "AskRunner",
     "Helper",
+    "PlaylistAction",
     "RadioAiAnswer",
     "StationFilterAction",
     "TopicSearchAction",
@@ -110,7 +111,14 @@ MAX_TOPIC_SEARCHES = 4
 MAX_STATION_FILTERS = 3
 CANCEL_GRACE = 2.0
 
-ASK_CATEGORIES: tuple[str, ...] = ("topics", "stations", "now_playing", "briefing")
+ASK_CATEGORIES: tuple[str, ...] = ("topics", "stations", "now_playing", "briefing", "playlists")
+MAX_PLAYLIST_ACTIONS = 6
+VALID_PLAYLIST_ACTIONS: frozenset[str] = frozenset(
+    {"create", "rename", "delete", "add_items", "remove_items", "reorder"}
+)
+VALID_PLAYLIST_ORDERS: frozenset[str] = frozenset(
+    {"podcasts_first", "streaming_first", "shortest_first", "longest_first"}
+)
 
 VALID_TOPIC_LANGUAGES: frozenset[str] = frozenset(LANGUAGE_OPTIONS)
 VALID_BROADCASTERS_BY_LOWER: dict[str, str] = {b.lower(): b for b in BROADCASTER_OPTIONS}
@@ -170,10 +178,24 @@ class StationFilterAction:
 
 
 @dataclass(frozen=True)
+class PlaylistAction:
+    action: str
+    label: str
+    name: str = ""
+    target_playlist: str = ""
+    new_name: str = ""
+    podcast_queries: tuple[str, ...] = ()
+    streaming_queries: tuple[str, ...] = ()
+    item_titles: tuple[str, ...] = ()
+    order: str = ""
+
+
+@dataclass(frozen=True)
 class RadioAiAnswer:
     text: str
     topic_searches: tuple[TopicSearchAction, ...] = ()
     station_filters: tuple[StationFilterAction, ...] = ()
+    playlist_actions: tuple[PlaylistAction, ...] = ()
 
 
 def ai_effective(setting: Any, ready_helpers: Any) -> bool:
@@ -878,6 +900,13 @@ def _category_instruction(category: str) -> str:
             "provide concise background context (history, style, broadcaster/show angle, or related listening). "
             "NEVER quote or reproduce song lyrics. Optionally suggest related topic searches or station filters."
         )
+    if category == "playlists":
+        return (
+            "Role: Mixed Audio Playlist Curator & Manager. "
+            "Help the user create, rename, delete, sort, or curate playlists combining podcast episodes "
+            "and streaming items (Spotify, Apple Music, Amazon Music). "
+            "Suggest concrete changes using playlist_actions in the JSON block. Never output raw URLs or URIs."
+        )
     return (
         "Role: Multi-Angle Listening Briefing Planner. "
         "Create a concise listening briefing structured into 3 to 4 distinct angles or chapters on the topic, "
@@ -955,6 +984,33 @@ def build_prompt(
             )
             if songs_txt:
                 ctx_parts.append(f"Recently heard tracks: {songs_txt}")
+        if cat == "playlists" and context.get("include_private_playlists") is True:
+            pls = context.get("playlists") or []
+            if isinstance(pls, list) and pls:
+                ctx_parts.append("User playlists (URL-free summary):")
+                for pl in pls[:10]:
+                    if not isinstance(pl, dict):
+                        continue
+                    pname = _escape_delimiters(sanitize_text(pl.get("name"), 60))
+                    count = int(pl.get("count") or 0)
+                    titles = ", ".join(
+                        _escape_delimiters(sanitize_text(t, 50))
+                        for t in (pl.get("items") or [])[:5]
+                        if sanitize_text(t, 50)
+                    )
+                    line = f'  - "{pname}" ({count} items)'
+                    if titles:
+                        line += f": {titles}"
+                    ctx_parts.append(line)
+            sfavs = context.get("streaming_favorites") or []
+            if isinstance(sfavs, list) and sfavs:
+                s_txt = ", ".join(
+                    f"{_escape_delimiters(sanitize_text(f.get('title'), 50))} ({sanitize_text(f.get('provider'), 20)})"
+                    for f in sfavs[:10]
+                    if isinstance(f, dict) and sanitize_text(f.get("title"), 50)
+                )
+                if s_txt:
+                    ctx_parts.append(f"Saved music favorites: {s_txt}")
         if ctx_parts:
             lines.append("")
             lines.append("<context_data>")
@@ -984,6 +1040,9 @@ def build_prompt(
             "  ],",
             '  "station_filters": [',
             '    {"label": "Short button label", "query": "optional keyword", "category": "all", "hd_only": false}',
+            "  ],",
+            '  "playlist_actions": [',
+            '    {"action": "create", "label": "Create Morning Mix", "name": "Morning Mix", "podcast_queries": ["daily science news"], "streaming_queries": ["calm jazz"]}',
             "  ]",
             "}",
             "```",
@@ -992,6 +1051,8 @@ def build_prompt(
             f"Allowed broadcaster: \"\", {valid_bcs_str}.",
             f"- station_filters: 0 to {MAX_STATION_FILTERS} items. Allowed category: {valid_cats_str}. "
             "hd_only: boolean.",
+            "- playlist_actions: 0 to 6 items. Allowed action: create, rename, delete, add_items, remove_items, reorder. "
+            "Allowed order: podcasts_first, streaming_first, shortest_first, longest_first.",
             "- NEVER put any URLs or domain links in label or query.",
             "",
             "<user_request>",
@@ -1090,6 +1151,87 @@ def _parse_station_filters(raw_list: Any) -> tuple[StationFilterAction, ...]:
     return tuple(out)
 
 
+def _parse_playlist_actions(raw_list: Any) -> tuple[PlaylistAction, ...]:
+    if not isinstance(raw_list, list):
+        return ()
+    out: list[PlaylistAction] = []
+
+    def _clean_str(val: Any, max_len: int = 80) -> str:
+        if not isinstance(val, str):
+            return ""
+        s = sanitize_text(val, max_len)
+        if not s or _contains_url(val) or _contains_url(s):
+            return ""
+        return s
+
+    def _clean_list(val: Any, max_items: int) -> tuple[str, ...]:
+        if not isinstance(val, list):
+            return ()
+        res: list[str] = []
+        seen: set[str] = set()
+        for entry in val:
+            if len(res) >= max_items:
+                break
+            s = _clean_str(entry, 80)
+            if s and s.lower() not in seen:
+                seen.add(s.lower())
+                res.append(s)
+        return tuple(res)
+
+    for item in raw_list:
+        if len(out) >= MAX_PLAYLIST_ACTIONS:
+            break
+        if not isinstance(item, dict):
+            continue
+        action = str(item.get("action") or item.get("kind") or "").strip().lower()
+        if action not in VALID_PLAYLIST_ACTIONS:
+            continue
+        name = _clean_str(item.get("name"), 80)
+        target = _clean_str(item.get("target_playlist") or item.get("targetPlaylist") or item.get("target"), 80)
+        new_name = _clean_str(item.get("new_name") or item.get("newName"), 80)
+        pod_qs = _clean_list(item.get("podcast_queries") or item.get("podcastQueries"), 5)
+        stream_qs = _clean_list(item.get("streaming_queries") or item.get("streamingQueries"), 5)
+        titles = _clean_list(item.get("item_titles") or item.get("itemTitles"), 10)
+        raw_order = str(item.get("order") or "").strip().lower()
+        order = raw_order if raw_order in VALID_PLAYLIST_ORDERS else ""
+
+        if action == "create" and not name:
+            continue
+        if action == "rename" and not (target and new_name):
+            continue
+        if action == "delete" and not target:
+            continue
+        if action == "add_items" and not (target and (pod_qs or stream_qs)):
+            continue
+        if action == "remove_items" and not (target and titles):
+            continue
+        if action == "reorder" and not (target and order):
+            continue
+
+        label = {
+            "create": f'Create "{name}"',
+            "rename": f'Rename "{target}" → "{new_name}"',
+            "delete": f'Delete "{target}"',
+            "add_items": f'Add to "{target}"',
+            "remove_items": f'Remove from "{target}"',
+            "reorder": f'Sort "{target}" ({order.replace("_", " ")})',
+        }[action]
+        out.append(
+            PlaylistAction(
+                action=action,
+                label=label[:64],
+                name=name,
+                target_playlist=target,
+                new_name=new_name,
+                podcast_queries=pod_qs,
+                streaming_queries=stream_qs,
+                item_titles=titles,
+                order=order,
+            )
+        )
+    return tuple(out)
+
+
 def parse_ai_response(raw: str) -> RadioAiAnswer:
     """Parse AI response into plain display text + strictly validated safe action intents.
 
@@ -1103,6 +1245,7 @@ def parse_ai_response(raw: str) -> RadioAiAnswer:
 
     topic_searches: tuple[TopicSearchAction, ...] = ()
     station_filters: tuple[StationFilterAction, ...] = ()
+    playlist_actions: tuple[PlaylistAction, ...] = ()
 
     matches = list(_FENCED_BLOCK_RE.finditer(text))
     action_match = None
@@ -1120,7 +1263,10 @@ def parse_ai_response(raw: str) -> RadioAiAnswer:
         except (ValueError, RecursionError):
             continue
         if isinstance(parsed, dict) and (
-            "topic_searches" in parsed or "station_filters" in parsed
+            "topic_searches" in parsed
+            or "station_filters" in parsed
+            or "playlist_actions" in parsed
+            or "playlistActions" in parsed
         ):
             action_match = m
             action_payload = parsed
@@ -1129,6 +1275,9 @@ def parse_ai_response(raw: str) -> RadioAiAnswer:
     if action_match is not None and action_payload is not None:
         topic_searches = _parse_topic_searches(action_payload.get("topic_searches"))
         station_filters = _parse_station_filters(action_payload.get("station_filters"))
+        playlist_actions = _parse_playlist_actions(
+            action_payload.get("playlist_actions") or action_payload.get("playlistActions")
+        )
         before = text[: action_match.start()].rstrip()
         after = text[action_match.end() :].lstrip()
         display = f"{before}\n\n{after}".strip() if (before and after) else (before or after)
@@ -1147,6 +1296,7 @@ def parse_ai_response(raw: str) -> RadioAiAnswer:
         text=display,
         topic_searches=topic_searches,
         station_filters=station_filters,
+        playlist_actions=playlist_actions,
     )
 
 

@@ -13,11 +13,13 @@ from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 
 from radio.categories import normalize_search_text
 from radio.i18n import _
+from radio.playlists import AudioPlaylist, AudioPlaylistStore
 from radio.station import RadioStation
 from radio.stores import HistoryEntry, SongLogEntry
 from radio.topic_search import AudioContribution, format_duration, is_safe_https_url
 
 from .input_guard import guard_text_field
+from .playlists_panel import PlaylistsPanel
 from .station_menu import StationMenuActions, attach_station_menu
 
 
@@ -62,6 +64,16 @@ class FavoritesPanel(Gtk.Box):
         on_open_contribution_website: Callable[[str], None] | None = None,
         on_hide: Callable[[], None] | None = None,
         show_queue_tab: bool = True,
+        playlists_store: AudioPlaylistStore | None = None,
+        on_play_playlist: Callable[[str], None] | None = None,
+        on_play_playlist_entry: Callable[[str, str], None] | None = None,
+        on_play_playlist_prev: Callable[[], None] | None = None,
+        on_play_playlist_next: Callable[[], None] | None = None,
+        on_send_spotify_queue: Callable[[str], None] | None = None,
+        is_spotify_connected: Callable[[], bool] | None = None,
+        on_playlists_changed: Callable[[], None] | None = None,
+        on_toast: Callable[[str], None] | None = None,
+        on_ask_ai_playlists: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.add_css_class("erm-sidebar")
@@ -117,6 +129,15 @@ class FavoritesPanel(Gtk.Box):
         self._fav_tab_btn.connect("clicked", lambda _b: self._set_tab("favorites"))
         seg.append(self._fav_tab_btn)
 
+        self._playlists_tab_btn = Gtk.Button(label=_("Playlists"))
+        self._playlists_tab_btn.add_css_class("erm-seg-btn")
+        self._playlists_tab_btn.set_hexpand(True)
+        self._playlists_tab_btn.set_focus_on_click(False)
+        self._playlists_tab_btn.set_visible(playlists_store is not None)
+        self._playlists_tab_btn.connect("clicked", lambda _b: self._set_tab("playlists"))
+        seg.append(self._playlists_tab_btn)
+        self._playlists_store = playlists_store
+
         self._recent_tab_btn = Gtk.Button(label=_("Recent"))
         self._recent_tab_btn.add_css_class("erm-seg-btn")
         self._recent_tab_btn.set_hexpand(True)
@@ -139,7 +160,7 @@ class FavoritesPanel(Gtk.Box):
         self._queue_tab_btn.connect("clicked", lambda _b: self._set_tab("queue"))
         seg.append(self._queue_tab_btn)
         self._show_queue_tab = bool(show_queue_tab)
-        for tab_btn in (self._fav_tab_btn, self._recent_tab_btn, self._songs_tab_btn, self._queue_tab_btn):
+        for tab_btn in (self._fav_tab_btn, self._playlists_tab_btn, self._recent_tab_btn, self._songs_tab_btn, self._queue_tab_btn):
             # a narrow column shortens the tab names ("Favo…") instead of widening the window
             tab_lbl = tab_btn.get_child()
             if isinstance(tab_lbl, Gtk.Label):
@@ -251,7 +272,37 @@ class FavoritesPanel(Gtk.Box):
         self._list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self._list_box.set_margin_bottom(8)
         scroller.set_child(self._list_box)
+        self._list_scroller = scroller
         self.append(scroller)
+
+        self._playlists_panel: PlaylistsPanel | None = None
+        if playlists_store is not None:
+            panel = PlaylistsPanel(
+                store=playlists_store,
+                on_play_playlist=on_play_playlist or (lambda _pid: None),
+                on_play_entry=on_play_playlist_entry or (lambda _pid, _eid: None),
+                on_play_prev=on_play_playlist_prev or (lambda: None),
+                on_play_next=on_play_playlist_next or (lambda: None),
+                on_send_spotify_queue=on_send_spotify_queue,
+                is_spotify_connected=is_spotify_connected,
+                on_changed=on_playlists_changed,
+                on_toast=on_toast,
+                on_ask_ai=on_ask_ai_playlists,
+            )
+            panel.set_visible(False)
+            self._playlists_panel = panel
+            self.append(panel)
+
+    def set_playlists(
+        self,
+        playlists: list[AudioPlaylist],
+        active_playlist_id: str | None = None,
+        active_entry_id: str | None = None,
+    ) -> None:
+        if self._playlists_panel is not None:
+            self._playlists_panel.set_playlists(playlists, active_playlist_id, active_entry_id)
+        if self._tab == "playlists":
+            self._sync_header_controls()
 
     def _build_favorites_io_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
@@ -294,6 +345,7 @@ class FavoritesPanel(Gtk.Box):
         self._tab = tab
         for name, btn in (
             ("favorites", self._fav_tab_btn),
+            ("playlists", self._playlists_tab_btn),
             ("recent", self._recent_tab_btn),
             ("songs", self._songs_tab_btn),
             ("queue", self._queue_tab_btn),
@@ -303,12 +355,24 @@ class FavoritesPanel(Gtk.Box):
             else:
                 btn.remove_css_class("active")
         self._search.set_visible(tab == "favorites")
+        is_pl = tab == "playlists" and self._playlists_panel is not None
+        self._list_scroller.set_visible(not is_pl)
+        if self._playlists_panel is not None:
+            self._playlists_panel.set_visible(is_pl)
         self._sync_header_controls()
         self._rebuild_groups_bar()
-        self._rebuild()
+        if not is_pl:
+            self._rebuild()
 
     def _sync_header_controls(self) -> None:
-        if self._tab == "favorites":
+        if self._tab == "playlists":
+            cnt = len(self._playlists_store.playlists) if self._playlists_store is not None else 0
+            self._count_lbl.set_text(_("{0} playlists").format(cnt))
+            self._add_btn.set_visible(False)
+            self._fav_io_btn.set_visible(False)
+            self._export_songs_btn.set_visible(False)
+            self._clear_btn.set_visible(False)
+        elif self._tab == "favorites":
             self._count_lbl.set_text(_("{0} favorites").format(len(self._favorites)))
             self._add_btn.set_visible(self._on_add_custom is not None)
             self._fav_io_btn.set_visible(True)

@@ -1,14 +1,20 @@
 # Audio Atlas
 
-![Audio Atlas: 3D Earth Atlas, compact Widget Player, inline schedules and podcasts](preview.png)
+![Audio Atlas: 3D Earth Atlas, colorful Widget Player skins, mixed Playlists, Spotify & Apple Podcasts](preview.png)
 
-**World Radio, On-Demand Topic & Podcast Search, Programme Guides & Ask AI on an interactive 3D Earth Atlas** — formerly *Earth Radio Map*, companion Omarchy shell plugin to **Maprisma Audio Atlas** (pure Python + QML for effortless Omarchy plugin installation). Now includes a **compact Widget Player** with inline schedule controls, podcast favorites & resume, expandable RSS episodes, and smooth reduced-motion-safe animations.
+**World Radio, Colorful Widget Player Skins, Mixed Audio Playlists, Spotify & Apple Podcasts, Ask AI Curation, Programme Guides & On-Demand Search on an interactive 3D Earth Atlas** — formerly *Earth Radio Map*, companion Omarchy shell plugin to **Maprisma Audio Atlas** (pure Python + QML for effortless Omarchy plugin installation).
 
 Explore thousands of live internet radio stations across the planet on both an **animated 3D Earth Atlas** and **interactive OpenStreetMap continent tabs** with smooth scroll-zooming, country borders, switchable map skins, 205 station programme guides, background scheduled starts, and on-demand podcast & topic search.
 
 ## Features
 
-- **Compact Widget Player (`v0.9.0`)**: Sleek single-column day-to-day player reachable from the navigation rail (**Widget player**), CLI flags (`--widget`, `--full`, `--view widget|small|full`), or **Settings › Window & Interface → Default view** (`Full app` / `Widget player` / `Small view`). Dynamically lowers the minimum window size (`340×420`) while active.
+- **Colorful Widget Player, Mixed Playlists, Spotify/Apple Podcasts & Ask AI (`v0.10.0`)**:
+  - **Colorful Animated Widget Player & Separate Look**: 10 animated Cairo backgrounds (`Pop Bubbles`, `Synthwave Grid`, `Aurora`, `Mesh`, `CRT Wave`, `Rain`, `Vinyl Waves`, `Starfield Warp`, `Prism Bars`, `None`), 7 vivid palettes (`Rainbow Pop`, `Neon Pop`, `Sunset`, `Ocean`, `Cotton Candy`, `Cyber Lime`, `Theme`), plus independent **Player skin** and **Player corners** (`Follow`, `Pill` 22px, `Rounded`, `Slight`, `Square`) settings that stay strictly reduced-motion safe.
+  - **Unified Mixed Audio Playlists**: Private `0600` atomic `playlists.json` store combining RSS podcast episodes, Spotify tracks/episodes, Apple Music, and Amazon Music links with reordering, sorting, auto-advance on local EOF, cross-provider deduplication (`streaming:<provider>:<kind>:<id>`), **Send to Spotify Queue**, and a **Playlists** filter chip right inside Widget Player.
+  - **Spotify Podcast Episodes & Queue**: Added `user-read-playback-position` scope, saved episodes, expandable show episodes, `additional_types=track,episode` now-playing parsing, and `+Q` / `+PL` buttons.
+  - **Apple Podcasts (Zero-Login RSS)**: Resolve public `podcasts.apple.com` show or episode links into validated HTTPS RSS feeds via iTunes Lookup (auto-subscribes and shows the resolved podcast directly, with a web fallback when no public RSS feed exists).
+  - **Ask AI › Playlists**: Strict opt-in privacy consent (`include_private_playlists`), URL-free validated actions (`create`, `rename`, `delete`, `add_items`, `remove_items`, `reorder`), deterministic local labels, exact-title matching, 1-click Apply/Undo, and an **Ask AI** shortcut inside the Playlists panel.
+- **Compact Widget Player (`v0.9.0`)**: Sleek single-column day-to-day player reachable from the navigation rail (**Widget player**), CLI flags (`--widget`, `--full`, `--view widget|small|full`), or **Settings › Window & Interface → Default view** (`Full app` / `Widget player` / `Small view`). Dynamically lowers the minimum window size (`300×110`) while active.
   - **Now Playing hero card**: pulsing live status dot, animated 4-bar equalizer, smooth title and Play/Pause/Spinner crossfades, scroll-wheel volume (`±5%`, unmuting when scrolling up), drag-safe podcast seek bar, Stop enabled while paused, sleep timer chip (click to cancel), click-to-copy track title, and station/podcast favorite toggle. Respects `gtk-enable-animations` and pauses all tick callbacks when idle, paused, unrealized, or hidden.
   - **Inline schedule indication**: header alarm pill (`HH:MM`, paused, or timer-unavailable indicator), next-schedule strip with countdown and `+N` badge, collapsible inline drawer (enable/disable switches, **Pause all / Resume**, **Add**, **Manage**), and per-station upcoming schedule badges on station rows.
   - **Podcast favorites, resume & inline episodes**: **Continue listening** section with progress bars and remaining time, favorite & subscribed shows persisted privately in `$XDG_CONFIG_HOME/omarchy/earth-radio-map/podcasts.json` (mode `0600`, atomic writes — `favorites.json` stays unchanged), active show highlight & equalizer, loading spinner, dismissible feed error banner, and expandable inline RSS episode drawers with **Up Next** queue toggle. All podcast requests go through `radio.net.fetch` (HTTPS-only, pinned public IPs, 2 MiB cap), XML feeds block `<!DOCTYPE`/`<!ENTITY>` via `parse_safe_xml`, remote cover images are never fetched, and all GTK labels use plain text (`set_use_markup(False)`).
@@ -294,6 +300,16 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
     Translation Models** (never in the background): searches `huggingface.co` for GGUF models, optionally asks
     your selected AI helper via `plugin_ai.py` to recommend a model, or asks your local Ollama server
     (`127.0.0.1:11434`) to pull a chosen model tag (Ollama performs the downstream model download itself).
+  - **Optional Music Streaming** (`radio/streaming.py`, only when configured by the user; never sent Ask AI prompts):
+    Spotify PKCE (`accounts.spotify.com`, `api.spotify.com`, temporary loopback listener on
+    `127.0.0.1:8888/callback` with ephemeral fallback, 5 s per-socket timeout, CSRF `state` check) and Apple Music
+    (`api.music.apple.com`). Authenticated requests refuse 3xx redirects, enforce a wall-clock deadline and a 2 MiB
+    response cap; credentials and favorites persist in `0600` private files (`streaming_auth.json`,
+    `streaming_favorites.json`). Amazon Music links are validated against an explicit `music.amazon.*` host allowlist
+    and opened in the browser. A one-shot private `relaunch_state.json` (`0600`) carries podcast position and
+    sleep/stop timer deadlines across Full ↔ Widget relaunch and is deleted immediately on startup.
+  - External media discovery (`MprisBridge` via `gdbus`) uses argv lists with no shell, a 64 KiB `bounded_output`
+    cap, and discards stdout/stderr on transport calls.
 - **Signals and the singleton** (`earth-radio-map-toggle`): `SIGUSR1` only to a process that is this user's,
   whose `/proc/<pid>/exe` is the toggle's own Python, whose script argument resolves to this plugin's own
   `earth_radio_app.py` and whose start time matches the record. Requests are passed as a NUL-separated private

@@ -66,6 +66,10 @@ class SettingsPage(Gtk.Box):
         on_sync_maprisma: Callable[[], None] | None = None,
         on_refresh_ai_helpers: Callable[[], None] | None = None,
         guides_section: Gtk.Widget | None = None,
+        streaming_auth: Any = None,
+        on_spotify_connect: Callable[[str], None] | None = None,
+        on_spotify_disconnect: Callable[[], None] | None = None,
+        on_apple_tokens_saved: Callable[[str, str], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.set_vexpand(True)
@@ -79,6 +83,10 @@ class SettingsPage(Gtk.Box):
         self._on_change = on_change
         self._on_refresh_catalog = on_refresh_catalog
         self._on_refresh_ai_helpers = on_refresh_ai_helpers
+        self._streaming_auth = streaming_auth
+        self._on_spotify_connect = on_spotify_connect
+        self._on_spotify_disconnect = on_spotify_disconnect
+        self._on_apple_tokens_saved = on_apple_tokens_saved
         self._ready = False
         self._compact = False
         self._selected_category = "window"
@@ -128,6 +136,7 @@ class SettingsPage(Gtk.Box):
             ("window", _("Window & Interface")),
             ("map", _("Map & 3D Atlas")),
             ("radio", _("Radio & Guides")),
+            ("music", _("Music Services")),
             ("ai", _("AI & Models")),
         ]
 
@@ -180,37 +189,52 @@ class SettingsPage(Gtk.Box):
         self._stack.set_vhomogeneous(False)
         self._stack.set_hhomogeneous(False)
 
-        # Category 1: Window & Interface
+        # Category 1: App & Player
         page_win = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        card_win = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        card_win.add_css_class("erm-card")
-        card_win.append(self._heading(_("Window & Interface")))
+        card_app = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_app.add_css_class("erm-card")
+        card_app.append(self._heading(_("App")))
 
         lang_ids = ["auto"] + [c for c, _n in SUPPORTED_LANGUAGES]
         lang_labels = [_("System ({0})").format(language_name(system_language()))] + [
             n for _c, n in SUPPORTED_LANGUAGES
         ]
         self._lang_dd = self._dropdown(lang_ids, lang_labels, settings.get("language", "auto"), "language")
-        card_win.append(self._row(_("Language"), self._lang_dd, _("Interface language (restarts window)")))
+        card_app.append(self._row(_("Language"), self._lang_dd, _("Interface language (restarts window)")))
 
         app_ids = ["system", "dark", "light"]
         app_labels = [_("Follow the desktop"), _("Dark"), _("Light")]
         self._app_dd = self._dropdown(app_ids, app_labels, settings.get("appearance", "system"), "appearance")
-        card_win.append(self._row(_("Appearance"), self._app_dd, _("Color scheme")))
+        card_app.append(self._row(_("Appearance"), self._app_dd, _("Color scheme")))
+
+        app_skin_ids = ["native", "synthwave", "cozy", "terminal", "disco", "zen"]
+        app_skin_labels = [_("Native"), _("Synthwave"), _("Cozy"), _("Terminal"), _("Disco"), _("Zen")]
+        self._app_skin_dd = self._dropdown(
+            app_skin_ids,
+            app_skin_labels,
+            settings.get("app_skin", "native"),
+            "app_skin",
+        )
+        card_app.append(self._row(_("App skin"), self._app_skin_dd, _("Per-app color skin overriding the desktop theme")))
 
         cor_ids = ["windows", "rounded", "slight", "square"]
         cor_labels = [_("Follow the desktop"), _("Rounded"), _("Slightly rounded"), _("Square")]
         self._cor_dd = self._dropdown(cor_ids, cor_labels, settings.get("corners", "windows"), "corners")
-        card_win.append(self._row(_("Corners"), self._cor_dd, _("Button and panel corner rounding")))
+        card_app.append(self._row(_("Corners"), self._cor_dd, _("Button and panel corner rounding")))
 
         self._shot_sw = self._switch(bool(settings.get("screenshots", True)), "screenshots")
-        card_win.append(
+        card_app.append(
             self._row(
                 _("F12 screenshots"),
                 self._shot_sw,
                 _("Save screenshots of the window to ~/Pictures/Earth Radio Map"),
             )
         )
+        page_win.append(card_app)
+
+        card_player = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_player.add_css_class("erm-card")
+        card_player.append(self._heading(_("Player")))
 
         dv_ids = ["full", "widget", "small"]
         dv_labels = [_("Full app"), _("Widget player"), _("Small view")]
@@ -218,7 +242,7 @@ class SettingsPage(Gtk.Box):
         if dv_initial not in dv_ids:
             dv_initial = "small" if bool(settings.get("start_small_view", False)) else "full"
         self._default_view_dd = self._dropdown(dv_ids, dv_labels, dv_initial, "default_view")
-        card_win.append(
+        card_player.append(
             self._row(
                 _("Default view"),
                 self._default_view_dd,
@@ -227,29 +251,146 @@ class SettingsPage(Gtk.Box):
         )
 
         self._small_view_sw = self._switch(bool(settings.get("start_small_view", False)), "start_small_view")
-        card_win.append(
+        card_player.append(
             self._row(
                 _("Start in small view"),
                 self._small_view_sw,
                 _("Open as a compact mini-player without the map, view tabs, or genre bar"),
             )
         )
+        self._widget_anim_sw = self._switch(bool(settings.get("widget_animations", True)), "widget_animations")
+        card_player.append(
+            self._row(
+                _("Widget animations"),
+                self._widget_anim_sw,
+                _("Enable subtle pulse, equalizer, and transition animations in the Widget player"),
+            )
+        )
+
+        wskin_ids = ["follow", "native", "synthwave", "cozy", "terminal", "disco", "zen"]
+        wskin_labels = [
+            _("Follow app skin"),
+            _("Native"),
+            _("Synthwave"),
+            _("Cozy"),
+            _("Terminal"),
+            _("Disco"),
+            _("Zen"),
+        ]
+        self._widget_skin_dd = self._dropdown(
+            wskin_ids,
+            wskin_labels,
+            str(settings.get("widget_skin", "follow")),
+            "widget_skin",
+        )
+        card_player.append(
+            self._row(
+                _("Player skin"),
+                self._widget_skin_dd,
+                _("Choose a separate colorful skin for the Widget player and mini-player"),
+            )
+        )
+
+        wcor_ids = ["follow", "pill", "rounded", "slight", "square"]
+        wcor_labels = [
+            _("Follow app corners"),
+            _("Extra rounded"),
+            _("Rounded"),
+            _("Slightly rounded"),
+            _("Square"),
+        ]
+        self._widget_cor_dd = self._dropdown(
+            wcor_ids,
+            wcor_labels,
+            str(settings.get("widget_corners", "follow")),
+            "widget_corners",
+        )
+        card_player.append(
+            self._row(
+                _("Player corners"),
+                self._widget_cor_dd,
+                _("Choose separate corner rounding for the Widget player and mini-player"),
+            )
+        )
+
+        wbg_ids = [
+            "none",
+            "aurora",
+            "mesh",
+            "synthwave_grid",
+            "crt_wave",
+            "rain",
+            "vinyl_waves",
+            "confetti_bubbles",
+            "starfield_warp",
+            "prism_bars",
+        ]
+        wbg_labels = [
+            _("None"),
+            _("Aurora"),
+            _("Mesh"),
+            _("Synthwave grid"),
+            _("CRT wave"),
+            _("Rain"),
+            _("Vinyl waves"),
+            _("Pop Bubbles"),
+            _("Cosmic Stars"),
+            _("Party Equalizer"),
+        ]
+        self._widget_bg_dd = self._dropdown(
+            wbg_ids,
+            wbg_labels,
+            str(settings.get("widget_background", "none")),
+            "widget_background",
+        )
+        card_player.append(
+            self._row(
+                _("Widget background"),
+                self._widget_bg_dd,
+                _("Colorful animated background behind the Widget player"),
+            )
+        )
+
+        wbc_ids = ["rainbow", "neon_pop", "sunset", "ocean", "candy", "cyber", "theme"]
+        wbc_labels = [
+            _("Rainbow Pop"),
+            _("Neon Pop"),
+            _("Sunset Glow"),
+            _("Ocean Wave"),
+            _("Cotton Candy"),
+            _("Cyber Lime"),
+            _("Follow theme"),
+        ]
+        self._widget_bg_color_dd = self._dropdown(
+            wbc_ids,
+            wbc_labels,
+            str(settings.get("widget_background_color", "rainbow")),
+            "widget_background_color",
+        )
+        card_player.append(
+            self._row(
+                _("Background colors"),
+                self._widget_bg_color_dd,
+                _("Pick a fun color palette for the animated player background"),
+            )
+        )
+        page_win.append(card_player)
+        self._stack.add_named(page_win, "window")
+
+        # Category 2: Main Map
+        page_map = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card_map = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_map.add_css_class("erm-card")
+        card_map.append(self._heading(_("Main Map")))
+
         self._hide_map_sw = self._switch(bool(settings.get("hide_map", False)), "hide_map")
-        card_win.append(
+        card_map.append(
             self._row(
                 _("Hide map column"),
                 self._hide_map_sw,
                 _("Hide the center map and 3D globe column and show Favorites and Stations side by side"),
             )
         )
-        page_win.append(card_win)
-        self._stack.add_named(page_win, "window")
-
-        # Category 2: Map & 3D Atlas
-        page_map = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        card_map = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        card_map.add_css_class("erm-card")
-        card_map.append(self._heading(_("Map & 3D Atlas")))
 
         self._skin_ids = ["auto"] + [s.id for s in MAP_SKINS]
         skin_labels = [_("Automatic (follows theme)")] + [_(s.label_key) for s in MAP_SKINS]
@@ -289,7 +430,7 @@ class SettingsPage(Gtk.Box):
         page_radio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         card_dir = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card_dir.add_css_class("erm-card")
-        card_dir.append(self._heading(_("Radio Directory")))
+        card_dir.append(self._heading(_("Radio")))
 
         dir_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self._catalog_lbl = Gtk.Label(label="")
@@ -594,6 +735,135 @@ class SettingsPage(Gtk.Box):
         self._rebuild_trans_model_chips()
         page_ai.append(card_models)
         self._stack.add_named(page_ai, "ai")
+
+        # Category: Music Services (Spotify PKCE, Apple Music, Amazon Music, MPRIS)
+        page_music = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        sp_data = streaming_auth.get_spotify() if streaming_auth is not None else {}
+        am_data = streaming_auth.get_apple_music() if streaming_auth is not None else {}
+
+        card_sp = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_sp.add_css_class("erm-card")
+        card_sp.append(self._heading("Spotify (PKCE)"))
+
+        self._sp_client_entry = Gtk.Entry()
+        self._sp_client_entry.set_placeholder_text(_("Spotify Client ID"))
+        self._sp_client_entry.set_text(str(sp_data.get("client_id") or ""))
+        self._sp_client_entry.set_hexpand(True)
+        guard_text_field(self._sp_client_entry)
+        card_sp.append(
+            self._row(
+                _("Client ID"),
+                self._sp_client_entry,
+                _("Personal Tier requires Spotify Premium. Redirect URI: http://127.0.0.1:8888/callback"),
+            )
+        )
+
+        sp_btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._sp_status_lbl = Gtk.Label(
+            label=_("Connected") if (sp_data.get("access_token") or sp_data.get("refresh_token")) else _("Not connected")
+        )
+        self._sp_status_lbl.add_css_class("erm-station-meta")
+        self._sp_status_lbl.set_xalign(0.0)
+        self._sp_status_lbl.set_hexpand(True)
+        sp_btn_row.append(self._sp_status_lbl)
+
+        self._sp_connect_btn = Gtk.Button(label=_("Connect Spotify (PKCE)"))
+        self._sp_connect_btn.add_css_class("erm-btn")
+        self._sp_connect_btn.connect(
+            "clicked",
+            lambda _b: self._on_spotify_connect(self._sp_client_entry.get_text().strip())
+            if self._on_spotify_connect is not None
+            else None,
+        )
+        sp_btn_row.append(self._sp_connect_btn)
+
+        self._sp_disconnect_btn = Gtk.Button(label=_("Disconnect"))
+        self._sp_disconnect_btn.add_css_class("erm-btn")
+        self._sp_disconnect_btn.set_visible(bool(sp_data.get("access_token") or sp_data.get("refresh_token")))
+        self._sp_disconnect_btn.connect(
+            "clicked",
+            lambda _b: self._on_spotify_disconnect() if self._on_spotify_disconnect is not None else None,
+        )
+        sp_btn_row.append(self._sp_disconnect_btn)
+        card_sp.append(sp_btn_row)
+        page_music.append(card_sp)
+
+        card_am = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_am.add_css_class("erm-card")
+        card_am.append(self._heading("Apple Music"))
+
+        self._am_dev_entry = Gtk.Entry()
+        self._am_dev_entry.set_visibility(False)
+        self._am_dev_entry.set_placeholder_text(_("Developer Token (JWT)"))
+        self._am_dev_entry.set_text(str(am_data.get("developer_token") or ""))
+        self._am_dev_entry.set_hexpand(True)
+        guard_text_field(self._am_dev_entry, max_length=2048)
+        card_am.append(self._row(_("Developer Token"), self._am_dev_entry, _("Optional advanced setup: Apple MusicKit Developer JWT (ES256)")))
+
+        self._am_user_entry = Gtk.Entry()
+        self._am_user_entry.set_visibility(False)
+        self._am_user_entry.set_placeholder_text(_("Music User Token"))
+        self._am_user_entry.set_text(str(am_data.get("user_token") or ""))
+        self._am_user_entry.set_hexpand(True)
+        guard_text_field(self._am_user_entry, max_length=2048)
+        card_am.append(self._row(_("User Token"), self._am_user_entry, _("Optional Apple Music User Token for library playlists")))
+
+        am_btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._am_status_lbl = Gtk.Label(
+            label=_("Configured") if am_data.get("developer_token") else _("Not configured")
+        )
+        self._am_status_lbl.add_css_class("erm-station-meta")
+        self._am_status_lbl.set_xalign(0.0)
+        self._am_status_lbl.set_hexpand(True)
+        am_btn_row.append(self._am_status_lbl)
+
+        am_save_btn = Gtk.Button(label=_("Save Tokens"))
+        am_save_btn.add_css_class("erm-btn")
+        am_save_btn.connect(
+            "clicked",
+            lambda _b: self._on_apple_tokens_saved(
+                self._am_dev_entry.get_text().strip(),
+                self._am_user_entry.get_text().strip(),
+            )
+            if self._on_apple_tokens_saved is not None
+            else None,
+        )
+        am_btn_row.append(am_save_btn)
+
+        am_clear_btn = Gtk.Button(label=_("Clear"))
+        am_clear_btn.add_css_class("erm-btn")
+        am_clear_btn.connect("clicked", self._on_clear_apple_tokens)
+        am_btn_row.append(am_clear_btn)
+        card_am.append(am_btn_row)
+        page_music.append(card_am)
+
+        card_amz = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card_amz.add_css_class("erm-card")
+        card_amz.append(self._heading("Amazon Music"))
+        amz_info = Gtk.Label(
+            label=_("Paste https://music.amazon.* links in the Music view to save Favorites and create Schedules.")
+        )
+        amz_info.add_css_class("erm-station-meta")
+        amz_info.set_wrap(True)
+        amz_info.set_xalign(0.0)
+        card_amz.append(amz_info)
+        page_music.append(card_amz)
+
+        card_mpris = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_mpris.add_css_class("erm-card")
+        card_mpris.append(self._heading("MPRIS"))
+        self._mpris_sw = self._switch(bool(settings.get("mpris_bridge", True)), "mpris_bridge")
+        card_mpris.append(
+            self._row(
+                _("MPRIS media bridge"),
+                self._mpris_sw,
+                _("Show and control active Spotify, Apple Music, or Amazon Music desktop/browser playback"),
+            )
+        )
+        page_music.append(card_mpris)
+
+        self._stack.add_named(page_music, "music")
 
         self._content_scroll.set_child(self._stack)
         body.append(self._content_scroll)
@@ -1211,6 +1481,27 @@ class SettingsPage(Gtk.Box):
         sw.set_active(active)
         sw.connect("notify::active", lambda s, _p: self._emit(key, bool(s.get_active())))
         return sw
+
+    def _on_clear_apple_tokens(self, _btn: Gtk.Button) -> None:
+        self._am_dev_entry.set_text("")
+        self._am_user_entry.set_text("")
+        if self._on_apple_tokens_saved is not None:
+            self._on_apple_tokens_saved("", "")
+        self._am_status_lbl.set_text(_("Not configured"))
+
+    def refresh_streaming_status(
+        self,
+        *,
+        spotify_connected: bool,
+        spotify_client_id: str | None = None,
+        apple_configured: bool | None = None,
+    ) -> None:
+        self._sp_status_lbl.set_text(_("Connected") if spotify_connected else _("Not connected"))
+        self._sp_disconnect_btn.set_visible(spotify_connected)
+        if spotify_client_id is not None and spotify_client_id != self._sp_client_entry.get_text().strip():
+            self._sp_client_entry.set_text(spotify_client_id)
+        if apple_configured is not None:
+            self._am_status_lbl.set_text(_("Configured") if apple_configured else _("Not configured"))
 
     def _emit(self, key: str, value: Any) -> None:
         if self._ready:

@@ -12,9 +12,35 @@ from .paths import atomic_write_json, config_dir, read_json_file
 from .station import RadioStation, finite_float, is_safe_stream_url, sanitize_text
 from .topic_search import AudioContribution
 
+VALID_APP_SKINS = ("native", "synthwave", "cozy", "terminal", "disco", "zen")
+VALID_WIDGET_SKINS = ("follow",) + VALID_APP_SKINS
+VALID_WIDGET_CORNERS = ("follow", "pill", "rounded", "slight", "square")
+VALID_WIDGET_BACKGROUNDS = (
+    "none",
+    "aurora",
+    "mesh",
+    "synthwave_grid",
+    "crt_wave",
+    "rain",
+    "vinyl_waves",
+    "confetti_bubbles",
+    "starfield_warp",
+    "prism_bars",
+)
+VALID_WIDGET_BG_COLORS = (
+    "rainbow",
+    "neon_pop",
+    "sunset",
+    "ocean",
+    "candy",
+    "cyber",
+    "theme",
+)
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "language": "auto",
     "appearance": "system",     # system | dark | light
+    "app_skin": "native",       # native | synthwave | cozy | terminal | disco | zen
     "corners": "windows",       # windows | slight | rounded | square
     "skin": "auto",             # auto | dark | osm | light | satellite | hybrid | terrain
     "show_borders": True,
@@ -30,6 +56,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hide_map": False,
     "screenshots": True,
     "window_size": [1260, 780],
+    "widget_size": [380, 520],
+    "widget_animations": True,
+    "widget_background": "none",
+    "widget_background_color": "rainbow",
+    "widget_skin": "follow",
+    "widget_corners": "follow",
     # Side column widths in pixels; 0 = default (each column a third of the window)
     "left_width": 0,
     "right_width": 0,
@@ -42,6 +74,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_typed_only": False,
     # Programme dialog: a "Start at this time" start stops when the programme ends
     "programme_stop_at_end": False,
+    # Music streaming MPRIS bridge
+    "mpris_bridge": True,
 }
 
 COLUMN_WIDTH_KEYS = ("left_width", "right_width")
@@ -64,6 +98,21 @@ class SettingsStore:
                 if key == "default_view":
                     if isinstance(val, str) and val in ("full", "widget", "small"):
                         merged[key] = val
+                elif key == "app_skin":
+                    if isinstance(val, str) and val in VALID_APP_SKINS:
+                        merged[key] = val
+                elif key == "widget_skin":
+                    if isinstance(val, str) and val in VALID_WIDGET_SKINS:
+                        merged[key] = val
+                elif key == "widget_corners":
+                    if isinstance(val, str) and val in VALID_WIDGET_CORNERS:
+                        merged[key] = val
+                elif key == "widget_background":
+                    if isinstance(val, str) and val in VALID_WIDGET_BACKGROUNDS:
+                        merged[key] = val
+                elif key == "widget_background_color":
+                    if isinstance(val, str) and val in VALID_WIDGET_BG_COLORS:
+                        merged[key] = val
                 elif key == "skin":
                     if isinstance(val, str) and (val == "auto" or val in VALID_SKIN_IDS):
                         merged[key] = val
@@ -72,8 +121,11 @@ class SettingsStore:
                     if vol is not None:
                         merged[key] = max(0, min(100, int(vol)))
                 elif key == "window_size":
-                    if isinstance(val, list) and len(val) == 2 and all(isinstance(n, int) for n in val):
+                    if isinstance(val, list) and len(val) == 2 and all(isinstance(n, int) and not isinstance(n, bool) for n in val):
                         merged[key] = [max(560, min(3840, val[0])), max(420, min(2160, val[1]))]
+                elif key == "widget_size":
+                    if isinstance(val, list) and len(val) == 2 and all(isinstance(n, int) and not isinstance(n, bool) for n in val):
+                        merged[key] = [max(300, min(3840, val[0])), max(110, min(2160, val[1]))]
                 elif key in COLUMN_WIDTH_KEYS:
                     if isinstance(val, int) and not isinstance(val, bool):
                         merged[key] = max(0, min(3840, val))
@@ -91,6 +143,8 @@ class SettingsStore:
                 elif isinstance(default, str):
                     if isinstance(val, str):
                         merged[key] = val
+            if raw.get("default_view") is None and raw.get("start_small_view") is True:
+                merged["default_view"] = "small"
         self._data = merged
         return dict(self._data)
 

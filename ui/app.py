@@ -26,6 +26,7 @@ from radio.ask_ai import (
     AskError,
     AskRunner,
     NOT_APPROVED_ERROR,
+    PlaylistAction,
     RadioAiAnswer,
     StationFilterAction,
     TopicSearchAction,
@@ -46,7 +47,14 @@ from radio.i18n import _, current_language, set_language
 from radio.map_skins import MAP_SKINS, MapSkin, skin_from_id
 from radio.mpris import MprisService
 from radio.mpv_player import MpvPlayer, PlaybackSnapshot
-from radio.podcasts import PodcastClient, PodcastShow, PodcastStore, podcast_progress_key
+from radio.playlists import AudioPlaylist, AudioPlaylistEntry, AudioPlaylistStore
+from radio.podcasts import (
+    PodcastClient,
+    PodcastShow,
+    PodcastStore,
+    parse_apple_podcast_url,
+    podcast_progress_key,
+)
 from radio import programme_ai
 from radio.programme import ProgrammeService
 from radio.playlist_io import (
@@ -76,6 +84,17 @@ from radio.schedules import (
 )
 from radio.seed_stations import build_seed_stations
 from radio.station import RadioStation, is_safe_stream_url
+from radio.streaming import (
+    AmazonMusicHelper,
+    AppleMusicClient,
+    MprisBridge,
+    SpotifyClient,
+    StreamingAuthStore,
+    StreamingFavoritesStore,
+    StreamingItem,
+    search_configured_streaming,
+    streaming_placeholder_station,
+)
 from radio.stores import (
     FavoritesStore,
     HistoryStore,
@@ -94,6 +113,7 @@ from radio.topic_search import (
 )
 
 from .ask_ai_view import AskAiView
+from .playlists_panel import show_add_to_playlist_dialog
 from .earth_globe import EarthGlobeWidget
 from .favorites_panel import MIN_WIDTH as FAVORITES_MIN_WIDTH
 from .favorites_panel import FavoritesPanel
@@ -106,16 +126,18 @@ from .programme_dialog import STOP_AT_END_KEY, ProgrammeDialog, run_guarded
 from .schedule_editor import ScheduleEditor
 from .schedule_page import SchedulePage
 from .settings_page import SETTINGS_COMPACT_WIDTH, SettingsPage
+from .streaming_view import StreamingView
 from .responsive import WidthWatcher, make_scroll_strip
 from .station_drawer import MIN_WIDTH as DRAWER_MIN_WIDTH
 from .station_drawer import StationDrawer
 from .station_menu import StationMenuActions, build_station_popover
-from .theme import ThemeManager
+from .theme import APP_SKINS, ThemeManager
 from .topic_search_view import TopicSearchView
 from .up_next_panel import UpNextPanel
 from .widget_player_view import WidgetPlayerView
 
 APP_ID = "org.omarchy.earthradiomap"
+WIDGET_APP_ID = "org.omarchy.earthradiomap.Widget"
 CENTER_MIN_WIDTH = 240  # the map never gets narrower than this when columns are restored
 NOW_BAR_COMPACT_WIDTH = 1000  # below this window width the player bar shows icons instead of labels
 SCHEDULE_TICK_SEC = 15      # in-process schedule check (a timer that fires while the app runs is dropped)
@@ -123,13 +145,71 @@ SCHEDULED_RETRIES = 3       # stream start retries after resume (network may sti
 SCHEDULED_RETRY_SEC = 5
 
 
+def _explicit_default_view(store: SettingsStore) -> str | None:
+    """Return the persisted default_view only when explicitly written in settings.json."""
+    from radio.paths import read_json_file
+
+    raw = read_json_file(store._path)
+    if isinstance(raw, dict):
+        val = raw.get("default_view")
+        if isinstance(val, str) and val.strip().lower() in ("full", "widget", "small"):
+            return val.strip().lower()
+    return None
+
+
+def resolve_app_id(
+    initial_args: list[str] | None = None,
+    settings_store: SettingsStore | None = None,
+) -> tuple[str, bool]:
+    """Return (application_id, is_floating_mode) from CLI flags and view settings."""
+    args = list(initial_args or [])
+    if "--full" in args:
+        return APP_ID, False
+    if "--widget" in args:
+        return WIDGET_APP_ID, True
+    if "--view" in args:
+        idx = args.index("--view")
+        if idx + 1 < len(args):
+            v = args[idx + 1].strip().lower()
+            if v in ("widget", "small"):
+                return WIDGET_APP_ID, True
+        return APP_ID, False
+    store = settings_store if settings_store is not None else SettingsStore()
+    explicit = _explicit_default_view(store)
+    if explicit is not None:
+        return (WIDGET_APP_ID, True) if explicit in ("widget", "small") else (APP_ID, False)
+    if bool(store.get("start_small_view", False)):
+        return WIDGET_APP_ID, True
+    return APP_ID, False
+
+
+def _starts_as_widget_view(
+    initial_args: list[str] | None = None,
+    settings_store: SettingsStore | None = None,
+) -> bool:
+    """Return True when the initial UI should be the Widget Player (not Small/Full)."""
+    args = list(initial_args or [])
+    if "--full" in args:
+        return False
+    if "--widget" in args:
+        return True
+    if "--view" in args:
+        idx = args.index("--view")
+        return idx + 1 < len(args) and args[idx + 1].strip().lower() == "widget"
+    store = settings_store if settings_store is not None else SettingsStore()
+    return str(store.get("default_view") or "full").strip().lower() == "widget"
+
+
 class EarthRadioApp(Gtk.Application):
     def __init__(self, initial_args: list[str] | None = None) -> None:
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
         self._initial_args = list(initial_args or [])
-        self._window: Gtk.ApplicationWindow | None = None
-
         self.settings_store = SettingsStore()
+        app_id, _start_floating = resolve_app_id(self._initial_args, self.settings_store)
+        self._app_id = app_id
+        self._start_widget = _starts_as_widget_view(self._initial_args, self.settings_store)
+        GLib.set_prgname(app_id)
+        super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
+        self._window: Gtk.ApplicationWindow | None = None
         set_language(self.settings_store.get("language", "auto"))
 
         self.favorites_store = FavoritesStore()
@@ -137,6 +217,10 @@ class EarthRadioApp(Gtk.Application):
         self.song_log_store = SongLogStore()
         self.last_station_store = LastStationStore()
         self.topic_queue_store = TopicQueueStore()
+        self.playlists_store = AudioPlaylistStore()
+        self.playlists_store.load()
+        self._active_playlist_id: str | None = None
+        self._active_playlist_entry_id: str | None = None
         self.podcast_store = PodcastStore()
         self.podcast_client = PodcastClient()
         self._last_saved_pod_key: str = ""
@@ -152,6 +236,13 @@ class EarthRadioApp(Gtk.Application):
         self._podcast_search_gen: int = 0
         self._podcast_feed_gen: int = 0
         self.schedule_store = ScheduleStore(on_saved=lambda _doc: GLib.idle_add(self._on_schedules_changed))
+        self.streaming_auth_store = StreamingAuthStore()
+        self.streaming_favorites_store = StreamingFavoritesStore()
+        self.spotify_client = SpotifyClient(self.streaming_auth_store)
+        self.apple_music_client = AppleMusicClient(self.streaming_auth_store)
+        self.mpris_bridge = MprisBridge()
+        self._streaming_now: dict[str, Any] | None = None
+        self._mpris_poll_id: int = 0
         self._timer_sync = TimerSync(exec_path=installed_exec_path())
         self.catalog_client = RadioBrowserClient()
         self.topic_aggregator = TopicSearchAggregator()
@@ -165,6 +256,7 @@ class EarthRadioApp(Gtk.Application):
         self.theme = ThemeManager(
             appearance=self.settings_store.get("appearance", "system"),
             corners_mode=self.settings_store.get("corners", "windows"),
+            app_skin=self.settings_store.get("app_skin", "native"),
         )
         self.tile_fetcher = TileFetcher(on_tile_ready=self._on_tile_ready_bg)
         self.player = MpvPlayer(
@@ -186,12 +278,12 @@ class EarthRadioApp(Gtk.Application):
         self._failed_uuids: set[str] = set()
 
         self._active_view_id: str = self.settings_store.get("last_view", "atlas")
-        valid_views = {v.id for v in VIEW_TABS} | {"topics", "library"}
+        valid_views = {v.id for v in VIEW_TABS} | {"topics", "library", "music"}
         if self.settings_store.get("ai_enabled") is True:
             valid_views.add("ask_ai")
         if self._active_view_id not in valid_views:
             self._active_view_id = "atlas"
-        self._last_map_view_id: str = self._active_view_id if self._active_view_id not in ("topics", "ask_ai", "library") else "atlas"
+        self._last_map_view_id: str = self._active_view_id if self._active_view_id not in ("topics", "ask_ai", "library", "music") else "atlas"
         self._last_2d_view_id: str = self._last_map_view_id if self._last_map_view_id != "atlas" else "world"
         self._right_panel_mode: str = "stations" if bool(self.settings_store.get("drawer_open", False)) else ""
         self._preview_station: RadioStation | None = None
@@ -213,13 +305,14 @@ class EarthRadioApp(Gtk.Application):
         self._selected_cluster: StationCluster | None = None
         self._settings_open: bool = False   # any side page (settings or schedule) is open
         self._page: str = "explore"          # explore | settings | schedule
-        default_view = str(self.settings_store.get("default_view") or "full")
-        if default_view == "widget":
+        explicit_default = _explicit_default_view(self.settings_store)
+        if self._start_widget:
             self._widget_view: bool = True
             self._small_view: bool = False
-        elif default_view == "small" or (
-            default_view == "full" and bool(self.settings_store.get("start_small_view", False))
-        ):
+        elif explicit_default is not None:
+            self._widget_view = False
+            self._small_view = explicit_default == "small"
+        elif bool(self.settings_store.get("start_small_view", False)):
             self._widget_view = False
             self._small_view = True
         else:
@@ -234,6 +327,8 @@ class EarthRadioApp(Gtk.Application):
         self._vol_save_timer_id: int = 0
         self._toast_timer_id: int = 0
         self._sleep_timer_id: int = 0
+        self._streaming_stop_id: int = 0
+        self._streaming_stop_end_epoch: int = 0
         self._sleep_remaining: int = 0
         self._sleep_pre_fade_vol: int | None = None
         self._scan_timer_id: int = 0
@@ -298,6 +393,7 @@ class EarthRadioApp(Gtk.Application):
         self._now_bar: NowPlayingBar | None = None
         self._settings_page: SettingsPage | None = None
         self._schedule_page: SchedulePage | None = None
+        self._streaming_view: StreamingView | None = None
         self._clock_wrap: Gtk.Overlay | None = None
         self._clock_btn: Gtk.Button | None = None
         self._clock_badge: Gtk.Label | None = None
@@ -425,6 +521,16 @@ class EarthRadioApp(Gtk.Application):
     def _on_sigusr1(self) -> bool:
         words = pidfile.take_request()
         if words:
+            if "--toggle" in words:
+                if self._window_visible:
+                    self._hide_window()
+                    return True
+                rest = [w for w in words if w != "--toggle"]
+                if rest:
+                    self._handle_args(rest, from_startup=False)
+                else:
+                    self._show_window()
+                return True
             self._handle_args(words, from_startup=False)
         else:
             if self._window_visible:
@@ -448,6 +554,8 @@ class EarthRadioApp(Gtk.Application):
             return True
         if "--resume" in args and self._last_snapshot.station is not None:
             self._play_station(self._last_snapshot.station)
+        if from_startup:
+            GLib.idle_add(lambda: (self._consume_relaunch_state(), False)[1])
         if "--toggle-play" in args:
             self._toggle_play_pause()
             return from_startup
@@ -488,12 +596,19 @@ class EarthRadioApp(Gtk.Application):
         win.set_title("Audio Atlas")
         win.set_decorated(False)
         win.add_css_class("erm-window")
-        w, h = self.settings_store.get("window_size", [1260, 780])
-        win.set_default_size(int(w), int(h))
         if self._widget_view:
-            win.set_size_request(340, 420)
+            w, h = self.settings_store.get("widget_size", [380, 520])
+            win.set_default_size(max(300, int(w)), max(110, int(h)))
+            win.set_size_request(300, 110)
+        elif self._small_view:
+            w, h = self.settings_store.get("widget_size", [380, 520])
+            win.set_default_size(max(320, int(w)), max(360, int(h)))
+            win.set_size_request(320, 360)
         else:
+            w, h = self.settings_store.get("window_size", [1260, 780])
+            win.set_default_size(int(w), int(h))
             win.set_size_request(640, 460)
+        win.connect("notify::default-height", lambda *_a: self._on_window_height_changed())
         win.connect("close-request", self._on_close_request)
         self._window = win
 
@@ -525,7 +640,7 @@ class EarthRadioApp(Gtk.Application):
         s_gear.add_css_class("erm-icon-btn")
         s_gear.set_focus_on_click(False)
         s_gear.set_tooltip_text(_("Settings"))
-        s_gear.connect("clicked", lambda _b: (self._toggle_small_view(), self._set_settings_open(True)))
+        s_gear.connect("clicked", lambda _b: self._set_settings_open(True))
         small_hdr.append(s_gear)
         self._small_header = small_hdr
         root.append(small_hdr)
@@ -573,6 +688,7 @@ class EarthRadioApp(Gtk.Application):
         nav_rail.append(make_nav("explore", "🌐", _("Explore"), self._open_explore))
         nav_rail.append(make_nav("library", "★", _("Library"), lambda: self._select_view("library")))
         nav_rail.append(make_nav("topics", "🎙", _("Topics"), lambda: self._select_view("topics")))
+        nav_rail.append(make_nav("music", "🎵", _("Music"), lambda: self._select_view("music")))
 
         # Scheduled starts button with live badge
         clock_wrap = Gtk.Overlay()
@@ -830,6 +946,16 @@ class EarthRadioApp(Gtk.Application):
             on_clear_queue=self._clear_queue,
             on_open_contribution_website=self._open_safe_https_url,
             show_queue_tab=False,
+            playlists_store=self.playlists_store,
+            on_play_playlist=self._play_playlist,
+            on_play_playlist_entry=self._play_playlist_entry,
+            on_play_playlist_prev=self._play_prev_in_playlist,
+            on_play_playlist_next=self._play_next_in_playlist,
+            on_send_spotify_queue=self._send_playlist_to_spotify_queue,
+            is_spotify_connected=self.spotify_client.is_connected,
+            on_playlists_changed=self._refresh_playlists_ui,
+            on_toast=lambda m: self._show_toast(m, 2500),
+            on_ask_ai_playlists=self._open_ask_ai_playlists,
         )
 
         # Center overlay + stack (every top-level workspace lives here so NowPlayingBar stays docked!)
@@ -895,6 +1021,13 @@ class EarthRadioApp(Gtk.Application):
             on_open_website=self._open_safe_https_url,
             on_cancel=self._cancel_topic_search,
             on_ask_ai=self._open_ask_ai_from_topics,
+            on_add_to_playlist=lambda c: show_add_to_playlist_dialog(
+                self._window,
+                self.playlists_store,
+                contribution=c,
+                on_changed=self._refresh_playlists_ui,
+                on_toast=lambda m: self._show_toast(m, 2500),
+            ),
         )
         main_stack.add_named(self._topic_view, "topics")
 
@@ -913,8 +1046,45 @@ class EarthRadioApp(Gtk.Application):
             on_apply_station_filter=self._apply_ai_station_filter,
             on_set_typed_only=lambda val: self._on_setting_changed("ai_typed_only", bool(val)),
             on_set_share_favorites=lambda val: self._on_setting_changed("ai_share_favorites", bool(val)),
+            on_play_streaming=self._play_streaming_item,
+            on_toggle_favorite_streaming=self._toggle_streaming_favorite,
+            on_schedule_streaming=self._schedule_streaming_item,
+            is_streaming_favorite=lambda it: self.streaming_favorites_store.is_favorite(it.provider, it.id),
+            on_apply_playlist_action=self._apply_ai_playlist_action,
+            on_add_streaming_to_playlist=lambda it: show_add_to_playlist_dialog(
+                self._window,
+                self.playlists_store,
+                streaming_item=it,
+                on_changed=self._refresh_playlists_ui,
+                on_toast=lambda m: self._show_toast(m, 2500),
+            ),
         )
         main_stack.add_named(self._ask_ai_view, "ask_ai")
+
+        # Music streaming view
+        self._streaming_view = StreamingView(
+            favorites_store=self.streaming_favorites_store,
+            spotify_client=self.spotify_client,
+            apple_client=self.apple_music_client,
+            on_play_item=self._play_streaming_item,
+            on_schedule_item=self._schedule_streaming_item,
+            on_favorites_changed=self._on_streaming_favorites_changed,
+            on_mpris_prev=self._mpris_prev,
+            on_mpris_play_pause=self._mpris_play_pause,
+            on_mpris_next=self._mpris_next,
+            on_mpris_refresh=self._poll_mpris_async,
+            on_open_settings=self._open_music_settings,
+            on_add_to_playlist=lambda it: show_add_to_playlist_dialog(
+                self._window,
+                self.playlists_store,
+                streaming_item=it,
+                on_changed=self._refresh_playlists_ui,
+                on_toast=lambda m: self._show_toast(m, 2500),
+            ),
+            on_add_spotify_queue=self._add_spotify_item_to_queue,
+            on_open_apple_podcast_url=self._resolve_and_open_apple_podcast_url,
+        )
+        main_stack.add_named(self._streaming_view, "music")
 
         # Settings page
         self._settings_page = SettingsPage(
@@ -925,6 +1095,10 @@ class EarthRadioApp(Gtk.Application):
             on_sync_maprisma=self._sync_from_maprisma,
             on_refresh_ai_helpers=self._refresh_ai_helpers_async,
             guides_section=self._build_guides_section(),
+            streaming_auth=self.streaming_auth_store,
+            on_spotify_connect=self._on_spotify_connect,
+            on_spotify_disconnect=self._on_spotify_disconnect,
+            on_apple_tokens_saved=self._on_apple_tokens_saved,
         )
         main_stack.add_named(self._settings_page, "settings")
 
@@ -1037,9 +1211,31 @@ class EarthRadioApp(Gtk.Application):
             on_set_schedule_enabled=self._set_schedule_enabled,
             on_set_schedules_paused=self._set_schedules_paused,
             on_dismiss_podcast_error=self._clear_podcast_feed_error,
+            on_snap_size=self._snap_widget_size,
+            on_play_streaming=self._play_streaming_item,
+            on_streaming_play_pause=self._mpris_play_pause,
+            on_streaming_prev=self._mpris_prev,
+            on_streaming_next=self._mpris_next,
+            on_play_playlist=self._play_playlist,
+            on_add_to_playlist=lambda c: show_add_to_playlist_dialog(
+                self._window,
+                self.playlists_store,
+                contribution=c,
+                on_changed=self._refresh_playlists_ui,
+                on_toast=lambda m: self._show_toast(m, 2500),
+            ),
+            animations_enabled=bool(self.settings_store.get("widget_animations", True)),
+            background_style=str(self.settings_store.get("widget_background", "none")),
+            background_color=str(self.settings_store.get("widget_background_color", "rainbow")),
+            bg_color=self.theme.colors.get("background", "#161924"),
+            fg_color=self.theme.colors.get("foreground", "#e5eaf5"),
         )
+        if self._widget_view:
+            _wh = int(self.settings_store.get("widget_size", [380, 520])[1])
+            self._widget_view_ctrl.set_viewport_height(_wh)
         self._widget_view_ctrl.set_visible(False)
         root.append(self._widget_view_ctrl)
+        self._refresh_playlists_ui()
 
         # Undo bar for Clear Queue (sits right above NowPlayingBar)
         q_undo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1112,6 +1308,7 @@ class EarthRadioApp(Gtk.Application):
         self._apply_skin_to_views()
         self._select_view(self._active_view_id, animate=False, keep_small=True)
         self._apply_layout_mode()
+
         self._select_category("all")
         self._refresh_favorites_ui()
         self._refresh_history_ui()
@@ -1394,6 +1591,7 @@ class EarthRadioApp(Gtk.Application):
         self._window.set_visible(True)
         self._window.present()
         self._sync_view_tickers()
+        self._sync_mpris_polling()
         if self._deferred_loads:
             self._deferred_loads = False
             self._load_catalog_async(force_refresh=False)
@@ -1401,14 +1599,65 @@ class EarthRadioApp(Gtk.Application):
         if self._page == "schedule":
             self._refresh_schedule_ui()
 
-    def _hide_window(self) -> None:
+    def _save_window_geometry(self) -> None:
         if self._window is None:
             return
         w, h = self._window.get_width(), self._window.get_height()
-        if w >= 560 and h >= 420:
-            self.settings_store.set("window_size", [w, h])
+        if self._widget_view:
+            if w >= 300 and h >= 110:
+                self.settings_store.set("widget_size", [w, h])
+        elif self._small_view:
+            if w >= 320 and h >= 360:
+                self.settings_store.set("widget_size", [w, h])
+        elif not self._return_to_widget_after_overlay:
+            if w >= 560 and h >= 420:
+                self.settings_store.set("window_size", [w, h])
+
+    def _on_window_height_changed(self) -> None:
+        if not self._widget_view or self._window is None or self._widget_view_ctrl is None:
+            return
+        h = int(self._window.get_height() or self._window.get_default_size()[1])
+        if h > 0:
+            self._widget_view_ctrl.set_viewport_height(h)
+
+    def _snap_widget_size(self, w: int, h: int) -> None:
+        if self._widget_view_ctrl is not None:
+            self._widget_view_ctrl.set_viewport_height(int(h))
+        if self._window is not None:
+            self._window.set_default_size(int(w), int(h))
+        self.settings_store.set("widget_size", [int(w), int(h)])
+
+    def _sync_mpris_polling(self) -> None:
+        want = bool(
+            self._window_visible
+            and (self._widget_view or self._active_view_id == "music")
+            and (bool(self.settings_store.get("mpris_bridge", True)) or self.spotify_client.is_connected())
+        )
+        if want and self._mpris_poll_id == 0:
+            self._poll_mpris_async()
+            self._mpris_poll_id = GLib.timeout_add_seconds(5, self._on_mpris_poll_tick)
+        elif not want and self._mpris_poll_id != 0:
+            GLib.source_remove(self._mpris_poll_id)
+            self._mpris_poll_id = 0
+
+    def _on_mpris_poll_tick(self) -> bool:
+        if not (
+            self._window_visible
+            and (self._widget_view or self._active_view_id == "music")
+            and (bool(self.settings_store.get("mpris_bridge", True)) or self.spotify_client.is_connected())
+        ):
+            self._mpris_poll_id = 0
+            return False
+        self._poll_mpris_async()
+        return True
+
+    def _hide_window(self) -> None:
+        if self._window is None:
+            return
+        self._save_window_geometry()
         self._window_visible = False
         self._sync_view_tickers()
+        self._sync_mpris_polling()
         self._window.set_visible(False)
 
     def _on_close_request(self, _win) -> bool:
@@ -1416,10 +1665,7 @@ class EarthRadioApp(Gtk.Application):
         return True
 
     def _quit_completely(self) -> None:
-        if self._window is not None:
-            w, h = self._window.get_width(), self._window.get_height()
-            if w >= 560 and h >= 420:
-                self.settings_store.set("window_size", [w, h])
+        self._save_window_geometry()
         if self._cols_save_id:
             GLib.source_remove(self._cols_save_id)
             self._save_column_widths()
@@ -1428,6 +1674,8 @@ class EarthRadioApp(Gtk.Application):
             self._queue_undo_timer_id = 0
         self._window_visible = False
         self._cancel_sleep_timer(restore_volume=False)
+        if hasattr(self, "_cancel_streaming_stop"):
+            self._cancel_streaming_stop()
         self._stop_scan_mode()
         self._flush_timer_sync()
         self._stop_schedule_watch()
@@ -1447,7 +1695,7 @@ class EarthRadioApp(Gtk.Application):
 
     def _is_non_geo_view(self, view_id: str | None = None) -> bool:
         vid = self._active_view_id if view_id is None else view_id
-        return vid in ("library", "topics", "ask_ai")
+        return vid in ("library", "topics", "ask_ai", "music")
 
     def _sync_view_tickers(self) -> None:
         if self._globe is None or self._osm_map is None:
@@ -1508,6 +1756,7 @@ class EarthRadioApp(Gtk.Application):
             self.settings_store.set("drawer_open", False)
         self._apply_layout_mode()
 
+
     def _open_queue_panel(self) -> None:
         if self._small_view:
             self._set_small_tab("queue" if self._small_tab != "queue" else "favorites")
@@ -1530,6 +1779,7 @@ class EarthRadioApp(Gtk.Application):
         self._small_show_stations = tab == "stations"
         self._apply_layout_mode()
 
+
     def _select_view(
         self,
         view_id: str,
@@ -1542,6 +1792,10 @@ class EarthRadioApp(Gtk.Application):
             self._page = "explore"
             self._settings_open = False
         if not keep_small and self._small_view and (self._is_non_geo_view(view_id) or not keep_settings):
+            if self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                extra = ["--tab", view_id] if self._is_non_geo_view(view_id) else None
+                self._relaunch_for_view_mode("full", extra_args=extra)
+                return
             self._small_view = False
 
         self._dismiss_preview_card()
@@ -1553,8 +1807,13 @@ class EarthRadioApp(Gtk.Application):
             self._selected_cluster = None
             if view_id == "ask_ai":
                 self._sync_ai_context()
+            elif view_id == "music":
+                self._sync_mpris_polling()
+                if self._streaming_view is not None:
+                    self._streaming_view.refresh_all()
             self.settings_store.set("last_view", view_id)
             self._apply_layout_mode()
+
             return
 
         view = view_from_id(view_id)
@@ -1582,6 +1841,7 @@ class EarthRadioApp(Gtk.Application):
 
         self.settings_store.set("last_view", view.id)
         self._apply_layout_mode()
+
         self._update_attribution()
         self._update_zoom_pill()
         self._apply_filters()
@@ -1622,6 +1882,8 @@ class EarthRadioApp(Gtk.Application):
                 accent=accent,
                 green=self.theme.green,
                 red=self.theme.colors.get("red", "#e06c75"),
+                bg=self.theme.colors.get("background", "#161924"),
+                fg=self.theme.colors.get("foreground", "#e5eaf5"),
             )
         if self._now_bar is not None:
             self._now_bar.set_equalizer_color(self.theme.green)
@@ -1752,7 +2014,7 @@ class EarthRadioApp(Gtk.Application):
             active_nav = "settings"
         elif self._page == "schedule":
             active_nav = "schedule"
-        elif self._active_view_id in ("library", "topics", "ask_ai"):
+        elif self._active_view_id in ("library", "topics", "ask_ai", "music"):
             active_nav = self._active_view_id
         for nav_id, (btn, _icon, _lbl) in self._nav_buttons.items():
             if nav_id == active_nav:
@@ -2209,6 +2471,7 @@ class EarthRadioApp(Gtk.Application):
             self._right_panel_mode = "stations"
             self.settings_store.set("drawer_open", True)
             self._apply_layout_mode()
+
         self._apply_filters()
 
     def _on_search_submit(self, entry: Gtk.SearchEntry) -> None:
@@ -2301,6 +2564,7 @@ class EarthRadioApp(Gtk.Application):
             self._right_panel_mode = "stations"
             self.settings_store.set("drawer_open", True)
             self._apply_layout_mode()
+
         self._refresh_drawer()
         self._refresh_widget_view()
 
@@ -2378,16 +2642,23 @@ class EarthRadioApp(Gtk.Application):
             self._toggle_play_pause()
 
     def _set_sleep_timer(self, minutes: int) -> None:
-        self._cancel_sleep_timer(restore_volume=True)
-        self._sched_autostop = False   # the user's own sleep timer replaces a schedule's "stop after"
         if minutes <= 0:
+            self._cancel_sleep_timer(restore_volume=True)
+            self._sched_autostop = False   # the user's own sleep timer replaces a schedule's "stop after"
             self._show_toast(_("Sleep timer off"))
             return
-        self._sleep_remaining = minutes * 60
+        self._set_sleep_timer_seconds(minutes * 60, announce=True)
+
+    def _set_sleep_timer_seconds(self, seconds: int, *, announce: bool = False) -> None:
+        self._cancel_sleep_timer(restore_volume=True)
+        self._sched_autostop = False   # the user's own sleep timer replaces a schedule's "stop after"
+        secs = max(1, int(seconds))
+        self._sleep_remaining = secs
         if self._now_bar is not None:
             self._now_bar.set_sleep_remaining(self._sleep_remaining)
         self._sleep_timer_id = GLib.timeout_add_seconds(1, self._on_sleep_tick)
-        self._show_toast(_("Sleep timer set for {0} min").format(minutes))
+        if announce:
+            self._show_toast(_("Sleep timer set for {0} min").format(max(1, (secs + 59) // 60)))
 
     def _cancel_sleep_timer(self, *, restore_volume: bool) -> None:
         if self._sleep_timer_id:
@@ -2465,6 +2736,8 @@ class EarthRadioApp(Gtk.Application):
         return True
 
     def _play_station(self, station: RadioStation, *, scheduled: bool = False) -> None:
+        self._active_playlist_id = None
+        self._active_playlist_entry_id = None
         self._cancel_quit_when_idle()
         if not scheduled:
             self._cancel_scheduled_play()   # a station the user picks ends a schedule's watch and auto-stop
@@ -2488,7 +2761,12 @@ class EarthRadioApp(Gtk.Application):
         ):
             self._focus_station(station)
 
-    def _play_contribution(self, contribution: AudioContribution) -> None:
+    def _play_contribution(
+        self,
+        contribution: AudioContribution,
+        *,
+        start_at_sec: float = 0.0,
+    ) -> None:
         self._stop_scan_mode()
         self._cancel_scheduled_play()
         active_c = self._last_snapshot.contribution
@@ -2499,7 +2777,10 @@ class EarthRadioApp(Gtk.Application):
             if self._last_snapshot.status == "paused":
                 self.player.resume()
                 return
-        self.player.play_contribution(contribution)
+        if start_at_sec > 0:
+            self.player.play_contribution(contribution, start_sec=float(start_at_sec))
+        else:
+            self.player.play_contribution(contribution)
 
     def _seek_to(self, seconds: float) -> None:
         self.player.seek(seconds)
@@ -2522,6 +2803,25 @@ class EarthRadioApp(Gtk.Application):
             and self._last_snapshot.contribution.id == finished.id
             and self._last_snapshot.status == "stopped"
         ):
+            if self._active_playlist_id and self._active_playlist_entry_id:
+                pl = self.playlists_store.by_id(self._active_playlist_id)
+                active_entry = (
+                    next((e for e in pl.items if e.id == self._active_playlist_entry_id), None)
+                    if pl is not None
+                    else None
+                )
+                if active_entry is not None and active_entry.contribution is not None and (
+                    active_entry.contribution.id == finished.id
+                    or podcast_progress_key(active_entry.contribution) == podcast_progress_key(finished)
+                ):
+                    nxt_entry = self.playlists_store.next_after(self._active_playlist_id, self._active_playlist_entry_id)
+                    if nxt_entry is not None:
+                        self._play_playlist_entry(self._active_playlist_id, nxt_entry.id)
+                        self._show_toast(_("Up next: {0}").format(nxt_entry.title[:48]))
+                    else:
+                        self._active_playlist_id = None
+                        self._active_playlist_entry_id = None
+                    return False
             nxt = self.topic_queue_store.next_after(finished.id)
             if nxt is not None:
                 self._play_contribution(nxt)
@@ -2706,6 +3006,8 @@ class EarthRadioApp(Gtk.Application):
             self._play_station(self.favorites_store.items[0])
         elif self.podcast_store.favorites:
             self._play_podcast_show(self.podcast_store.favorites[0])
+        elif self.streaming_favorites_store.items:
+            self._play_streaming_item(self.streaming_favorites_store.items[0])
         else:
             res = self.podcast_store.resumable_entries(1)
             if res:
@@ -2840,6 +3142,9 @@ class EarthRadioApp(Gtk.Application):
         q = text.strip()
         if not q:
             return
+        if parse_apple_podcast_url(q) is not None:
+            self._resolve_and_open_apple_podcast_url(q)
+            return
         self._widget_search_query = q
         self._widget_remote_search_gen += 1
         rgen = self._widget_remote_search_gen
@@ -2927,23 +3232,141 @@ class EarthRadioApp(Gtk.Application):
             schedule_book=doc,
             schedule_timer_failed=self._timer_failed,
             sleep_seconds_left=self._sleep_remaining,
+            streaming_now=self._streaming_now,
+            streaming_favorites=self.streaming_favorites_store.items,
         )
+
+    def _can_relaunch_view_mode(self) -> bool:
+        return bool(self.get_is_registered()) and Path(sys.argv[0]).name == "earth_radio_app.py"
+
+    def _save_relaunch_state(self) -> None:
+        """Persist one-shot playback & timer state across Full <-> Widget execv()."""
+        from radio.paths import atomic_write_json, config_dir
+        snap = self._last_snapshot
+        payload: dict[str, Any] = {}
+        if snap.is_on_demand and snap.contribution is not None and snap.is_active:
+            payload["contribution"] = snap.contribution.to_dict()
+            payload["position_sec"] = float(snap.position_sec or 0.0)
+        if self._sleep_remaining > 0:
+            payload["sleep_end_epoch"] = int(time.time()) + int(self._sleep_remaining)
+            payload["sched_autostop"] = bool(self._sched_autostop)
+        if self._streaming_stop_end_epoch > int(time.time()):
+            payload["streaming_stop_end_epoch"] = int(self._streaming_stop_end_epoch)
+        if payload:
+            try:
+                atomic_write_json(config_dir() / "relaunch_state.json", payload, mode=0o600)
+            except OSError:
+                pass
+
+    def _consume_relaunch_state(self) -> None:
+        """Restore and delete one-shot relaunch_state.json after startup."""
+        from radio.paths import config_dir, read_json_file
+        from radio.topic_search import AudioContribution
+        p = config_dir() / "relaunch_state.json"
+        if not p.exists():
+            return
+        data = read_json_file(p)
+        try:
+            p.unlink()
+        except OSError:
+            pass
+        if not isinstance(data, dict):
+            return
+        contrib_raw = data.get("contribution")
+        if isinstance(contrib_raw, dict):
+            try:
+                contrib = AudioContribution.from_dict(contrib_raw)
+                pos = float(data.get("position_sec") or 0.0)
+                if contrib is not None:
+                    self._play_contribution(contrib, start_at_sec=max(0.0, pos))
+            except Exception:
+                pass
+        end_epoch = int(data.get("sleep_end_epoch") or 0)
+        remaining = end_epoch - int(time.time())
+        if remaining > 0:
+            if data.get("sched_autostop"):
+                self._arm_scheduled_stop(remaining)
+            else:
+                self._set_sleep_timer_seconds(remaining, announce=False)
+        stream_end = int(data.get("streaming_stop_end_epoch") or 0)
+        rem_stream = stream_end - int(time.time())
+        if rem_stream > 0 and self.spotify_client.is_connected():
+            self._arm_streaming_stop(rem_stream)
+
+    def _relaunch_for_view_mode(self, mode: str, extra_args: list[str] | None = None) -> None:
+        signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+        self._save_window_geometry()
+        if self._cols_save_id:
+            GLib.source_remove(self._cols_save_id)
+            self._save_column_widths()
+        snap = self._last_snapshot
+        if snap.is_on_demand and snap.contribution is not None:
+            self.podcast_store.record_progress(
+                snap.contribution,
+                snap.position_sec,
+                duration_sec=snap.duration_sec,
+            )
+        was_active = snap.is_active
+        was_station = snap.station
+        if was_station is not None and not snap.is_on_demand:
+            self.last_station_store.save(was_station)
+        self._save_relaunch_state()
+        self._shutdown_ask_ai()
+        if self.mpris is not None:
+            self.mpris.dispose()
+        self.player.dispose()
+        self.tile_fetcher.shutdown()
+        flag = "--widget" if mode == "widget" else ("--view" if mode == "small" else "--full")
+        argv = [sys.executable, sys.argv[0], flag]
+        if mode == "small":
+            argv.append("small")
+        if extra_args:
+            argv.extend(extra_args)
+        if was_active and was_station is not None and not snap.is_on_demand:
+            argv.append("--resume")
+        os.execv(sys.executable, argv)
 
     def _apply_view_mode(self, mode: str) -> None:
         norm = (mode or "full").strip().lower()
+        want_floating = norm in ("widget", "small")
+        if want_floating != (self._app_id == WIDGET_APP_ID) and self._can_relaunch_view_mode():
+            self._relaunch_for_view_mode(norm if norm in ("widget", "small") else "full")
+            return
         self._return_to_widget_after_overlay = False
         self._page = "explore"
         self._settings_open = False
         if norm == "widget":
             self._widget_view = True
             self._small_view = False
+            if self._window is not None:
+                ws = self.settings_store.get("widget_size", [380, 520])
+                if isinstance(ws, list) and len(ws) == 2:
+                    self._window.set_default_size(max(300, int(ws[0])), max(110, int(ws[1])))
         elif norm == "small":
             self._widget_view = False
             self._small_view = True
+            if self._window is not None:
+                ws = self.settings_store.get("widget_size", [380, 520])
+                if isinstance(ws, list) and len(ws) == 2:
+                    self._window.set_default_size(max(320, int(ws[0])), max(360, int(ws[1])))
         else:
             self._widget_view = False
             self._small_view = False
         self._apply_layout_mode()
+        self._sync_effective_theme()
+
+    def _sync_effective_theme(self) -> None:
+        is_player = bool((self._widget_view or self._small_view) and not self._settings_open and self._page == "explore")
+        wskin = str(self.settings_store.get("widget_skin", "follow"))
+        askin = str(self.settings_store.get("app_skin", "native"))
+        eff_skin = wskin if (is_player and wskin != "follow") else askin
+        wcor = str(self.settings_store.get("widget_corners", "follow"))
+        acor = str(self.settings_store.get("corners", "windows"))
+        eff_cor = wcor if (is_player and wcor != "follow") else acor
+        self.theme.app_skin = eff_skin if eff_skin in APP_SKINS else "native"
+        self.theme.corners_mode = eff_cor
+        self.theme.apply(force=True)
+
 
     def _toggle_widget_view(self) -> None:
         self._apply_view_mode("full" if self._widget_view else "widget")
@@ -2991,6 +3414,9 @@ class EarthRadioApp(Gtk.Application):
             self._settings_open = False
             layout_changed = True
         if self._small_view:
+            if self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                self._relaunch_for_view_mode("full")
+                return
             self._small_view = False
             layout_changed = True
         if self._is_map_hidden():
@@ -3000,6 +3426,7 @@ class EarthRadioApp(Gtk.Application):
             self._select_view(self._last_map_view_id or "atlas", animate=False)
         elif layout_changed:
             self._apply_layout_mode()
+
         view = view_from_id(self._active_view_id)
         if view.is_globe and self._globe is not None:
             self._globe.fly_to(station.lat, station.lon, zoom=max(self._globe.camera.zoom, 2.4))
@@ -3017,10 +3444,14 @@ class EarthRadioApp(Gtk.Application):
     def _focus_active_station(self) -> None:
         if self._last_snapshot.station is not None:
             if self._small_view:
+                if self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                    self._relaunch_for_view_mode("full")
+                    return
                 self._small_view = False
             if self._is_map_hidden():
                 self.settings_store.set("hide_map", False)
             self._apply_layout_mode()
+
             self._focus_station(self._last_snapshot.station)
 
     def _open_station_website(self, station: RadioStation) -> None:
@@ -3466,7 +3897,7 @@ class EarthRadioApp(Gtk.Application):
                 self._search_timer_id = 0
             self._remote_searching = False
             if self._window is not None:
-                self._window.set_size_request(340, 420)
+                self._window.set_size_request(300, 110)
             if self._body_row is not None:
                 self._body_row.set_visible(False)
             if self._small_header is not None:
@@ -3475,12 +3906,20 @@ class EarthRadioApp(Gtk.Application):
                 self._now_bar.set_visible(False)
             if self._widget_view_ctrl is not None:
                 self._widget_view_ctrl.set_visible(True)
+                if self._window is not None:
+                    h = int(self._window.get_height() or self._window.get_default_size()[1] or 0)
+                    if h > 0:
+                        self._widget_view_ctrl.set_viewport_height(h)
             self._refresh_widget_view()
             self._sync_view_tickers()
+            self._sync_mpris_polling()
             return
 
         if self._window is not None:
-            self._window.set_size_request(640, 460)
+            if self._small_view:
+                self._window.set_size_request(320, 360)
+            else:
+                self._window.set_size_request(640, 460)
         if self._widget_view_ctrl is not None:
             self._widget_view_ctrl.set_visible(False)
         if self._body_row is not None:
@@ -3565,16 +4004,13 @@ class EarthRadioApp(Gtk.Application):
         self._sync_view_tickers()
 
     def _toggle_small_view(self) -> None:
-        self._small_view = not self._small_view
-        if self._small_view and self._page != "explore":
-            self._page = "explore"
-            self._settings_open = False
-        self._apply_layout_mode()
+        self._apply_view_mode("full" if self._small_view else "small")
 
     def _toggle_hide_map(self) -> None:
         next_val = not self._is_map_hidden()
         self.settings_store.set("hide_map", next_val)
         self._apply_layout_mode()
+
 
     def _toggle_favorites_panel(self) -> None:
         if self._small_view:
@@ -3862,7 +4298,7 @@ class EarthRadioApp(Gtk.Application):
     def _current_ai_context(self) -> dict[str, Any]:
         topic_q = self._topic_view.current_query().query if self._topic_view is not None else ""
         # Only include live station & recent-song metadata proven against the public catalog
-        return build_radio_context(
+        ctx = build_radio_context(
             self._last_snapshot,
             recent_songs=self.song_log_store.items[:6],
             current_topic_query=topic_q,
@@ -3870,6 +4306,9 @@ class EarthRadioApp(Gtk.Application):
             include_private_names=False,
             verified_stations=self._verified_public_stations(),
         )
+        # Never reuse programme-only favorites consent for playlists or streaming items.
+        ctx["include_private_playlists"] = False
+        return ctx
 
     def _sync_ai_context(self) -> None:
         if self._ask_ai_view is not None:
@@ -3890,6 +4329,166 @@ class EarthRadioApp(Gtk.Application):
         if self._ask_ai_view is not None:
             self._sync_ai_context()
             self._ask_ai_view.open_with("topics", prompt=current_query)
+
+    def _open_ask_ai_playlists(self) -> None:
+        if not self._ai_enabled_effective():
+            return
+        self._select_view("ask_ai")
+        if self._ask_ai_view is not None:
+            self._sync_ai_context()
+            self._ask_ai_view.open_with("playlists")
+
+    def _find_playlist_by_name(self, name: str):
+        norm = str(name or "").strip().lower()
+        if not norm:
+            return None
+        for pl in self.playlists_store.playlists:
+            if pl.name.strip().lower() == norm:
+                return pl
+        return None
+
+    def _apply_ai_playlist_action(
+        self,
+        action: PlaylistAction,
+        on_done: Callable[[bool, str], None] | None = None,
+    ) -> None:
+        def _finish(ok: bool, msg: str) -> None:
+            self._refresh_playlists_ui()
+            self._show_toast(msg, 3000)
+            if on_done is not None:
+                on_done(ok, msg)
+
+        if action.action == "rename":
+            pl = self._find_playlist_by_name(action.target_playlist)
+            if pl is None:
+                _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
+                return
+            ok = self.playlists_store.rename_playlist(pl.id, action.new_name)
+            _finish(ok, _('Renamed "{0}" to "{1}"').format(pl.name, action.new_name) if ok else _("Could not rename playlist."))
+            return
+
+        if action.action == "delete":
+            pl = self._find_playlist_by_name(action.target_playlist)
+            if pl is None:
+                _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
+                return
+            removed = self.playlists_store.delete_playlist(pl.id)
+            if removed is None:
+                _finish(False, _("Could not delete playlist."))
+                return
+            if self._active_playlist_id == pl.id:
+                self._active_playlist_id = None
+                self._active_playlist_entry_id = None
+            _finish(True, _('Deleted "{0}"').format(removed[1].name))
+            return
+
+        if action.action == "remove_items":
+            pl = self._find_playlist_by_name(action.target_playlist)
+            if pl is None:
+                _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
+                return
+            needles = {t.strip().lower() for t in action.item_titles if t.strip()}
+            kept = [e for e in pl.items if e.title.strip().lower() not in needles]
+            removed_cnt = len(pl.items) - len(kept)
+            if removed_cnt == 0:
+                _finish(False, _("No matching items found to remove."))
+                return
+            ok = self.playlists_store.replace_entries(pl.id, kept)
+            _finish(ok, _('Removed {0} items from "{1}"').format(removed_cnt, pl.name) if ok else _("Could not update playlist."))
+            return
+
+        if action.action == "reorder":
+            pl = self._find_playlist_by_name(action.target_playlist)
+            if pl is None:
+                _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
+                return
+            prev = self.playlists_store.sort_entries(pl.id, action.order)
+            if prev is None:
+                _finish(False, _("Playlist already has fewer than 2 items."))
+                return
+            _finish(True, _('Sorted "{0}"').format(pl.name))
+            return
+
+        # create / add_items: resolve queries off the GTK main thread
+        def _worker() -> tuple[list[AudioContribution], list[StreamingItem]]:
+            pods: list[AudioContribution] = []
+            streams: list[StreamingItem] = []
+            for q in action.podcast_queries:
+                if len(pods) >= 10:
+                    break
+                try:
+                    res = self.topic_aggregator.search(
+                        TopicSearchQuery(query=q, broadcaster="Podcasts", limit=2)
+                    )
+                    pods.extend(res.items[:2])
+                except Exception:
+                    continue
+            for q in action.streaming_queries:
+                if len(streams) >= 10:
+                    break
+                try:
+                    hits = search_configured_streaming(
+                        q,
+                        spotify_client=self.spotify_client if self.spotify_client.is_connected() else None,
+                        apple_client=self.apple_music_client if self.apple_music_client.is_configured() else None,
+                        favorites_store=self.streaming_favorites_store,
+                        limit=2,
+                    )
+                    streams.extend(hits[:2])
+                except Exception:
+                    continue
+            return pods, streams
+
+        def _done(result: Any, _err: BaseException | None) -> None:
+            pods, streams = result if isinstance(result, tuple) else ([], [])
+
+            def _apply() -> bool:
+                if action.action == "create":
+                    pl = self.playlists_store.create_playlist(action.name)
+                    if pl is None:
+                        _finish(False, _("Could not create playlist."))
+                        return False
+                    added = 0
+                    for ep in pods:
+                        if added >= 10:
+                            break
+                        if self.playlists_store.add_podcast_episode(pl.id, ep):
+                            added += 1
+                    for it in streams:
+                        if added >= 10:
+                            break
+                        if self.playlists_store.add_streaming_item(pl.id, it):
+                            added += 1
+                    msg = _('Created "{0}" ({1} items)').format(pl.name, added) if added > 0 else _('Created "{0}"').format(pl.name)
+                    _finish(True, msg)
+                    return False
+
+                pl = self._find_playlist_by_name(action.target_playlist)
+                if pl is None:
+                    pl = self.playlists_store.create_playlist(action.target_playlist)
+                if pl is None:
+                    _finish(False, _("Could not create playlist."))
+                    return False
+                added = 0
+                for ep in pods:
+                    if added >= 10:
+                        break
+                    if self.playlists_store.add_podcast_episode(pl.id, ep):
+                        added += 1
+                for it in streams:
+                    if added >= 10:
+                        break
+                    if self.playlists_store.add_streaming_item(pl.id, it):
+                        added += 1
+                _finish(
+                    added > 0,
+                    _('Added {0} items to "{1}"').format(added, pl.name) if added > 0 else _("No matching items found to add."),
+                )
+                return False
+
+            GLib.idle_add(_apply)
+
+        run_in_background(_worker, _done)
 
     def _on_ask_ai_dismiss_token_hint(self, forever: bool) -> None:
         if forever:
@@ -3938,8 +4537,8 @@ class EarthRadioApp(Gtk.Application):
         self._ask_ai_view.set_error(None)
         self._ask_ai_view.set_running(True)
 
-        def worker() -> RadioAiAnswer:
-            return ask_radio_ai(
+        def worker() -> tuple[RadioAiAnswer, list[StreamingItem]]:
+            ans = ask_radio_ai(
                 self._ask_runner,
                 helper_id=helper_id,
                 category=category,
@@ -3950,6 +4549,18 @@ class EarthRadioApp(Gtk.Application):
                 web=False,
                 typed_only=typed_only,
             )
+            # Never send Ask AI prompts to remote Spotify/Apple APIs without explicit consent;
+            # match local saved streaming favorites only when typed-only mode is off.
+            stream_hits: list[StreamingItem] = []
+            if not typed_only:
+                stream_hits = search_configured_streaming(
+                    prompt,
+                    spotify_client=None,
+                    apple_client=None,
+                    favorites_store=self.streaming_favorites_store,
+                    limit=8,
+                )
+            return ans, stream_hits
 
         def done(result: Any, error: BaseException | None) -> None:
             GLib.idle_add(self._on_ask_ai_done, gen, prompt, result, error)
@@ -4125,7 +4736,7 @@ class EarthRadioApp(Gtk.Application):
         self,
         gen: int,
         prompt: str,
-        result: RadioAiAnswer | None,
+        result: Any,
         error: BaseException | None,
     ) -> bool:
         self._ask_worker_thread = None
@@ -4142,8 +4753,14 @@ class EarthRadioApp(Gtk.Application):
                 return False
             self._ask_ai_view.set_error(msg, show_settings_link=isinstance(error, AskError))
             return False
-        if isinstance(result, RadioAiAnswer):
+        if isinstance(result, tuple) and len(result) == 2:
+            ans, stream_hits = result
+            if isinstance(ans, RadioAiAnswer):
+                self._ask_ai_view.set_answer(prompt, ans)
+            self._ask_ai_view.set_streaming_results(list(stream_hits or []))
+        elif isinstance(result, RadioAiAnswer):
             self._ask_ai_view.set_answer(prompt, result)
+            self._ask_ai_view.set_streaming_results([])
         return False
 
     def _shutdown_ask_ai(self) -> None:
@@ -4179,6 +4796,7 @@ class EarthRadioApp(Gtk.Application):
             self._right_panel_mode = "stations"
             self.settings_store.set("drawer_open", True)
             self._apply_layout_mode()
+
 
         self._active_category = category_from_id(action.category).id
         self._hd_only = bool(action.hd_only)
@@ -4462,6 +5080,46 @@ class EarthRadioApp(Gtk.Application):
                 GLib.idle_add(lambda: (self._quit_completely(), False)[1])
 
     def _fire_scheduled(self, entry: ScheduleEntry, stop_at: int) -> None:
+        if entry.streaming_uri:
+            self._cancel_quit_when_idle()
+            self._cancel_scheduled_play()
+            label = entry.streaming_title or entry.station.display_name
+            uri = entry.streaming_uri
+            prov = (entry.streaming_provider or "").strip().lower()
+            entry_id = entry.id
+            cold_run = bool(self._sched_cold and not self._window_ever_shown)
+            if self._last_snapshot.is_active:
+                self.player.stop()
+
+            def _worker() -> str:
+                return self._play_streaming_uri_outcome(uri, label, prov)
+
+            def _done(outcome: Any, err: BaseException | None) -> None:
+                def _ui() -> bool:
+                    out = str(outcome or "failed") if err is None else "failed"
+                    if out == "failed":
+                        try:
+                            self.schedule_store.mark_status(entry_id, "error")
+                        except Exception:
+                            pass
+                        self._notify_or_toast(_("Scheduled start failed: {0}").format(label))
+                        if cold_run and not self._window_ever_shown:
+                            self._sync_timer_now()
+                            self._quit_completely()
+                        return False
+                    self._notify_or_toast(_("Scheduled start: {0}").format(label))
+                    remaining = stop_at - int(time.time()) if stop_at > 0 else 0
+                    if out == "playing" and remaining > 0 and prov == "spotify" and self.spotify_client.is_connected():
+                        self._arm_streaming_stop(remaining, cold_run=cold_run)
+                    elif cold_run and not self._window_ever_shown:
+                        self._sync_timer_now()
+                        self._quit_completely()
+                    return False
+
+                GLib.idle_add(_ui)
+
+            run_in_background(_worker, _done)
+            return
         st = entry.station
         snap = self._last_snapshot
         self._cancel_quit_when_idle()
@@ -4496,11 +5154,41 @@ class EarthRadioApp(Gtk.Application):
         self._sleep_timer_id = GLib.timeout_add_seconds(1, self._on_sleep_tick)
         self._sched_autostop = True
 
+    def _cancel_streaming_stop(self) -> None:
+        if self._streaming_stop_id:
+            GLib.source_remove(self._streaming_stop_id)
+            self._streaming_stop_id = 0
+        self._streaming_stop_end_epoch = 0
+
+    def _arm_streaming_stop(self, seconds: int, *, cold_run: bool = False) -> None:
+        if hasattr(self, "_cancel_streaming_stop"):
+            self._cancel_streaming_stop()
+        secs = max(1, int(seconds))
+        self._streaming_stop_end_epoch = int(time.time()) + secs
+
+        def _stop_spotify() -> bool:
+            self._streaming_stop_id = 0
+            self._streaming_stop_end_epoch = 0
+            run_in_background(
+                lambda: self.spotify_client.pause(),
+                lambda _r, _e: GLib.idle_add(
+                    lambda: (
+                        self._quit_completely() if (cold_run and not self._window_ever_shown) else None,
+                        False,
+                    )[1]
+                ),
+            )
+            return False
+
+        self._streaming_stop_id = GLib.timeout_add_seconds(secs, _stop_spotify)
+
     def _cancel_scheduled_play(self) -> None:
         """The user picked, paused or stopped something: a schedule's retries and auto-stop end."""
         watch, self._sched_watch = self._sched_watch, None
         if watch is not None and watch.get("retry_id"):
             GLib.source_remove(watch["retry_id"])
+        if hasattr(self, "_cancel_streaming_stop"):
+            self._cancel_streaming_stop()
         if self._sched_autostop:
             self._sched_autostop = False
             self._cancel_sleep_timer(restore_volume=True)
@@ -4653,13 +5341,21 @@ class EarthRadioApp(Gtk.Application):
         next_page = page if page in ("settings", "schedule") else "explore"
         if next_page != "explore":
             if self._widget_view:
+                self._save_window_geometry()
                 self._return_to_widget_after_overlay = True
                 self._widget_view = False
             if self._small_view:
+                if self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                    self._relaunch_for_view_mode("full", extra_args=["--page", next_page])
+                    return
                 self._small_view = False
         elif self._page != "explore" and self._return_to_widget_after_overlay:
             self._widget_view = True
             self._return_to_widget_after_overlay = False
+            if self._window is not None:
+                ws = self.settings_store.get("widget_size", [380, 520])
+                if isinstance(ws, list) and len(ws) == 2:
+                    self._window.set_default_size(max(300, int(ws[0])), max(110, int(ws[1])))
         self._page = next_page
         self._settings_open = self._page != "explore"
         if self._page == "settings":
@@ -4668,11 +5364,14 @@ class EarthRadioApp(Gtk.Application):
             self._refresh_schedule_ui()
         self._apply_layout_mode()
 
+
     def _set_settings_open(self, opened: bool) -> None:
         self._set_page("settings" if opened else "explore")
+        self._sync_effective_theme()
 
     def _set_schedule_open(self, opened: bool) -> None:
         self._set_page("schedule" if opened else "explore")
+        self._sync_effective_theme()
 
     def _on_setting_changed(self, key: str, value: Any) -> None:
         if key == "ai_share_favorites":
@@ -4691,8 +5390,12 @@ class EarthRadioApp(Gtk.Application):
             self._reexec_for_language()
         elif key == "appearance":
             self.theme.set_appearance(str(value))
+        elif key == "app_skin":
+            self._sync_effective_theme()
         elif key == "corners":
-            self.theme.set_corners(str(value))
+            self._sync_effective_theme()
+        elif key in ("widget_skin", "widget_corners"):
+            self._sync_effective_theme()
         elif key == "skin":
             self._apply_skin_to_views()
         elif key == "show_borders":
@@ -4709,10 +5412,36 @@ class EarthRadioApp(Gtk.Application):
             self._refresh_toggle_buttons()
         elif key == "hide_map":
             self._apply_layout_mode()
+
         elif key == "start_small_view":
+            if value is True:
+                self.settings_store.set("default_view", "small")
+            elif str(self.settings_store.get("default_view", "full")) == "small":
+                self.settings_store.set("default_view", "full")
             self._refresh_toggle_buttons()
         elif key == "default_view":
+            self.settings_store.set("start_small_view", str(value) == "small")
             self._refresh_toggle_buttons()
+        elif key == "mpris_bridge":
+            if not bool(value):
+                self._streaming_now = None
+                if self._streaming_view is not None:
+                    self._streaming_view.set_active_playback(None)
+                if self._widget_view_ctrl is not None:
+                    self._widget_view_ctrl.set_streaming_state(
+                        streaming_now=None,
+                        streaming_favorites=self.streaming_favorites_store.items,
+                    )
+            self._sync_mpris_polling()
+        elif key == "widget_animations":
+            if self._widget_view_ctrl is not None:
+                self._widget_view_ctrl.set_animations_enabled(bool(value))
+        elif key == "widget_background":
+            if self._widget_view_ctrl is not None:
+                self._widget_view_ctrl.set_background_style(str(value))
+        elif key == "widget_background_color":
+            if self._widget_view_ctrl is not None:
+                self._widget_view_ctrl.set_background_color(str(value))
         elif key in ("ai_enabled", "ai_helper", "ai_token_hint", "ai_share_favorites", "ai_typed_only"):
             if key == "ai_token_hint" and value is True and self._ask_ai_view is not None:
                 self._ask_ai_view.reset_session_token_hint()
@@ -4721,10 +5450,7 @@ class EarthRadioApp(Gtk.Application):
 
     def _reexec_for_language(self) -> None:
         signal.signal(signal.SIGUSR1, signal.SIG_IGN)
-        if self._window is not None:
-            w, h = self._window.get_width(), self._window.get_height()
-            if w >= 560 and h >= 420:
-                self.settings_store.set("window_size", [w, h])
+        self._save_window_geometry()
         if self._cols_save_id:
             GLib.source_remove(self._cols_save_id)
             self._save_column_widths()
@@ -4806,23 +5532,38 @@ class EarthRadioApp(Gtk.Application):
 
         # Ctrl+1 Explore, Ctrl+2 Library, Ctrl+3 Topics, Ctrl+4 Schedule, Ctrl+0 Ask AI
         if ctrl and keyval == Gdk.KEY_1:
+            if self._small_view and self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                self._relaunch_for_view_mode("full")
+                return True
             self._small_view = False
             self._open_explore()
             return True
         if ctrl and keyval == Gdk.KEY_2:
+            if self._small_view and self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                self._relaunch_for_view_mode("full", extra_args=["--tab", "library"])
+                return True
             self._small_view = False
             self._select_view("library")
             return True
         if ctrl and keyval == Gdk.KEY_3:
+            if self._small_view and self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                self._relaunch_for_view_mode("full", extra_args=["--tab", "topics"])
+                return True
             self._small_view = False
             self._select_view("topics")
             return True
         if ctrl and keyval == Gdk.KEY_4:
+            if self._small_view and self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                self._relaunch_for_view_mode("full", extra_args=["--page", "schedule"])
+                return True
             self._small_view = False
             self._set_schedule_open(True)
             return True
         if ctrl and keyval in (Gdk.KEY_0, Gdk.KEY_KP_0):
             if self._ai_enabled_effective():
+                if self._small_view and self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                    self._relaunch_for_view_mode("full", extra_args=["--tab", "ask_ai"])
+                    return True
                 self._small_view = False
                 self._select_view("ask_ai")
                 return True
@@ -5058,6 +5799,374 @@ class EarthRadioApp(Gtk.Application):
                 self._osm_map.nudge(0.0, -90.0)
             return True
         return False
+
+    # --- Music Streaming Services & MPRIS Bridge ---
+
+    def _open_music_settings(self) -> None:
+        self._set_settings_open(True)
+        if self._settings_page is not None:
+            self._settings_page.select_category("music")
+
+    def _on_spotify_connect(self, client_id: str) -> None:
+        cid = str(client_id or "").strip()
+        if not cid:
+            self._show_toast(_("Enter a Spotify Client ID first."), 3000)
+            return
+        self._show_toast(_("Opening browser for Spotify PKCE login…"), 4000)
+
+        def worker() -> None:
+            self.spotify_client.authorize_pkce(cid)
+
+        def done(_res: Any, err: BaseException | None) -> None:
+            def _ui() -> bool:
+                if err is not None:
+                    self._show_toast(_("Spotify connection failed."), 3500)
+                else:
+                    self._show_toast(_("Spotify connected."), 3000)
+                if self._settings_page is not None:
+                    self._settings_page.refresh_streaming_status(
+                        spotify_connected=self.spotify_client.is_connected(),
+                        spotify_client_id=cid,
+                    )
+                if self._streaming_view is not None:
+                    self._streaming_view.refresh_all()
+                return False
+
+            GLib.idle_add(_ui)
+
+        run_in_background(worker, done)
+
+    def _on_spotify_disconnect(self) -> None:
+        self.spotify_client.invalidate_pending_auth()
+        if not self.streaming_auth_store.clear_spotify():
+            self._show_toast(_("Could not disconnect Spotify."), 3000)
+            return
+        if self._streaming_now and self._streaming_now.get("bus_name") == "spotify_connect":
+            self._streaming_now = None
+        if self._settings_page is not None:
+            self._settings_page.refresh_streaming_status(spotify_connected=False)
+        if self._streaming_view is not None:
+            self._streaming_view.refresh_all()
+        self._sync_mpris_polling()
+        self._show_toast(_("Spotify disconnected."), 2500)
+
+    def _on_apple_tokens_saved(self, developer_token: str, user_token: str) -> None:
+        if not self.streaming_auth_store.set_apple_music(
+            developer_token=developer_token,
+            user_token=user_token,
+        ):
+            self._show_toast(_("Could not save Apple Music tokens."), 3000)
+            return
+        if self._settings_page is not None:
+            self._settings_page.refresh_streaming_status(
+                spotify_connected=self.spotify_client.is_connected(),
+                apple_configured=self.apple_music_client.is_configured(),
+            )
+        if self._streaming_view is not None:
+            self._streaming_view.refresh_all()
+        self._show_toast(_("Apple Music tokens saved."), 2500)
+
+    def _resolve_and_open_apple_podcast_url(self, raw_url: str) -> None:
+        self._podcast_feed_gen += 1
+        gen = self._podcast_feed_gen
+        self._loading_podcast_id = None
+        self._podcast_feed_loading = True
+        self._podcast_feed_error = None
+        self._refresh_widget_view()
+
+        def worker() -> None:
+            try:
+                resolved = self.podcast_client.resolve_apple_podcast_url(raw_url)
+                if resolved.show is None:
+                    GLib.idle_add(self._on_apple_podcast_failed, gen, resolved.error or _("This Apple Podcast does not publish a public RSS feed."))
+                    return
+                res = self.podcast_client.load_feed(resolved.show.feed_url, fallback_show=resolved.show, force_refresh=True)
+                GLib.idle_add(self._on_apple_podcast_resolved, gen, resolved.show, res)
+            except Exception:
+                GLib.idle_add(self._on_apple_podcast_failed, gen, _("Could not resolve this Apple Podcasts link."))
+
+        threading.Thread(target=worker, name="apple-podcast-resolve", daemon=True).start()
+
+    def _on_apple_podcast_resolved(self, gen: int, show: PodcastShow, res) -> bool:
+        if gen != self._podcast_feed_gen:
+            return False
+        if not self.podcast_store.is_subscribed(show.id):
+            self.podcast_store.subscribe(res.show)
+        existing = [s for s in self._podcast_results if s.id != res.show.id]
+        self._podcast_results = [res.show] + existing
+        self._show_toast(_('Added "{0}"').format(res.show.title), 3000)
+        return self._on_podcast_feed_loaded(gen, res.show, res, None, False)
+
+    def _on_apple_podcast_failed(self, gen: int, message: str) -> bool:
+        if gen != self._podcast_feed_gen:
+            return False
+        self._podcast_feed_loading = False
+        self._podcast_feed_error = message
+        self._show_toast(message, 4000)
+        self._refresh_widget_view()
+        return False
+
+    def _refresh_playlists_ui(self) -> None:
+        pls = self.playlists_store.playlists
+        if self._favorites_panel is not None and hasattr(self._favorites_panel, "set_playlists"):
+            self._favorites_panel.set_playlists(pls, self._active_playlist_id, self._active_playlist_entry_id)
+        if self._widget_view_ctrl is not None and hasattr(self._widget_view_ctrl, "set_playlists"):
+            self._widget_view_ctrl.set_playlists(pls, self._active_playlist_id)
+
+    def _play_playlist(self, playlist_id: str, start_index: int = 0) -> None:
+        pl = self.playlists_store.by_id(playlist_id)
+        if pl is None or not pl.items:
+            return
+        idx = max(0, min(len(pl.items) - 1, start_index))
+        self._play_playlist_entry(playlist_id, pl.items[idx].id)
+
+    def _play_playlist_entry(self, playlist_id: str, entry_id: str) -> None:
+        pl = self.playlists_store.by_id(playlist_id)
+        if pl is None:
+            return
+        entry = next((e for e in pl.items if e.id == entry_id), None)
+        if entry is None:
+            return
+        self._active_playlist_id = playlist_id
+        self._active_playlist_entry_id = entry.id
+        self._refresh_playlists_ui()
+        if entry.kind == "podcast_episode" and entry.contribution is not None:
+            self._play_contribution(entry.contribution)
+        elif entry.kind == "streaming" and entry.streaming is not None:
+            self._play_streaming_item(entry.streaming)
+
+    def _play_next_in_playlist(self) -> None:
+        if not self._active_playlist_id or not self._active_playlist_entry_id:
+            return
+        nxt = self.playlists_store.next_after(self._active_playlist_id, self._active_playlist_entry_id)
+        if nxt is not None:
+            self._play_playlist_entry(self._active_playlist_id, nxt.id)
+
+    def _play_prev_in_playlist(self) -> None:
+        if not self._active_playlist_id or not self._active_playlist_entry_id:
+            return
+        prev = self.playlists_store.previous_before(self._active_playlist_id, self._active_playlist_entry_id)
+        if prev is not None:
+            self._play_playlist_entry(self._active_playlist_id, prev.id)
+
+    def _add_spotify_item_to_queue(self, item: StreamingItem) -> None:
+        if item.provider != "spotify" or not self.spotify_client.is_connected():
+            self._show_toast(_("Spotify is not connected."), 3000)
+            return
+
+        def worker() -> bool:
+            return self.spotify_client.add_to_queue(item.uri)
+
+        def done(ok: Any, _err: BaseException | None) -> None:
+            msg = _("Added to Spotify queue.") if ok else _("Could not add to Spotify queue.")
+            GLib.idle_add(lambda: (self._show_toast(msg, 2500), False)[1])
+
+        run_in_background(worker, done)
+
+    def _send_playlist_to_spotify_queue(self, playlist_id: str) -> None:
+        pl = self.playlists_store.by_id(playlist_id)
+        if pl is None or not self.spotify_client.is_connected():
+            self._show_toast(_("Spotify is not connected."), 3000)
+            return
+        uris = [
+            e.streaming.uri
+            for e in pl.items
+            if e.kind == "streaming"
+            and e.streaming is not None
+            and e.streaming.provider == "spotify"
+            and (e.streaming.uri.startswith("spotify:track:") or e.streaming.uri.startswith("spotify:episode:"))
+        ][:25]
+        if not uris:
+            self._show_toast(_("No Spotify tracks or episodes in this playlist."), 3000)
+            return
+
+        def worker() -> tuple[int, int, bool]:
+            queued = 0
+            for uri in uris:
+                if not self.spotify_client.add_to_queue(uri):
+                    return (queued, len(uris), True)
+                queued += 1
+            return (queued, len(uris), False)
+
+        def done(res: Any, _err: BaseException | None) -> None:
+            queued, total, failed = res if isinstance(res, tuple) else (0, len(uris), True)
+            if failed:
+                msg = _("Queued {0} of {1} items on Spotify.").format(queued, total)
+            else:
+                msg = _("Queued {0} items on Spotify.").format(queued)
+            GLib.idle_add(lambda: (self._show_toast(msg, 3000), False)[1])
+
+        run_in_background(worker, done)
+
+    def _play_streaming_item(self, item: StreamingItem) -> None:
+        if hasattr(self, "_cancel_streaming_stop"):
+            self._cancel_streaming_stop()
+        self._play_streaming_uri(item.uri, item.title, item.provider)
+
+    def _play_streaming_uri_outcome(self, uri: str, title: str = "", provider: str = "") -> str:
+        if not uri:
+            return "failed"
+        if self._last_snapshot.is_active:
+            self.player.stop()
+        prov = (provider or "").strip().lower()
+        if prov == "spotify":
+            return self.spotify_client.play_with_outcome(uri)
+        if prov == "apple_music":
+            return "opened_external" if self.apple_music_client.open_item(uri) else "failed"
+        if prov == "amazon_music" or uri.startswith("https://music.amazon."):
+            return "opened_external" if AmazonMusicHelper.open_url(uri) else "failed"
+        if uri.startswith("https://"):
+            return "opened_external" if self.apple_music_client.open_item(uri) else "failed"
+        return "failed"
+
+    def _play_streaming_uri_sync(self, uri: str, title: str = "", provider: str = "") -> bool:
+        return self._play_streaming_uri_outcome(uri, title, provider) != "failed"
+
+    def _play_streaming_uri(self, uri: str, title: str = "", provider: str = "") -> None:
+        if not uri:
+            return
+        if self._last_snapshot.is_active:
+            self.player.stop()
+        prov = (provider or "").strip().lower()
+        if prov == "spotify":
+            def worker() -> bool:
+                return self.spotify_client.play(uri)
+
+            def done(ok: Any, _err: BaseException | None) -> None:
+                if not ok:
+                    GLib.idle_add(lambda: (self._show_toast(_("No active Spotify device found."), 3000), False)[1])
+                else:
+                    GLib.timeout_add(400, lambda: (self._poll_mpris_async(), False)[1])
+
+            run_in_background(worker, done)
+            return
+        if prov == "apple_music":
+            self.apple_music_client.open_item(uri)
+            return
+        if prov == "amazon_music":
+            AmazonMusicHelper.open_url(uri)
+            return
+        if uri.startswith("https://music.amazon."):
+            AmazonMusicHelper.open_url(uri)
+        elif uri.startswith("https://"):
+            self.apple_music_client.open_item(uri)
+
+    def _toggle_streaming_favorite(self, item: StreamingItem) -> bool:
+        now_fav = self.streaming_favorites_store.toggle(item)
+        self._on_streaming_favorites_changed()
+        return now_fav
+
+    def _on_streaming_favorites_changed(self) -> None:
+        if self._streaming_view is not None:
+            self._streaming_view.rebuild()
+        if self._widget_view_ctrl is not None:
+            self._widget_view_ctrl.set_streaming_state(
+                streaming_now=self._streaming_now,
+                streaming_favorites=self.streaming_favorites_store.items,
+            )
+
+    def _schedule_streaming_item(self, item: StreamingItem) -> None:
+        if self._window is None:
+            return
+        if not self._window_visible:
+            self._show_window()
+        st = streaming_placeholder_station(item)
+        ScheduleEditor(
+            parent=self._window,
+            store=self.schedule_store,
+            tz=local_zone(),
+            station=st,
+            search_stations=self._schedule_station_candidates,
+            on_saved=self._on_schedule_entry_saved,
+            streaming_uri=item.uri,
+            streaming_title=item.title,
+            streaming_provider=item.provider,
+        ).present()
+
+    def _poll_mpris_async(self) -> None:
+        mpris_on = bool(self.settings_store.get("mpris_bridge", True))
+        sp_on = self.spotify_client.is_connected()
+        if not mpris_on and not sp_on:
+            self._streaming_now = None
+            if self._streaming_view is not None:
+                self._streaming_view.set_active_playback(None)
+            if self._widget_view_ctrl is not None:
+                self._widget_view_ctrl.set_streaming_state(
+                    streaming_now=None,
+                    streaming_favorites=self.streaming_favorites_store.items,
+                )
+            return
+
+        def worker() -> dict[str, Any] | None:
+            info = self.mpris_bridge.get_active() if mpris_on else None
+            if info is None and sp_on:
+                info = self.spotify_client.currently_playing()
+            return info
+
+        def done(info: Any, _err: BaseException | None) -> None:
+            def _ui() -> bool:
+                self._streaming_now = dict(info) if isinstance(info, dict) else None
+                if self._streaming_view is not None:
+                    self._streaming_view.set_active_playback(self._streaming_now)
+                if self._widget_view_ctrl is not None:
+                    self._widget_view_ctrl.set_streaming_state(
+                        streaming_now=self._streaming_now,
+                        streaming_favorites=self.streaming_favorites_store.items,
+                    )
+                return False
+
+            GLib.idle_add(_ui)
+
+        run_in_background(worker, done)
+
+    def _mpris_play_pause(self) -> None:
+        info = self._streaming_now or {}
+        bus = str(info.get("bus_name") or "")
+        if bus == "spotify_connect":
+            playing = bool(info.get("playing"))
+            run_in_background(
+                lambda: self.spotify_client.pause() if playing else self.spotify_client.resume(),
+                lambda _r, _e: GLib.timeout_add(250, lambda: (self._poll_mpris_async(), False)[1]),
+            )
+            return
+        if not bool(self.settings_store.get("mpris_bridge", True)):
+            return
+        run_in_background(
+            lambda: self.mpris_bridge.play_pause(bus_name=bus or None),
+            lambda _r, _e: GLib.timeout_add(250, lambda: (self._poll_mpris_async(), False)[1]),
+        )
+
+    def _mpris_prev(self) -> None:
+        info = self._streaming_now or {}
+        bus = str(info.get("bus_name") or "")
+        if bus == "spotify_connect":
+            run_in_background(
+                lambda: self.spotify_client.previous_track(),
+                lambda _r, _e: GLib.timeout_add(250, lambda: (self._poll_mpris_async(), False)[1]),
+            )
+            return
+        if not bool(self.settings_store.get("mpris_bridge", True)):
+            return
+        run_in_background(
+            lambda: self.mpris_bridge.previous_track(bus_name=bus or None),
+            lambda _r, _e: GLib.timeout_add(250, lambda: (self._poll_mpris_async(), False)[1]),
+        )
+
+    def _mpris_next(self) -> None:
+        info = self._streaming_now or {}
+        bus = str(info.get("bus_name") or "")
+        if bus == "spotify_connect":
+            run_in_background(
+                lambda: self.spotify_client.next_track(),
+                lambda _r, _e: GLib.timeout_add(250, lambda: (self._poll_mpris_async(), False)[1]),
+            )
+            return
+        if not bool(self.settings_store.get("mpris_bridge", True)):
+            return
+        run_in_background(
+            lambda: self.mpris_bridge.next_track(bus_name=bus or None),
+            lambda _r, _e: GLib.timeout_add(250, lambda: (self._poll_mpris_async(), False)[1]),
+        )
 
 
 def main(argv: list[str] | None = None) -> int:

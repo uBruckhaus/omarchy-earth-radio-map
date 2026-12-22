@@ -112,8 +112,11 @@ def guard_text_field(widget: Gtk.Widget, *, max_length: int = 160) -> None:
         sel_len = 0
         if hasattr(editable, "get_selection_bounds"):
             bounds = editable.get_selection_bounds()
-            if bounds and bounds[0]:
-                sel_len = max(0, int(bounds[2]) - int(bounds[1]))
+            if isinstance(bounds, tuple):
+                if len(bounds) == 3 and bounds[0]:
+                    sel_len = max(0, int(bounds[2]) - int(bounds[1]))
+                elif len(bounds) == 2:
+                    sel_len = max(0, int(bounds[1]) - int(bounds[0]))
         room = max(0, max_length - max(0, len(cur) - sel_len))
         if room <= 0:
             return False

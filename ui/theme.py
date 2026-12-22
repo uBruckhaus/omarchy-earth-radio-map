@@ -83,11 +83,51 @@ def rgba_css(hex_color: str, alpha: float) -> str:
     return f"rgba({r}, {g}, {b}, {alpha:.3f})"
 
 
+APP_SKINS: dict[str, dict[str, str]] = {
+    "synthwave": {
+        "accent": "#ff2e93",
+        "border": "#00e5ff",
+        "bg": "#130924",
+        "surface": "#3a1259",
+        "fg": "#f4eaff",
+    },
+    "cozy": {
+        "accent": "#f09a36",
+        "border": "#e0822a",
+        "bg": "#21150e",
+        "surface": "#593012",
+        "fg": "#f5e8d6",
+    },
+    "terminal": {
+        "accent": "#2ce868",
+        "border": "#22c55e",
+        "bg": "#09130b",
+        "surface": "#0d381a",
+        "fg": "#d2fce0",
+    },
+    "disco": {
+        "accent": "#d946ef",
+        "border": "#facc15",
+        "bg": "#1c0c2b",
+        "surface": "#4c1666",
+        "fg": "#f8ecff",
+    },
+    "zen": {
+        "accent": "#52b798",
+        "border": "#64c2a4",
+        "bg": "#141d1c",
+        "surface": "#1e3832",
+        "fg": "#e2f0ec",
+    },
+}
+
+
 class ThemeManager:
-    def __init__(self, appearance: str = "system", corners_mode: str = "windows") -> None:
+    def __init__(self, appearance: str = "system", corners_mode: str = "windows", app_skin: str = "native") -> None:
         self.palette = ThemePalette()
         self.appearance = appearance
         self.corners_mode = corners_mode
+        self.app_skin = app_skin if app_skin in APP_SKINS else "native"
         self._provider = Gtk.CssProvider()
         self._listeners: list[Callable[[], None]] = []
         self._window_rounding = corners.query_hyprland_rounding()
@@ -96,6 +136,20 @@ class ThemeManager:
     @property
     def colors(self) -> dict[str, str]:
         base = dict(self.palette.colors)
+        if self.app_skin in APP_SKINS:
+            skin = APP_SKINS[self.app_skin]
+            bg = skin["bg"]
+            fg = skin["fg"]
+            surf = skin["surface"]
+            base["background"] = bg
+            base["foreground"] = fg
+            base["accent"] = skin["accent"]
+            base["surface"] = surf
+            base["surface_alt"] = blend_hex(bg, surf, 0.72)
+            base["border"] = skin["border"]
+            base["muted"] = blend_hex(fg, bg, 0.35)
+            base["selection"] = blend_hex(surf, skin["accent"], 0.22)
+            return base
         if self.appearance == "light" and is_dark_color(base["background"]):
             base["background"] = "#f4f6fa"
             base["foreground"] = "#1c2432"
@@ -128,6 +182,10 @@ class ThemeManager:
         self.appearance = appearance
         self.apply(force=True)
 
+    def set_app_skin(self, skin: str) -> None:
+        self.app_skin = skin if skin in APP_SKINS else "native"
+        self.apply(force=True)
+
     def set_corners(self, mode: str) -> None:
         self.corners_mode = mode
         self._window_rounding = corners.query_hyprland_rounding()
@@ -153,9 +211,9 @@ class ThemeManager:
         raw_muted = c["muted"]
         dark = is_dark_color(bg)
 
-        surface = blend_hex(bg, fg, 0.05 if dark else 0.03)
-        surface_alt = blend_hex(bg, fg, 0.11 if dark else 0.07)
-        surface_raised = blend_hex(bg, fg, 0.15 if dark else 0.11)
+        surface = c.get("surface") or blend_hex(bg, fg, 0.05 if dark else 0.03)
+        surface_alt = c.get("surface_alt") or blend_hex(bg, fg, 0.11 if dark else 0.07)
+        surface_raised = blend_hex(surface_alt, fg, 0.08 if dark else 0.06)
 
         # Guarantee readable contrast on every Omarchy theme (many themes ship a very
         # dark terminal `muted` like #54546D that has < 2.2:1 contrast on dark surfaces).
@@ -166,8 +224,9 @@ class ThemeManager:
         green_readable = ensure_contrast(green, surface_alt, fg, 4.5)
         red_readable = ensure_contrast(red, surface_alt, fg, 4.5)
 
-        border = rgba_css(fg, 0.18 if dark else 0.20)
-        border_strong = rgba_css(fg, 0.30 if dark else 0.32)
+        skin_border = c.get("border")
+        border = rgba_css(skin_border, 0.55) if skin_border else rgba_css(fg, 0.18 if dark else 0.20)
+        border_strong = rgba_css(skin_border, 0.80) if skin_border else rgba_css(fg, 0.30 if dark else 0.32)
         accent_fg = on_color(accent)
         accent_soft = rgba_css(accent, 0.22 if dark else 0.18)
         green_soft = rgba_css(green, 0.22)
@@ -839,6 +898,44 @@ class ThemeManager:
         }}
         .erm-widget-root {{
             background-color: transparent;
+        }}
+        .erm-widget-root.no-anim,
+        .erm-widget-root.no-anim * {{
+            transition: none;
+        }}
+        .erm-widget-strip {{
+            background-color: {surface_alt};
+            border: 1px solid {border};
+            border-radius: {r_card}px;
+            padding: 6px 10px;
+            transition: background-color 220ms ease, border-color 220ms ease;
+        }}
+        .erm-widget-strip.active {{
+            background-color: {blend_hex(surface_alt, accent, 0.08)};
+            border-color: {rgba_css(accent, 0.45)};
+        }}
+        .erm-widget-strip.error {{
+            border-color: {rgba_css(red, 0.65)};
+        }}
+        .erm-widget-preset {{
+            background-color: {surface_alt};
+            color: {text_secondary};
+            border: 1px solid {border};
+            border-radius: {r_ctrl}px;
+            padding: 2px 8px;
+            min-height: 26px;
+            font-size: 12px;
+            font-weight: 600;
+            transition: background-color 140ms ease, border-color 140ms ease;
+        }}
+        .erm-widget-preset:hover {{
+            background-color: {surface_raised};
+            color: {fg};
+        }}
+        .erm-widget-preset.active {{
+            background-color: {rgba_css(accent, 0.18)};
+            border-color: {accent};
+            color: {accent_readable};
         }}
         .erm-widget-hero {{
             background-color: {surface_alt};

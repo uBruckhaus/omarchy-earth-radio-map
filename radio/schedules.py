@@ -351,6 +351,9 @@ class ScheduleEntry:
     created_at: int = 0
     last_fired_at: int = 0
     last_status: str = ""
+    streaming_uri: str = ""
+    streaming_title: str = ""
+    streaming_provider: str = ""
 
     @property
     def display_label(self) -> str:
@@ -363,7 +366,7 @@ class ScheduleEntry:
         return 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "enabled": bool(self.enabled),
             "source": self.source,
@@ -377,6 +380,11 @@ class ScheduleEntry:
             "last_fired_at": int(self.last_fired_at),
             "last_status": self.last_status,
         }
+        if self.streaming_uri:
+            out["streaming_uri"] = self.streaming_uri
+            out["streaming_title"] = self.streaming_title
+            out["streaming_provider"] = self.streaming_provider
+        return out
 
     @classmethod
     def from_dict(cls, raw: Any) -> ScheduleEntry | None:
@@ -394,6 +402,11 @@ class ScheduleEntry:
         dur_raw = raw.get("duration_min")
         duration = dur_raw if isinstance(dur_raw, int) and not isinstance(dur_raw, bool) else 0
         programme = ProgrammeRef.from_dict(raw.get("programme")) if raw.get("programme") is not None else None
+        s_uri_raw = sanitize_text(raw.get("streaming_uri"), 1024)
+        s_uri = s_uri_raw if (s_uri_raw.startswith("https://") or re.match(r"^spotify:[a-z]+:[A-Za-z0-9]+$", s_uri_raw)) else ""
+        s_title = sanitize_text(raw.get("streaming_title"), 200)
+        s_prov_raw = str(raw.get("streaming_provider") or "").strip().lower()
+        s_prov = s_prov_raw if s_prov_raw in ("spotify", "apple_music", "amazon_music", "mpris") else ""
         return cls(
             id=entry_id,
             station=station,
@@ -407,6 +420,9 @@ class ScheduleEntry:
             created_at=clamp_epoch(raw.get("created_at")),
             last_fired_at=clamp_epoch(raw.get("last_fired_at")),
             last_status=status,
+            streaming_uri=s_uri,
+            streaming_title=s_title,
+            streaming_provider=s_prov,
         )
 
 
@@ -436,8 +452,10 @@ def same_start(current: ScheduleEntry | None, shown: ScheduleEntry) -> bool:
     return current is not None and (
         current.station.uuid, current.station.stream_url, current.recurrence, current.duration_min,
         current.enabled, current.label, current.programme,
+        current.streaming_uri, current.streaming_title, current.streaming_provider,
     ) == (shown.station.uuid, shown.station.stream_url, shown.recurrence, shown.duration_min, shown.enabled,
-          shown.label, shown.programme)
+          shown.label, shown.programme,
+          shown.streaming_uri, shown.streaming_title, shown.streaming_provider)
 
 
 @dataclass
@@ -716,9 +734,18 @@ class ScheduleStore:
         source: str = "manual",
         programme: ProgrammeRef | None = None,
         enabled: bool = True,
+        streaming_uri: str = "",
+        streaming_title: str = "",
+        streaming_provider: str = "",
     ) -> ScheduleEntry:
         now = self.now()
         self._validate_new(station, recurrence, now)
+        s_prov = streaming_provider.strip().lower()
+        if s_prov not in ("spotify", "apple_music", "amazon_music", "mpris"):
+            s_prov = ""
+        clean_s_uri = sanitize_text(streaming_uri, 1024)
+        if clean_s_uri and not (clean_s_uri.startswith("https://") or re.match(r"^spotify:[a-z]+:[A-Za-z0-9]+$", clean_s_uri)):
+            raise ScheduleError("streaming", "invalid streaming URI")
         entry = ScheduleEntry(
             id=new_entry_id(),
             station=station,
@@ -729,6 +756,9 @@ class ScheduleStore:
             duration_min=max(0, min(MAX_DURATION_MIN, int(duration_min or 0))),
             programme=programme,
             created_at=now,
+            streaming_uri=clean_s_uri,
+            streaming_title=sanitize_text(streaming_title, 200) if clean_s_uri else "",
+            streaming_provider=s_prov if clean_s_uri else "",
         )
         with self._transaction() as doc:
             if len(doc.entries) >= MAX_ENTRIES:
@@ -750,13 +780,18 @@ class ScheduleStore:
         duration_min: int | None = None,
         enabled: bool | None = None,
         programme: ProgrammeRef | None | bool = True,
+        streaming_uri: str | None = None,
+        streaming_title: str | None = None,
+        streaming_provider: str | None = None,
     ) -> ScheduleEntry:
         """Edits an entry; ``programme=True`` keeps the stored one, None removes it. A changed time starts
         the entry afresh (status cleared)."""
         now = self.now()
         with self._transaction() as doc:
             return self._apply_update(doc, entry_id, now, station=station, recurrence=recurrence, label=label,
-                                      duration_min=duration_min, enabled=enabled, programme=programme)
+                                      duration_min=duration_min, enabled=enabled, programme=programme,
+                                      streaming_uri=streaming_uri, streaming_title=streaming_title,
+                                      streaming_provider=streaming_provider)
 
     def update_if_unchanged(
         self,
@@ -794,6 +829,9 @@ class ScheduleStore:
         duration_min: int | None = None,
         enabled: bool | None = None,
         programme: ProgrammeRef | None | bool = True,
+        streaming_uri: str | None = None,
+        streaming_title: str | None = None,
+        streaming_provider: str | None = None,
     ) -> ScheduleEntry:
         """update_entry's change on a loaded document (the caller holds the lock and writes)."""
         entry = next((e for e in doc.entries if e.id == entry_id), None)
@@ -812,6 +850,14 @@ class ScheduleStore:
                 entry.enabled = True
         entry.station = new_station
         entry.recurrence = new_rec
+        if streaming_uri is not None:
+            clean_s_uri = sanitize_text(streaming_uri, 1024)
+            if clean_s_uri and not (clean_s_uri.startswith("https://") or re.match(r"^spotify:[a-z]+:[A-Za-z0-9]+$", clean_s_uri)):
+                raise ScheduleError("streaming", "invalid streaming URI")
+            entry.streaming_uri = clean_s_uri
+            entry.streaming_title = sanitize_text(streaming_title, 200) if (clean_s_uri and streaming_title is not None) else ("" if not clean_s_uri else entry.streaming_title)
+            s_prov_raw = str(streaming_provider or "").strip().lower()
+            entry.streaming_provider = s_prov_raw if (clean_s_uri and s_prov_raw in ("spotify", "apple_music", "amazon_music", "mpris")) else ("" if not clean_s_uri else entry.streaming_provider)
         if label is not None:
             entry.label = sanitize_text(label, MAX_LABEL)
         if duration_min is not None:

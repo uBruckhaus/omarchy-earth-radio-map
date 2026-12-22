@@ -238,7 +238,7 @@ BarWidget {
       else if (mouseButton === Qt.MiddleButton)
         Quickshell.execDetached([root.togglePath, "--page", "settings"])
       else
-        Quickshell.execDetached([root.togglePath])
+        Quickshell.execDetached([root.togglePath, "--toggle", "--widget"])
     }
   }
 
