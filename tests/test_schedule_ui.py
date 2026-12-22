@@ -177,8 +177,13 @@ class FakeApp:
         self._window_visible = False
         self._sched_quit_id = 0
         self._timer_sync_id = 0
+        self._timer_retry_id = 0
+        self._timer_last_result = None
         self._timer_sync_busy = False
         self._timer_sync_again = False
+
+    def _set_timer_result(self, result):
+        self._timer_last_result = result
 
     def _play_station(self, st, *, scheduled=False):
         self.calls.append(("play", st.uuid, scheduled))

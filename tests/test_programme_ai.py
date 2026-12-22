@@ -1175,8 +1175,8 @@ class PrivacyAndConsentTest(unittest.TestCase):
                 self.assertEqual(refused, [True])
                 self.assertEqual(sent, [])
 
-            # the approved helper (an agent here: approval, not locality, decides) gets pass 1 and its re-ask
-            for hid in ("claude", "ollama:qwen2.5", "llama:qwen2.5"):
+            # an approved sealed agent gets pass 1 and its re-ask
+            for hid in ("claude",):
                 sent.clear()
                 ans = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?",
                                             replace(ctx, helper_id=hid, approved=(hid,)))
@@ -1184,6 +1184,14 @@ class PrivacyAndConsentTest(unittest.TestCase):
                 self.assertIn("Mom's Secret Kitchen Radio", sent[0][1])
                 self.assertFalse(ans.interp.used_rules)
                 self.assertFalse(ans.not_approved)
+
+            # model servers never take private favorites even if named in approved=
+            for hid in ("ollama:qwen2.5", "llama:qwen2.5"):
+                sent.clear()
+                ans = pai.run_programme_ask("Was läuft heute auf Deutschlandfunk?",
+                                            replace(ctx, helper_id=hid, approved=(hid,)))
+                self.assertEqual(sent, [], hid)
+                self.assertTrue(ans.not_approved, hid)
 
     def test_server_dispatch_one_request_loopback_only(self):
         """Ollama cloud models are neither listed nor asked (best effort only, no promise); approved= refuses a
@@ -1220,15 +1228,13 @@ class PrivacyAndConsentTest(unittest.TestCase):
                 with self.assertRaises(plugin_ai.AskError):
                     plugin_ai.ask(f"ollama:{cloud}", "hi", plugin="t", task="t")
                 self.assertNotIn(("POST", 11434, "/api/chat"), calls, msg=cloud)
-            # approved= (saved favorites): a listed model that is not the approved one gets nothing
+            # approved= (saved favorites): model servers never take private data
             calls.clear()
-            for approved in ((), ("llama:qwen2.5",), "claude"):
+            for approved in ((), ("llama:qwen2.5",), "claude", ("ollama:qwen2.5",)):
                 with self.assertRaises(plugin_ai.AskError) as refused:
                     plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t", approved=approved)
                 self.assertEqual(str(refused.exception), plugin_ai.NOT_APPROVED_ERROR)
             self.assertEqual(calls, [])
-            self.assertEqual(plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t",
-                                           approved=("ollama:qwen2.5",)), "local answer")
             calls.clear()
             # Without favorites a listed Ollama model may answer (one request)
             self.assertEqual(plugin_ai.ask("ollama:qwen2.5", "hi", plugin="t", task="t"), "local answer")
@@ -1250,8 +1256,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
                 mock.patch.object(plugin_ai.time, "sleep", side_effect=AssertionError("no waiting for a retry")),
             ):
                 with self.assertRaises(plugin_ai.AskError):
-                    plugin_ai.ask("llama:qwen2.5", "hi", schema={"type": "object"}, plugin="t", task="t",
-                                  approved=("llama:qwen2.5",))
+                    plugin_ai.ask("llama:qwen2.5", "hi", schema={"type": "object"}, plugin="t", task="t")
             self.assertEqual(len(posts), 1, msg=status)
             self.assertIn("response_format", posts[0], msg=status)      # the one request kept its schema
 
@@ -1262,7 +1267,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
             mock.patch.object(plugin_ai, "record", return_value=None),
         ):
             with self.assertRaises(plugin_ai.AskError):
-                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", approved=("llama:qwen2.5",))
+                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t")
         # Only a 2xx status is an answer: a 1xx reply with a JSON body is an error too
         with (
             mock.patch.object(plugin_ai, "local_http", return_value=(101, {"choices": [{"message": {"content": "x"}}]})),
@@ -1270,7 +1275,7 @@ class PrivacyAndConsentTest(unittest.TestCase):
             mock.patch.object(plugin_ai, "record", return_value=None),
         ):
             with self.assertRaises(plugin_ai.AskError):
-                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t", approved=("llama:qwen2.5",))
+                plugin_ai.ask("llama:qwen2.5", "hi", plugin="t", task="t")
         # Cancelled while the server is still loading (503): no further request; the model list
         # check gets the cancel too
         import threading

@@ -114,10 +114,36 @@ CANCEL_GRACE = 2.0
 ASK_CATEGORIES: tuple[str, ...] = ("topics", "stations", "now_playing", "briefing", "playlists")
 MAX_PLAYLIST_ACTIONS = 6
 VALID_PLAYLIST_ACTIONS: frozenset[str] = frozenset(
-    {"create", "rename", "delete", "add_items", "remove_items", "reorder"}
+    {
+        "create",
+        "add_items",
+        "rename",
+        "duplicate",
+        "delete",
+        "reorder",
+        "remove_items",
+        "clear",
+        "play",
+        "send_to_spotify_queue",
+        "undo",
+    }
 )
 VALID_PLAYLIST_ORDERS: frozenset[str] = frozenset(
-    {"podcasts_first", "streaming_first", "shortest_first", "longest_first"}
+    {
+        "podcasts_first",
+        "streaming_first",
+        "shortest_first",
+        "longest_first",
+        "title_asc",
+        "artist_asc",
+    }
+)
+VALID_PLAYLIST_PROVIDERS: frozenset[str] = frozenset(
+    {"spotify", "apple_music", "podcasts"}
+)
+_UNSAFE_PLAYLIST_URI_RE = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://|\bwww\.|\b(?:spotify|apple|file|javascript|data):)",
+    re.IGNORECASE,
 )
 
 VALID_TOPIC_LANGUAGES: frozenset[str] = frozenset(LANGUAGE_OPTIONS)
@@ -178,16 +204,41 @@ class StationFilterAction:
 
 
 @dataclass(frozen=True)
+class TrackSpec:
+    artist: str
+    title: str
+
+
+@dataclass(frozen=True)
 class PlaylistAction:
     action: str
     label: str
     name: str = ""
     target_playlist: str = ""
     new_name: str = ""
+    artists: tuple[str, ...] = ()
+    titles: tuple[str, ...] = ()
+    genres: tuple[str, ...] = ()
+    tracks: tuple[TrackSpec, ...] = ()
     podcast_queries: tuple[str, ...] = ()
     streaming_queries: tuple[str, ...] = ()
+    providers: tuple[str, ...] = ()
+    limit: int = 15
     item_titles: tuple[str, ...] = ()
     order: str = ""
+    from_index: int | None = None
+    to_index: int | None = None
+
+    @property
+    def has_search_criteria(self) -> bool:
+        return bool(
+            self.artists
+            or self.titles
+            or self.genres
+            or self.tracks
+            or self.podcast_queries
+            or self.streaming_queries
+        )
 
 
 @dataclass(frozen=True)
@@ -1042,7 +1093,7 @@ def build_prompt(
             '    {"label": "Short button label", "query": "optional keyword", "category": "all", "hd_only": false}',
             "  ],",
             '  "playlist_actions": [',
-            '    {"action": "create", "label": "Create Morning Mix", "name": "Morning Mix", "podcast_queries": ["daily science news"], "streaming_queries": ["calm jazz"]}',
+            '    {"action": "create", "name": "Evening Classics", "artists": ["Pink Floyd", "Dire Straits"], "titles": ["Sultans of Swing"], "genres": ["Progressive Rock"], "tracks": [{"artist": "Pink Floyd", "title": "Time"}], "providers": ["spotify", "apple_music"], "limit": 20}',
             "  ]",
             "}",
             "```",
@@ -1051,9 +1102,10 @@ def build_prompt(
             f"Allowed broadcaster: \"\", {valid_bcs_str}.",
             f"- station_filters: 0 to {MAX_STATION_FILTERS} items. Allowed category: {valid_cats_str}. "
             "hd_only: boolean.",
-            "- playlist_actions: 0 to 6 items. Allowed action: create, rename, delete, add_items, remove_items, reorder. "
-            "Allowed order: podcasts_first, streaming_first, shortest_first, longest_first.",
-            "- NEVER put any URLs or domain links in label or query.",
+            "- playlist_actions: 0 to 6 items. Allowed action: create, add_items, rename, duplicate, delete, clear, remove_items, reorder, play, send_to_spotify_queue, undo. "
+            "Allowed order: podcasts_first, streaming_first, shortest_first, longest_first, title_asc, artist_asc (or 1-based from_index and to_index). "
+            "Allowed providers: spotify, apple_music, podcasts. limit: 1..30.",
+            "- NEVER put any URLs, spotify: URIs, apple: URIs, or domain links in any field.",
             "",
             "<user_request>",
             cleaned_user,
@@ -1156,11 +1208,16 @@ def _parse_playlist_actions(raw_list: Any) -> tuple[PlaylistAction, ...]:
         return ()
     out: list[PlaylistAction] = []
 
+    def _unsafe_uri(text: str) -> bool:
+        return _contains_url(text) or bool(_UNSAFE_PLAYLIST_URI_RE.search(text or ""))
+
     def _clean_str(val: Any, max_len: int = 80) -> str:
         if not isinstance(val, str):
             return ""
+        if _unsafe_uri(val):
+            return ""
         s = sanitize_text(val, max_len)
-        if not s or _contains_url(val) or _contains_url(s):
+        if not s or _unsafe_uri(s):
             return ""
         return s
 
@@ -1178,6 +1235,11 @@ def _parse_playlist_actions(raw_list: Any) -> tuple[PlaylistAction, ...]:
                 res.append(s)
         return tuple(res)
 
+    def _pos_int(val: Any) -> int | None:
+        if isinstance(val, bool) or not isinstance(val, int):
+            return None
+        return val if val >= 1 else None
+
     for item in raw_list:
         if len(out) >= MAX_PLAYLIST_ACTIONS:
             break
@@ -1189,44 +1251,100 @@ def _parse_playlist_actions(raw_list: Any) -> tuple[PlaylistAction, ...]:
         name = _clean_str(item.get("name"), 80)
         target = _clean_str(item.get("target_playlist") or item.get("targetPlaylist") or item.get("target"), 80)
         new_name = _clean_str(item.get("new_name") or item.get("newName"), 80)
+        artists = _clean_list(item.get("artists"), 10)
+        titles = _clean_list(item.get("titles"), 20)
+        genres = _clean_list(item.get("genres"), 10)
+        tracks: list[TrackSpec] = []
+        raw_tracks = item.get("tracks")
+        if isinstance(raw_tracks, list):
+            seen_tracks: set[tuple[str, str]] = set()
+            for tr_item in raw_tracks:
+                if len(tracks) >= 20:
+                    break
+                if not isinstance(tr_item, dict):
+                    continue
+                a = _clean_str(tr_item.get("artist"), 80)
+                t = _clean_str(tr_item.get("title"), 80)
+                if a and t and (a.lower(), t.lower()) not in seen_tracks:
+                    seen_tracks.add((a.lower(), t.lower()))
+                    tracks.append(TrackSpec(artist=a, title=t))
         pod_qs = _clean_list(item.get("podcast_queries") or item.get("podcastQueries"), 5)
         stream_qs = _clean_list(item.get("streaming_queries") or item.get("streamingQueries"), 5)
-        titles = _clean_list(item.get("item_titles") or item.get("itemTitles"), 10)
+        providers: list[str] = []
+        raw_providers = item.get("providers")
+        if isinstance(raw_providers, list):
+            seen_prov: set[str] = set()
+            for p_item in raw_providers:
+                if not isinstance(p_item, str):
+                    continue
+                norm = p_item.strip().lower()
+                if norm in VALID_PLAYLIST_PROVIDERS and norm not in seen_prov:
+                    seen_prov.add(norm)
+                    providers.append(norm)
+        raw_limit = item.get("limit")
+        limit = max(1, min(30, raw_limit)) if (not isinstance(raw_limit, bool) and isinstance(raw_limit, int) and raw_limit >= 1) else 15
+        item_titles = _clean_list(item.get("item_titles") or item.get("itemTitles"), 20)
         raw_order = str(item.get("order") or "").strip().lower()
         order = raw_order if raw_order in VALID_PLAYLIST_ORDERS else ""
-
-        if action == "create" and not name:
+        from_idx = _pos_int(item.get("from_index") if "from_index" in item else item.get("fromIndex"))
+        to_idx = _pos_int(item.get("to_index") if "to_index" in item else item.get("toIndex"))
+        has_move = from_idx is not None and to_idx is not None
+        if (from_idx is not None) != (to_idx is not None) or (order and has_move):
             continue
+
         if action == "rename" and not (target and new_name):
             continue
-        if action == "delete" and not target:
+        if action in ("duplicate", "delete", "clear", "play", "send_to_spotify_queue", "remove_items") and not target:
             continue
-        if action == "add_items" and not (target and (pod_qs or stream_qs)):
-            continue
-        if action == "remove_items" and not (target and titles):
-            continue
-        if action == "reorder" and not (target and order):
+        if action == "reorder" and not (target and (order or has_move)):
             continue
 
-        label = {
-            "create": f'Create "{name}"',
-            "rename": f'Rename "{target}" → "{new_name}"',
-            "delete": f'Delete "{target}"',
-            "add_items": f'Add to "{target}"',
-            "remove_items": f'Remove from "{target}"',
-            "reorder": f'Sort "{target}" ({order.replace("_", " ")})',
-        }[action]
+        if action == "create":
+            label = f'Create "{name}"' if name else "Create playlist"
+        elif action == "rename":
+            label = f'Rename "{target}" → "{new_name}"'
+        elif action == "duplicate":
+            label = f'Duplicate "{target}" → "{new_name}"' if new_name else f'Duplicate "{target}"'
+        elif action == "delete":
+            label = f'Delete "{target}"'
+        elif action == "clear":
+            label = f'Clear "{target}"'
+        elif action == "play":
+            label = f'Play "{target}"'
+        elif action == "send_to_spotify_queue":
+            label = f'Send "{target}" to Spotify Queue'
+        elif action == "add_items":
+            label = f'Add to "{target}"' if target else "Add music to playlist"
+        elif action == "remove_items":
+            label = f'Remove from "{target}"'
+        elif action == "reorder":
+            label = (
+                f'Sort "{target}" ({order.replace("_", " ")})'
+                if order
+                else f'Move item {from_idx} to {to_idx} in "{target}"'
+            )
+        else:
+            label = "Undo last playlist change"
+
         out.append(
             PlaylistAction(
                 action=action,
-                label=label[:64],
+                label=label[:80],
                 name=name,
                 target_playlist=target,
                 new_name=new_name,
+                artists=artists,
+                titles=titles,
+                genres=genres,
+                tracks=tuple(tracks),
                 podcast_queries=pod_qs,
                 streaming_queries=stream_qs,
-                item_titles=titles,
+                providers=tuple(providers),
+                limit=limit,
+                item_titles=item_titles,
                 order=order,
+                from_index=from_idx,
+                to_index=to_idx,
             )
         )
     return tuple(out)

@@ -200,6 +200,96 @@ def _prompt_name_dialog(
     dlg.present()
 
 
+def _confirm_dialog(
+    parent: Gtk.Window | None,
+    *,
+    title: str,
+    body: str,
+    confirm_label: str,
+    on_confirm: Callable[[], None],
+) -> None:
+    dlg = Gtk.Window()
+    dlg.set_title(title)
+    dlg.set_default_size(380, -1)
+    dlg.set_modal(True)
+    if parent is not None:
+        dlg.set_transient_for(parent)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+    box.set_margin_top(14)
+    box.set_margin_bottom(14)
+    box.set_margin_start(16)
+    box.set_margin_end(16)
+    lbl = Gtk.Label(label="")
+    lbl.set_use_markup(False)
+    lbl.set_text(body)
+    lbl.set_wrap(True)
+    lbl.set_xalign(0.0)
+    box.append(lbl)
+    btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    btns.set_halign(Gtk.Align.END)
+    cancel_btn = Gtk.Button(label=_("Cancel"))
+    cancel_btn.connect("clicked", lambda _b: dlg.close())
+    ok_btn = Gtk.Button(label=confirm_label)
+    ok_btn.add_css_class("erm-btn")
+    ok_btn.add_css_class("accent")
+
+    def _go(_b: Gtk.Button) -> None:
+        dlg.close()
+        on_confirm()
+
+    ok_btn.connect("clicked", _go)
+    btns.append(cancel_btn)
+    btns.append(ok_btn)
+    box.append(btns)
+    dlg.set_child(box)
+    dlg.present()
+
+
+def _pick_playlist_dialog(
+    parent: Gtk.Window | None,
+    playlists: list[AudioPlaylist],
+    *,
+    title: str,
+    on_pick: Callable[[AudioPlaylist], None],
+) -> None:
+    dlg = Gtk.Window()
+    dlg.set_title(title)
+    dlg.set_default_size(360, 260)
+    dlg.set_modal(True)
+    if parent is not None:
+        dlg.set_transient_for(parent)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    box.set_margin_top(14)
+    box.set_margin_bottom(14)
+    box.set_margin_start(16)
+    box.set_margin_end(16)
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_vexpand(True)
+    rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    for pl in playlists:
+        b = Gtk.Button()
+        lbl = Gtk.Label(label="")
+        lbl.set_use_markup(False)
+        lbl.set_text(f"{pl.name} ({len(pl.items)})")
+        lbl.set_xalign(0.0)
+        b.set_child(lbl)
+
+        def _choose(_b: Gtk.Button, chosen: AudioPlaylist = pl) -> None:
+            dlg.close()
+            on_pick(chosen)
+
+        b.connect("clicked", _choose)
+        rows.append(b)
+    scroll.set_child(rows)
+    box.append(scroll)
+    cancel_btn = Gtk.Button(label=_("Cancel"))
+    cancel_btn.set_halign(Gtk.Align.END)
+    cancel_btn.connect("clicked", lambda _b: dlg.close())
+    box.append(cancel_btn)
+    dlg.set_child(box)
+    dlg.present()
+
+
 class PlaylistsPanel(Gtk.Box):
     """Browse, create, reorder, and play mixed playlists in the sidebar."""
 
@@ -216,6 +306,10 @@ class PlaylistsPanel(Gtk.Box):
         on_changed: Callable[[], None] | None = None,
         on_toast: Callable[[str], None] | None = None,
         on_ask_ai: Callable[[], None] | None = None,
+        on_open_builder: Callable[[str | None], None] | None = None,
+        on_undo: Callable[[], None] | None = None,
+        has_undo: Callable[[], bool] | None = None,
+        on_record_undo: Callable[[Any], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.set_vexpand(True)
@@ -231,11 +325,18 @@ class PlaylistsPanel(Gtk.Box):
         self._on_changed = on_changed
         self._on_toast = on_toast
         self._on_ask_ai = on_ask_ai
+        self._on_open_builder = on_open_builder
+        self._on_undo = on_undo
+        self._has_undo = has_undo or (lambda: False)
+        self._on_record_undo = on_record_undo
+        self._last_undo_token: Any = None
 
         self._playlists: list[AudioPlaylist] = []
         self._active_pl_id: str | None = None
         self._active_entry_id: str | None = None
         self._selected_pl_id: str | None = None
+        self._select_mode: bool = False
+        self._checked_ids: set[str] = set()
 
         self._content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._content.set_vexpand(True)
@@ -266,11 +367,20 @@ class PlaylistsPanel(Gtk.Box):
         root = self.get_root()
         return root if isinstance(root, Gtk.Window) else None
 
+    def _record_undo(self, token: Any) -> None:
+        if token is None:
+            return
+        if self._on_record_undo is not None:
+            self._on_record_undo(token)
+        else:
+            self._last_undo_token = token
+
     def _create_playlist(self) -> None:
         def _submit(name: str) -> None:
-            pl = self._store.create_playlist(name)
-            if pl is not None:
-                self._selected_pl_id = pl.id
+            res = self._store.create_with_entries(name, ())
+            if res.ok and res.playlist_id:
+                self._record_undo(res.undo_token)
+                self._selected_pl_id = res.playlist_id
                 self._notify_changed()
 
         _prompt_name_dialog(
@@ -283,7 +393,9 @@ class PlaylistsPanel(Gtk.Box):
 
     def _rename_playlist(self, pl: AudioPlaylist) -> None:
         def _submit(name: str) -> None:
-            if self._store.rename_playlist(pl.id, name):
+            res = self._store.rename_playlist_checked(pl.id, name)
+            if res.ok:
+                self._record_undo(res.undo_token)
                 self._notify_changed()
 
         _prompt_name_dialog(
@@ -294,14 +406,114 @@ class PlaylistsPanel(Gtk.Box):
             on_submit=_submit,
         )
 
+    def _duplicate_playlist(self, pl: AudioPlaylist) -> None:
+        def _submit(name: str) -> None:
+            res = self._store.duplicate_playlist(pl.id, name)
+            if res.ok and res.playlist_id:
+                self._record_undo(res.undo_token)
+                self._selected_pl_id = res.playlist_id
+                if self._on_toast is not None:
+                    self._on_toast(_('Duplicated "{0}" as "{1}"').format(pl.name, name))
+                self._notify_changed()
+
+        _prompt_name_dialog(
+            self._parent_window(),
+            title=_("Duplicate playlist"),
+            initial=f"{pl.name} (Copy)",
+            confirm_label=_("Duplicate"),
+            on_submit=_submit,
+        )
+
     def _delete_playlist(self, pl: AudioPlaylist) -> None:
-        removed = self._store.delete_playlist(pl.id)
-        if removed is not None:
-            if self._selected_pl_id == pl.id:
-                self._selected_pl_id = None
-            if self._on_toast is not None:
-                self._on_toast(_('Deleted "{0}"').format(pl.name))
-            self._notify_changed()
+        def _confirm() -> None:
+            res = self._store.delete_playlist_checked(pl.id, expected_revision=pl.revision)
+            if res.ok:
+                self._record_undo(res.undo_token)
+                if self._selected_pl_id == pl.id:
+                    self._selected_pl_id = None
+                    self._select_mode = False
+                    self._checked_ids.clear()
+                if self._on_toast is not None:
+                    self._on_toast(_('Deleted "{0}"').format(pl.name))
+                self._notify_changed()
+            elif self._on_toast is not None and res.message:
+                self._on_toast(res.message)
+
+        _confirm_dialog(
+            self._parent_window(),
+            title=_("Delete playlist"),
+            body=_('Delete "{0}" ({1} items)?').format(pl.name, len(pl.items)),
+            confirm_label=_("Delete"),
+            on_confirm=_confirm,
+        )
+
+    def _clear_playlist(self, pl: AudioPlaylist) -> None:
+        if not pl.items:
+            return
+
+        def _confirm() -> None:
+            res = self._store.clear_playlist(pl.id, expected_revision=pl.revision)
+            if res.ok:
+                self._record_undo(res.undo_token)
+                self._select_mode = False
+                self._checked_ids.clear()
+                if self._on_toast is not None:
+                    self._on_toast(_('Cleared "{0}"').format(pl.name))
+                self._notify_changed()
+            elif self._on_toast is not None and res.message:
+                self._on_toast(res.message)
+
+        _confirm_dialog(
+            self._parent_window(),
+            title=_("Clear playlist"),
+            body=_('Remove all {0} items from "{1}"?').format(len(pl.items), pl.name),
+            confirm_label=_("Clear"),
+            on_confirm=_confirm,
+        )
+
+    def _remove_selected_entries(self, pl: AudioPlaylist) -> None:
+        targets = [e for e in pl.items if e.id in self._checked_ids]
+        if not targets:
+            return
+        preview = "\n".join(f"• {e.title}" for e in targets[:8])
+        if len(targets) > 8:
+            preview += f"\n… (+{len(targets) - 8})"
+
+        def _confirm() -> None:
+            res = self._store.remove_entries_by_ids(
+                pl.id, {e.id for e in targets}, expected_revision=pl.revision
+            )
+            if res.ok:
+                self._record_undo(res.undo_token)
+                self._select_mode = False
+                self._checked_ids.clear()
+                if self._on_toast is not None:
+                    self._on_toast(_('Removed {0} items from "{1}"').format(res.affected_count, pl.name))
+                self._notify_changed()
+            elif self._on_toast is not None and res.message:
+                self._on_toast(res.message)
+
+        _confirm_dialog(
+            self._parent_window(),
+            title=_("Remove selected items"),
+            body=f"{_('Remove {0} items from \"{1}\"?').format(len(targets), pl.name)}\n\n{preview}",
+            confirm_label=_("Remove"),
+            on_confirm=_confirm,
+        )
+
+    def _undo_last(self) -> None:
+        if self._on_undo is not None and self._has_undo():
+            self._on_undo()
+            return
+        if self._last_undo_token is not None:
+            res = self._store.undo(self._last_undo_token)
+            if res.ok:
+                self._last_undo_token = None
+                if self._on_toast is not None:
+                    self._on_toast(_("Undone."))
+                self._notify_changed()
+            elif self._on_toast is not None:
+                self._on_toast(res.message)
 
     def _rebuild(self) -> None:
         _clear_box(self._content)
@@ -324,6 +536,13 @@ class PlaylistsPanel(Gtk.Box):
         cnt.set_xalign(0.0)
         cnt.set_hexpand(True)
         hdr.append(cnt)
+
+        if self._last_undo_token is not None or self._has_undo():
+            undo_btn = Gtk.Button(label=f"↶ {_('Undo')}")
+            undo_btn.add_css_class("erm-btn")
+            undo_btn.set_focus_on_click(False)
+            undo_btn.connect("clicked", lambda _b: self._undo_last())
+            hdr.append(undo_btn)
 
         if self._on_ask_ai is not None:
             ai_btn = Gtk.Button(label=f"✨ {_('Ask AI')}")
@@ -403,6 +622,8 @@ class PlaylistsPanel(Gtk.Box):
 
     def _select_playlist(self, playlist_id: str | None) -> None:
         self._selected_pl_id = playlist_id
+        self._select_mode = False
+        self._checked_ids.clear()
         self._rebuild()
 
     def _build_detail(self, pl: AudioPlaylist) -> None:
@@ -416,22 +637,48 @@ class PlaylistsPanel(Gtk.Box):
         back_btn.connect("clicked", lambda _b: self._select_playlist(None))
         hdr.append(back_btn)
 
-        title = Gtk.Label(label=pl.name)
+        title = Gtk.Label(label="")
+        title.set_use_markup(False)
+        title.set_text(pl.name)
         title.add_css_class("erm-station-name")
         title.set_xalign(0.0)
         title.set_hexpand(True)
         title.set_ellipsize(Pango.EllipsizeMode.END)
         hdr.append(title)
 
-        ren_btn = Gtk.Button(label="✎")
-        ren_btn.add_css_class("erm-collapse-btn")
-        ren_btn.set_focus_on_click(False)
-        ren_btn.set_tooltip_text(_("Rename"))
-        ren_btn.connect("clicked", lambda _b: self._rename_playlist(pl))
-        hdr.append(ren_btn)
+        if self._last_undo_token is not None or self._has_undo():
+            undo_btn = Gtk.Button(label="↶")
+            undo_btn.add_css_class("erm-collapse-btn")
+            undo_btn.set_focus_on_click(False)
+            undo_btn.set_tooltip_text(_("Undo"))
+            undo_btn.connect("clicked", lambda _b: self._undo_last())
+            hdr.append(undo_btn)
+
+        more_btn = Gtk.MenuButton(label="⋯")
+        more_btn.add_css_class("erm-collapse-btn")
+        more_btn.set_focus_on_click(False)
+        more_pop = Gtk.Popover()
+        more_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        for lbl_txt, cb, enabled in (
+            (_("Rename"), lambda: self._rename_playlist(pl), True),
+            (_("Duplicate"), lambda: self._duplicate_playlist(pl), True),
+            (_("Clear playlist"), lambda: self._clear_playlist(pl), bool(pl.items)),
+            (_("Delete"), lambda: self._delete_playlist(pl), True),
+        ):
+            mb = Gtk.Button(label=lbl_txt)
+            mb.add_css_class("erm-btn")
+            mb.set_sensitive(enabled)
+            mb.connect("clicked", lambda _b, fn=cb: (more_pop.popdown(), fn()))
+            more_box.append(mb)
+        more_pop.set_child(more_box)
+        more_btn.set_popover(more_pop)
+        hdr.append(more_btn)
         self._content.append(hdr)
 
-        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        actions = Gtk.FlowBox()
+        actions.set_selection_mode(Gtk.SelectionMode.NONE)
+        actions.set_row_spacing(4)
+        actions.set_column_spacing(4)
         actions.set_margin_start(8)
         actions.set_margin_end(8)
         play_btn = Gtk.Button(label=f"▶ {_('Play')}")
@@ -441,6 +688,59 @@ class PlaylistsPanel(Gtk.Box):
         play_btn.set_sensitive(bool(pl.items))
         play_btn.connect("clicked", lambda _b: self._on_play_playlist(pl.id))
         actions.append(play_btn)
+
+        if self._on_open_builder is not None:
+            add_btn = Gtk.Button(label=f"+ {_('Add music')}")
+            add_btn.add_css_class("erm-btn")
+            add_btn.set_focus_on_click(False)
+            add_btn.connect("clicked", lambda _b: self._on_open_builder(pl.id))  # type: ignore[misc]
+            actions.append(add_btn)
+
+        if len(pl.items) >= 2:
+            sort_btn = Gtk.MenuButton(label=f"⇅ {_('Sort')}")
+            sort_btn.add_css_class("erm-btn")
+            sort_btn.set_focus_on_click(False)
+            spop = Gtk.Popover()
+            sbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            for order_key, order_lbl in (
+                ("podcasts_first", _("Podcasts first")),
+                ("streaming_first", _("Music first")),
+                ("shortest_first", _("Shortest first")),
+                ("longest_first", _("Longest first")),
+                ("title_asc", _("Title A–Z")),
+                ("artist_asc", _("Artist A–Z")),
+            ):
+                sb = Gtk.Button(label=order_lbl)
+                sb.add_css_class("erm-btn")
+
+                def _do_sort(_b: Gtk.Button, ok_key: str = order_key) -> None:
+                    spop.popdown()
+                    res = self._store.sort_entries_checked(pl.id, ok_key)
+                    if res.ok and res.error_code != "unchanged":
+                        self._record_undo(res.undo_token)
+                        if self._on_toast is not None:
+                            self._on_toast(_('Sorted "{0}"').format(pl.name))
+                        self._notify_changed()
+
+                sb.connect("clicked", _do_sort)
+                sbox.append(sb)
+            spop.set_child(sbox)
+            sort_btn.set_popover(spop)
+            actions.append(sort_btn)
+
+        if pl.items:
+            sel_btn = Gtk.ToggleButton(label=_("Select"))
+            sel_btn.set_active(self._select_mode)
+            sel_btn.set_focus_on_click(False)
+
+            def _toggle_sel(b: Gtk.ToggleButton) -> None:
+                self._select_mode = b.get_active()
+                if not self._select_mode:
+                    self._checked_ids.clear()
+                self._rebuild()
+
+            sel_btn.connect("toggled", _toggle_sel)
+            actions.append(sel_btn)
 
         if self._active_pl_id == pl.id:
             prev_btn = Gtk.Button(label="⏮")
@@ -474,6 +774,56 @@ class PlaylistsPanel(Gtk.Box):
             actions.append(q_btn)
         self._content.append(actions)
 
+        if any(e.kind == "streaming" for e in pl.items):
+            hint_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hint_row.set_margin_start(8)
+            hint_row.set_margin_end(8)
+            hint_lbl = Gtk.Label(
+                label=_("Music titles play via your signed-in browser or player app (Cider / Spotify).")
+            )
+            hint_lbl.set_use_markup(False)
+            hint_lbl.set_wrap(True)
+            hint_lbl.set_xalign(0.0)
+            hint_lbl.set_hexpand(True)
+            hint_lbl.add_css_class("erm-station-meta")
+            hint_row.append(hint_lbl)
+
+            def _open_pl_guide(_b: Gtk.Button) -> None:
+                from .streaming_view import show_remote_playback_guide_dialog
+
+                root = self.get_root()
+                show_remote_playback_guide_dialog(root if isinstance(root, Gtk.Window) else None)
+
+            pl_guide_btn = Gtk.Button(label=_("How to play"))
+            pl_guide_btn.add_css_class("erm-btn")
+            pl_guide_btn.set_focus_on_click(False)
+            pl_guide_btn.set_valign(Gtk.Align.CENTER)
+            pl_guide_btn.connect("clicked", _open_pl_guide)
+            hint_row.append(pl_guide_btn)
+            self._content.append(hint_row)
+
+        if self._select_mode:
+            sbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            sbar.set_margin_start(8)
+            sbar.set_margin_end(8)
+            sl_lbl = Gtk.Label(label=_("{0} selected").format(len(self._checked_ids)))
+            sl_lbl.add_css_class("erm-station-meta")
+            sbar.append(sl_lbl)
+            all_b = Gtk.Button(label=_("Select all"))
+            all_b.add_css_class("erm-btn")
+            all_b.connect("clicked", lambda _b: (self._checked_ids.update(e.id for e in pl.items), self._rebuild()))
+            sbar.append(all_b)
+            clr_b = Gtk.Button(label=_("Clear selection"))
+            clr_b.add_css_class("erm-btn")
+            clr_b.connect("clicked", lambda _b: (self._checked_ids.clear(), self._rebuild()))
+            sbar.append(clr_b)
+            rm_sel_b = Gtk.Button(label=_("Remove selected"))
+            rm_sel_b.add_css_class("erm-btn")
+            rm_sel_b.set_sensitive(bool(self._checked_ids))
+            rm_sel_b.connect("clicked", lambda _b: self._remove_selected_entries(pl))
+            sbar.append(rm_sel_b)
+            self._content.append(sbar)
+
         if not pl.items:
             empty = Gtk.Label(
                 label=_("No items yet. Use the + Playlist button on any podcast episode or music item.")
@@ -500,9 +850,25 @@ class PlaylistsPanel(Gtk.Box):
             if self._active_pl_id == pl.id and self._active_entry_id == entry.id:
                 row.add_css_class("active")
 
+            if self._select_mode:
+                chk = Gtk.CheckButton()
+                chk.set_active(entry.id in self._checked_ids)
+
+                def _on_chk(b: Gtk.CheckButton, eid: str = entry.id) -> None:
+                    if b.get_active():
+                        self._checked_ids.add(eid)
+                    else:
+                        self._checked_ids.discard(eid)
+                    self._rebuild()
+
+                chk.connect("toggled", _on_chk)
+                row.append(chk)
+
             meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
             meta.set_hexpand(True)
-            tl = Gtk.Label(label=entry.title)
+            tl = Gtk.Label(label="")
+            tl.set_use_markup(False)
+            tl.set_text(entry.title)
             tl.set_xalign(0.0)
             tl.set_ellipsize(Pango.EllipsizeMode.END)
             meta.append(tl)
@@ -517,50 +883,56 @@ class PlaylistsPanel(Gtk.Box):
                 parts.append(entry.subtitle)
             if entry.duration_sec > 0:
                 parts.append(format_duration(entry.duration_sec))
-            sl = Gtk.Label(label=" · ".join(parts))
+            sl = Gtk.Label(label="")
+            sl.set_use_markup(False)
+            sl.set_text(" · ".join(parts))
             sl.add_css_class("erm-station-meta")
             sl.set_xalign(0.0)
             sl.set_ellipsize(Pango.EllipsizeMode.END)
             meta.append(sl)
             row.append(meta)
 
-            if idx > 0:
-                up_btn = Gtk.Button(label="↑")
-                up_btn.add_css_class("erm-collapse-btn")
-                up_btn.set_focus_on_click(False)
-                up_btn.connect("clicked", lambda _b, i=idx: self._move(pl.id, i, i - 1))
-                row.append(up_btn)
-            if idx + 1 < len(pl.items):
-                dn_btn = Gtk.Button(label="↓")
-                dn_btn.add_css_class("erm-collapse-btn")
-                dn_btn.set_focus_on_click(False)
-                dn_btn.connect("clicked", lambda _b, i=idx: self._move(pl.id, i, i + 1))
-                row.append(dn_btn)
+            if not self._select_mode:
+                if idx > 0:
+                    up_btn = Gtk.Button(label="↑")
+                    up_btn.add_css_class("erm-collapse-btn")
+                    up_btn.set_focus_on_click(False)
+                    up_btn.connect("clicked", lambda _b, i=idx: self._move(pl.id, i, i - 1))
+                    row.append(up_btn)
+                if idx + 1 < len(pl.items):
+                    dn_btn = Gtk.Button(label="↓")
+                    dn_btn.add_css_class("erm-collapse-btn")
+                    dn_btn.set_focus_on_click(False)
+                    dn_btn.connect("clicked", lambda _b, i=idx: self._move(pl.id, i, i + 1))
+                    row.append(dn_btn)
 
-            play_e_btn = Gtk.Button(label="▶")
-            play_e_btn.add_css_class("erm-btn")
-            play_e_btn.set_focus_on_click(False)
-            play_e_btn.set_tooltip_text(_("Play"))
-            play_e_btn.connect("clicked", lambda _b, eid=entry.id: self._on_play_entry(pl.id, eid))
-            row.append(play_e_btn)
+                play_e_btn = Gtk.Button(label="▶")
+                play_e_btn.add_css_class("erm-btn")
+                play_e_btn.set_focus_on_click(False)
+                play_e_btn.set_tooltip_text(_("Play"))
+                play_e_btn.connect("clicked", lambda _b, eid=entry.id: self._on_play_entry(pl.id, eid))
+                row.append(play_e_btn)
 
-            rm_btn = Gtk.Button(label="×")
-            rm_btn.add_css_class("erm-collapse-btn")
-            rm_btn.set_focus_on_click(False)
-            rm_btn.set_tooltip_text(_("Remove"))
-            rm_btn.connect("clicked", lambda _b, e=entry: self._remove_entry(pl.id, e))
-            row.append(rm_btn)
+                rm_btn = Gtk.Button(label="×")
+                rm_btn.add_css_class("erm-collapse-btn")
+                rm_btn.set_focus_on_click(False)
+                rm_btn.set_tooltip_text(_("Remove"))
+                rm_btn.connect("clicked", lambda _b, e=entry: self._remove_entry(pl.id, e))
+                row.append(rm_btn)
             rows.append(row)
 
         self._content.append(scroll)
 
     def _move(self, playlist_id: str, old_idx: int, new_idx: int) -> None:
-        if self._store.move_entry(playlist_id, old_idx, new_idx):
+        res = self._store.move_entry_checked(playlist_id, old_idx, new_idx)
+        if res.ok:
+            self._record_undo(res.undo_token)
             self._notify_changed()
 
     def _remove_entry(self, playlist_id: str, entry: AudioPlaylistEntry) -> None:
-        removed = self._store.remove_entry(playlist_id, entry.id)
-        if removed is not None:
+        res = self._store.remove_entries_by_ids(playlist_id, {entry.id})
+        if res.ok:
+            self._record_undo(res.undo_token)
             if self._on_toast is not None:
                 self._on_toast(_('Removed "{0}"').format(entry.title))
             self._notify_changed()

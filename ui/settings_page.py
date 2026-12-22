@@ -8,7 +8,9 @@ from typing import Any, Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk
+
+from radio.streaming import _open_external_url
 
 from radio.ask_ai import (
     FAVORITES_CONSENT_HINT,
@@ -739,59 +741,110 @@ class SettingsPage(Gtk.Box):
         # Category: Music Services (Spotify PKCE, Apple Music, Amazon Music, MPRIS)
         page_music = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 
+        guide_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        guide_card.add_css_class("erm-card")
+        guide_meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        guide_meta.set_hexpand(True)
+        guide_title = Gtk.Label(label=_("How to use browser & remote player apps"))
+        guide_title.set_use_markup(False)
+        guide_title.set_xalign(0.0)
+        guide_title.set_wrap(True)
+        guide_title.add_css_class("erm-station-name")
+        guide_meta.append(guide_title)
+        guide_sub = Gtk.Label(
+            label=_(
+                "Step-by-step guide for playing Apple Music, Spotify & Amazon Music playlist titles."
+            )
+        )
+        guide_sub.set_use_markup(False)
+        guide_sub.set_xalign(0.0)
+        guide_sub.set_wrap(True)
+        guide_sub.add_css_class("erm-station-meta")
+        guide_meta.append(guide_sub)
+        guide_card.append(guide_meta)
+
+        def _open_music_guide(_b: Gtk.Button) -> None:
+            from .streaming_view import show_remote_playback_guide_dialog
+
+            root = self.get_root()
+            show_remote_playback_guide_dialog(root if isinstance(root, Gtk.Window) else None)
+
+        open_guide_btn = Gtk.Button(label=_("Open guide"))
+        open_guide_btn.add_css_class("erm-btn")
+        open_guide_btn.set_valign(Gtk.Align.CENTER)
+        open_guide_btn.connect("clicked", _open_music_guide)
+        guide_card.append(open_guide_btn)
+        page_music.append(guide_card)
+
         sp_data = streaming_auth.get_spotify() if streaming_auth is not None else {}
         am_data = streaming_auth.get_apple_music() if streaming_auth is not None else {}
 
-        card_sp = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        card_sp.add_css_class("erm-card")
-        card_sp.append(self._heading("Spotify (PKCE)"))
-
-        self._sp_client_entry = Gtk.Entry()
-        self._sp_client_entry.set_placeholder_text(_("Spotify Client ID"))
-        self._sp_client_entry.set_text(str(sp_data.get("client_id") or ""))
-        self._sp_client_entry.set_hexpand(True)
-        guard_text_field(self._sp_client_entry)
-        card_sp.append(
-            self._row(
-                _("Client ID"),
-                self._sp_client_entry,
-                _("Personal Tier requires Spotify Premium. Redirect URI: http://127.0.0.1:8888/callback"),
-            )
-        )
-
-        sp_btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._sp_status_lbl = Gtk.Label(
-            label=_("Connected") if (sp_data.get("access_token") or sp_data.get("refresh_token")) else _("Not connected")
-        )
-        self._sp_status_lbl.add_css_class("erm-station-meta")
-        self._sp_status_lbl.set_xalign(0.0)
-        self._sp_status_lbl.set_hexpand(True)
-        sp_btn_row.append(self._sp_status_lbl)
-
-        self._sp_connect_btn = Gtk.Button(label=_("Connect Spotify (PKCE)"))
-        self._sp_connect_btn.add_css_class("erm-btn")
-        self._sp_connect_btn.connect(
-            "clicked",
-            lambda _b: self._on_spotify_connect(self._sp_client_entry.get_text().strip())
-            if self._on_spotify_connect is not None
-            else None,
-        )
-        sp_btn_row.append(self._sp_connect_btn)
-
-        self._sp_disconnect_btn = Gtk.Button(label=_("Disconnect"))
-        self._sp_disconnect_btn.add_css_class("erm-btn")
-        self._sp_disconnect_btn.set_visible(bool(sp_data.get("access_token") or sp_data.get("refresh_token")))
-        self._sp_disconnect_btn.connect(
-            "clicked",
-            lambda _b: self._on_spotify_disconnect() if self._on_spotify_disconnect is not None else None,
-        )
-        sp_btn_row.append(self._sp_disconnect_btn)
-        card_sp.append(sp_btn_row)
-        page_music.append(card_sp)
-
         card_am = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         card_am.add_css_class("erm-card")
-        card_am.append(self._heading("Apple Music"))
+        am_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        am_title = self._heading("Apple Music")
+        am_title.set_hexpand(True)
+        am_hdr.append(am_title)
+        self._am_status_lbl = Gtk.Label(
+            label=_("Connected · Private library")
+            if (am_data.get("developer_token") and am_data.get("user_token"))
+            else (
+                _("Catalog API only")
+                if am_data.get("developer_token")
+                else _("Search ready · External player")
+            )
+        )
+        self._am_status_lbl.set_use_markup(False)
+        self._am_status_lbl.add_css_class("erm-station-meta")
+        am_hdr.append(self._am_status_lbl)
+        card_am.append(am_hdr)
+
+        am_desc = Gtk.Label(
+            label=_(
+                "Search Apple Music songs and build AI playlists immediately — no login inside this app is required. Because Apple DRM-protects streams, clicking Play opens full songs in your signed-in browser or a desktop player app (browser sign-in is private and does not change the badge above)."
+            )
+        )
+        am_desc.set_use_markup(False)
+        am_desc.add_css_class("erm-station-meta")
+        am_desc.set_xalign(0.0)
+        am_desc.set_wrap(True)
+        card_am.append(am_desc)
+
+        am_web_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        am_open_btn = Gtk.Button(label=_("Open Apple Music in browser"))
+        am_open_btn.add_css_class("erm-btn")
+        am_open_btn.connect("clicked", lambda _b: _open_external_url("https://music.apple.com"))
+        am_web_row.append(am_open_btn)
+
+        am_cider_btn = Gtk.Button(label=_("Get Cider (Apple Music player)"))
+        am_cider_btn.add_css_class("erm-btn")
+        am_cider_btn.connect("clicked", lambda _b: _open_external_url("https://cider.sh"))
+        am_web_row.append(am_cider_btn)
+        card_am.append(am_web_row)
+
+        am_tip = Gtk.Label(
+            label=_(
+                "Best experience on Linux: use Cider (paid desktop Apple Music client with full subscription playback and MPRIS controls) or stay signed in at music.apple.com in your browser."
+            )
+        )
+        am_tip.set_use_markup(False)
+        am_tip.add_css_class("erm-dim")
+        am_tip.set_xalign(0.0)
+        am_tip.set_wrap(True)
+        card_am.append(am_tip)
+
+        am_exp = Gtk.Expander(label=_("Advanced: Personal library tokens (optional)"))
+        am_exp.set_expanded(bool(am_data.get("developer_token")))
+        am_adv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        am_adv_box.set_margin_top(6)
+
+        am_adv_note = Gtk.Label(
+            label=_("Only needed if you have an Apple Developer token to load private playlists.")
+        )
+        am_adv_note.add_css_class("erm-dim")
+        am_adv_note.set_xalign(0.0)
+        am_adv_note.set_wrap(True)
+        am_adv_box.append(am_adv_note)
 
         self._am_dev_entry = Gtk.Entry()
         self._am_dev_entry.set_visibility(False)
@@ -799,7 +852,13 @@ class SettingsPage(Gtk.Box):
         self._am_dev_entry.set_text(str(am_data.get("developer_token") or ""))
         self._am_dev_entry.set_hexpand(True)
         guard_text_field(self._am_dev_entry, max_length=2048)
-        card_am.append(self._row(_("Developer Token"), self._am_dev_entry, _("Optional advanced setup: Apple MusicKit Developer JWT (ES256)")))
+        am_adv_box.append(
+            self._row(
+                _("Developer Token"),
+                self._am_dev_entry,
+                _("Optional advanced setup: Apple MusicKit Developer JWT (ES256)"),
+            )
+        )
 
         self._am_user_entry = Gtk.Entry()
         self._am_user_entry.set_visibility(False)
@@ -807,17 +866,15 @@ class SettingsPage(Gtk.Box):
         self._am_user_entry.set_text(str(am_data.get("user_token") or ""))
         self._am_user_entry.set_hexpand(True)
         guard_text_field(self._am_user_entry, max_length=2048)
-        card_am.append(self._row(_("User Token"), self._am_user_entry, _("Optional Apple Music User Token for library playlists")))
+        am_adv_box.append(
+            self._row(
+                _("User Token"),
+                self._am_user_entry,
+                _("Optional Apple Music User Token for library playlists"),
+            )
+        )
 
         am_btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self._am_status_lbl = Gtk.Label(
-            label=_("Configured") if am_data.get("developer_token") else _("Not configured")
-        )
-        self._am_status_lbl.add_css_class("erm-station-meta")
-        self._am_status_lbl.set_xalign(0.0)
-        self._am_status_lbl.set_hexpand(True)
-        am_btn_row.append(self._am_status_lbl)
-
         am_save_btn = Gtk.Button(label=_("Save Tokens"))
         am_save_btn.add_css_class("erm-btn")
         am_save_btn.connect(
@@ -835,8 +892,141 @@ class SettingsPage(Gtk.Box):
         am_clear_btn.add_css_class("erm-btn")
         am_clear_btn.connect("clicked", self._on_clear_apple_tokens)
         am_btn_row.append(am_clear_btn)
-        card_am.append(am_btn_row)
+        am_adv_box.append(am_btn_row)
+        am_exp.set_child(am_adv_box)
+        card_am.append(am_exp)
         page_music.append(card_am)
+
+        card_sp = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card_sp.add_css_class("erm-card")
+        sp_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sp_title = self._heading("Spotify")
+        sp_title.set_hexpand(True)
+        sp_hdr.append(sp_title)
+        sp_connected = bool(
+            sp_data.get("client_id")
+            and (sp_data.get("access_token") or sp_data.get("refresh_token"))
+        )
+        self._sp_status_lbl = Gtk.Label(
+            label=_("Connected · Remote control")
+            if sp_connected
+            else _("Links only · Not connected")
+        )
+        self._sp_status_lbl.set_use_markup(False)
+        self._sp_status_lbl.add_css_class("erm-station-meta")
+        sp_hdr.append(self._sp_status_lbl)
+        card_sp.append(sp_hdr)
+
+        sp_desc = Gtk.Label(
+            label=_(
+                "Without sign-in: paste Spotify links and control the Spotify desktop app or browser automatically. With sign-in below: search Spotify, browse your playlists & podcasts, build AI playlists, and send tracks to Spotify Queue (direct playback control requires Spotify Premium and an open Spotify player)."
+            )
+        )
+        sp_desc.set_use_markup(False)
+        sp_desc.add_css_class("erm-station-meta")
+        sp_desc.set_xalign(0.0)
+        sp_desc.set_wrap(True)
+        card_sp.append(sp_desc)
+
+        sp_links_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sp_web_btn = Gtk.Button(label=_("Open Spotify in browser"))
+        sp_web_btn.add_css_class("erm-btn")
+        sp_web_btn.connect("clicked", lambda _b: _open_external_url("https://open.spotify.com"))
+        sp_links_row.append(sp_web_btn)
+
+        sp_app_btn = Gtk.Button(label=_("Get Spotify Desktop App"))
+        sp_app_btn.add_css_class("erm-btn")
+        sp_app_btn.connect("clicked", lambda _b: _open_external_url("https://www.spotify.com/download"))
+        sp_links_row.append(sp_app_btn)
+        card_sp.append(sp_links_row)
+
+        sp_exp = Gtk.Expander(label=_("Connect Spotify account (advanced setup)"))
+        sp_exp.set_expanded(
+            bool(sp_data.get("access_token") or sp_data.get("refresh_token") or sp_data.get("client_id"))
+        )
+        sp_adv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        sp_adv_box.set_margin_top(6)
+
+        sp_prem = Gtk.Label(
+            label=_("Direct playback control requires Spotify Premium and a free Spotify Dashboard app.")
+        )
+        sp_prem.add_css_class("erm-dim")
+        sp_prem.set_xalign(0.0)
+        sp_prem.set_wrap(True)
+        sp_adv_box.append(sp_prem)
+
+        sp_dash_btn = Gtk.Button(label=_("Open Spotify Dashboard"))
+        sp_dash_btn.add_css_class("erm-btn")
+        sp_dash_btn.set_halign(Gtk.Align.START)
+        sp_dash_btn.connect(
+            "clicked", lambda _b: _open_external_url("https://developer.spotify.com/dashboard")
+        )
+        sp_adv_box.append(sp_dash_btn)
+
+        sp_steps = Gtk.Label(
+            label=_(
+                "To connect your account: create a free app in Spotify Dashboard, add the Redirect URI below, paste the Client ID, and click Sign in."
+            )
+        )
+        sp_steps.add_css_class("erm-dim")
+        sp_steps.set_xalign(0.0)
+        sp_steps.set_wrap(True)
+        sp_adv_box.append(sp_steps)
+
+        self._sp_client_entry = Gtk.Entry()
+        self._sp_client_entry.set_placeholder_text(_("Spotify Client ID"))
+        self._sp_client_entry.set_text(str(sp_data.get("client_id") or ""))
+        self._sp_client_entry.set_hexpand(True)
+        guard_text_field(self._sp_client_entry)
+        sp_adv_box.append(self._row(_("Client ID"), self._sp_client_entry, ""))
+
+        redir_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        redir_lbl = Gtk.Label(label="http://127.0.0.1:8888/callback")
+        redir_lbl.set_selectable(True)
+        redir_lbl.set_xalign(0.0)
+        redir_lbl.set_hexpand(True)
+        redir_lbl.add_css_class("erm-station-meta")
+        redir_row.append(redir_lbl)
+        copy_redir_btn = Gtk.Button(label=_("Copy Redirect URI"))
+        copy_redir_btn.add_css_class("erm-btn")
+
+        def _copy_redir(_b: Gtk.Button) -> None:
+            disp = Gdk.Display.get_default()
+            if disp is not None:
+                disp.get_clipboard().set("http://127.0.0.1:8888/callback")
+
+        copy_redir_btn.connect("clicked", _copy_redir)
+        redir_row.append(copy_redir_btn)
+        sp_adv_box.append(redir_row)
+
+        sp_btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._sp_connect_btn = Gtk.Button(label=_("Sign in with Spotify"))
+        self._sp_connect_btn.add_css_class("erm-btn")
+        self._sp_connect_btn.set_sensitive(bool(self._sp_client_entry.get_text().strip()))
+        self._sp_client_entry.connect(
+            "changed",
+            lambda e: self._sp_connect_btn.set_sensitive(bool(e.get_text().strip())),
+        )
+        self._sp_connect_btn.connect(
+            "clicked",
+            lambda _b: self._on_spotify_connect(self._sp_client_entry.get_text().strip())
+            if self._on_spotify_connect is not None
+            else None,
+        )
+        sp_btn_row.append(self._sp_connect_btn)
+
+        self._sp_disconnect_btn = Gtk.Button(label=_("Disconnect"))
+        self._sp_disconnect_btn.add_css_class("erm-btn")
+        self._sp_disconnect_btn.set_visible(sp_connected)
+        self._sp_disconnect_btn.connect(
+            "clicked",
+            lambda _b: self._on_spotify_disconnect() if self._on_spotify_disconnect is not None else None,
+        )
+        sp_btn_row.append(self._sp_disconnect_btn)
+        sp_adv_box.append(sp_btn_row)
+        sp_exp.set_child(sp_adv_box)
+        card_sp.append(sp_exp)
+        page_music.append(card_sp)
 
         card_amz = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         card_amz.add_css_class("erm-card")
@@ -1483,11 +1673,21 @@ class SettingsPage(Gtk.Box):
         return sw
 
     def _on_clear_apple_tokens(self, _btn: Gtk.Button) -> None:
-        self._am_dev_entry.set_text("")
-        self._am_user_entry.set_text("")
         if self._on_apple_tokens_saved is not None:
             self._on_apple_tokens_saved("", "")
-        self._am_status_lbl.set_text(_("Not configured"))
+        am_cur = (
+            self._streaming_auth.get_apple_music()
+            if getattr(self, "_streaming_auth", None) is not None
+            else {}
+        )
+        if am_cur.get("developer_token") and am_cur.get("user_token"):
+            self._am_status_lbl.set_text(_("Connected · Private library"))
+        elif am_cur.get("developer_token"):
+            self._am_status_lbl.set_text(_("Catalog API only"))
+        else:
+            self._am_dev_entry.set_text("")
+            self._am_user_entry.set_text("")
+            self._am_status_lbl.set_text(_("Search ready · External player"))
 
     def refresh_streaming_status(
         self,
@@ -1496,12 +1696,20 @@ class SettingsPage(Gtk.Box):
         spotify_client_id: str | None = None,
         apple_configured: bool | None = None,
     ) -> None:
-        self._sp_status_lbl.set_text(_("Connected") if spotify_connected else _("Not connected"))
+        self._sp_status_lbl.set_text(
+            _("Connected · Remote control") if spotify_connected else _("Links only · Not connected")
+        )
         self._sp_disconnect_btn.set_visible(spotify_connected)
         if spotify_client_id is not None and spotify_client_id != self._sp_client_entry.get_text().strip():
             self._sp_client_entry.set_text(spotify_client_id)
         if apple_configured is not None:
-            self._am_status_lbl.set_text(_("Configured") if apple_configured else _("Not configured"))
+            am_cur = self._streaming_auth.get_apple_music() if getattr(self, "_streaming_auth", None) is not None else {}
+            if apple_configured and am_cur.get("user_token"):
+                self._am_status_lbl.set_text(_("Connected · Private library"))
+            elif apple_configured:
+                self._am_status_lbl.set_text(_("Catalog API only"))
+            else:
+                self._am_status_lbl.set_text(_("Search ready · External player"))
 
     def _emit(self, key: str, value: Any) -> None:
         if self._ready:

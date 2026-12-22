@@ -74,6 +74,10 @@ class FavoritesPanel(Gtk.Box):
         on_playlists_changed: Callable[[], None] | None = None,
         on_toast: Callable[[str], None] | None = None,
         on_ask_ai_playlists: Callable[[], None] | None = None,
+        on_open_playlist_builder: Callable[[str | None], None] | None = None,
+        on_undo_playlist: Callable[[], None] | None = None,
+        has_playlist_undo: Callable[[], bool] | None = None,
+        on_record_playlist_undo: Callable[[Any], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.add_css_class("erm-sidebar")
@@ -288,6 +292,10 @@ class FavoritesPanel(Gtk.Box):
                 on_changed=on_playlists_changed,
                 on_toast=on_toast,
                 on_ask_ai=on_ask_ai_playlists,
+                on_open_builder=on_open_playlist_builder,
+                on_undo=on_undo_playlist,
+                has_undo=has_playlist_undo,
+                on_record_undo=on_record_playlist_undo,
             )
             panel.set_visible(False)
             self._playlists_panel = panel

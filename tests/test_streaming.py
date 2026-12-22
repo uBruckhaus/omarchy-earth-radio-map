@@ -175,6 +175,64 @@ class TestStreamingModelsAndStores(unittest.TestCase):
         self.assertEqual(info["artist"], "M83")
         self.assertEqual(info["artwork_url"], "https://i.scdn.co/image/abc")
 
+    def test_mpris_browser_and_cider_provider_detection(self) -> None:
+        raw_apple_art = (
+            "({'PlaybackStatus': <'Playing'>, "
+            "'Metadata': <{'xesam:title': <'Time'>, "
+            "'mpris:artUrl': <'https://is1-ssl.mzstatic.com/image/thumb/cover.jpg'>}>},)"
+        )
+        self.assertEqual(
+            parse_mpris_properties(raw_apple_art, bus_name="org.mpris.MediaPlayer2.chromium")["provider"],
+            "apple_music",
+        )
+
+        raw_apple_url = (
+            "({'PlaybackStatus': <'Playing'>, "
+            "'Metadata': <{'xesam:title': <'Time'>, "
+            "'xesam:url': <'https://music.apple.com/de/album/test/12345'>}>},)"
+        )
+        self.assertEqual(
+            parse_mpris_properties(raw_apple_url, bus_name="org.mpris.MediaPlayer2.firefox")["provider"],
+            "apple_music",
+        )
+
+        raw_spotify_url = (
+            "({'PlaybackStatus': <'Playing'>, "
+            "'Metadata': <{'xesam:title': <'Song'>, "
+            "'xesam:url': <'https://open.spotify.com/track/abc123'>}>},)"
+        )
+        self.assertEqual(
+            parse_mpris_properties(raw_spotify_url, bus_name="org.mpris.MediaPlayer2.chromium")["provider"],
+            "spotify",
+        )
+
+        raw_amazon_url = (
+            "({'PlaybackStatus': <'Playing'>, "
+            "'Metadata': <{'xesam:title': <'Track'>, "
+            "'xesam:url': <'https://music.amazon.de/albums/B0012345'>}>},)"
+        )
+        self.assertEqual(
+            parse_mpris_properties(raw_amazon_url, bus_name="org.mpris.MediaPlayer2.chromium")["provider"],
+            "amazon_music",
+        )
+
+        raw_cider = "({'PlaybackStatus': <'Playing'>, 'Metadata': <{'xesam:title': <'Hello'>}>},)"
+        self.assertEqual(
+            parse_mpris_properties(raw_cider, bus_name="org.mpris.MediaPlayer2.cider")["provider"],
+            "apple_music",
+        )
+
+        raw_spoof = (
+            "({'PlaybackStatus': <'Playing'>, "
+            "'Metadata': <{'xesam:title': <'Spoof'>, "
+            "'xesam:url': <'https://evil.example/music.apple.com/track/1'>, "
+            "'mpris:artUrl': <'https://evil.example/mzstatic.com/a.jpg'>}>},)"
+        )
+        self.assertEqual(
+            parse_mpris_properties(raw_spoof, bus_name="org.mpris.MediaPlayer2.chromium")["provider"],
+            "mpris",
+        )
+
     def test_ask_ai_streaming_search_configured_vs_unconfigured(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             auth = StreamingAuthStore(path=Path(td) / "auth.json")
@@ -465,6 +523,114 @@ class TestStreamingModelsAndStores(unittest.TestCase):
         self.assertIn("watch", watched_events)
         self.assertNotIn("unwatch", watched_events)
         self.assertEqual(watched_events[-1], "cancel")
+
+    def test_apple_and_spotify_item_from_url_validation(self) -> None:
+        from radio.streaming import AppleMusicClient, SpotifyClient
+
+        am_song = AppleMusicClient.item_from_url(
+            "https://music.apple.com/de/album/the-dark-side-of-the-moon/1065973699?i=1065973706"
+        )
+        self.assertIsNotNone(am_song)
+        assert am_song is not None
+        self.assertEqual(am_song.provider, "apple_music")
+        self.assertEqual(am_song.kind, "track")
+        self.assertEqual(am_song.id, "apple:track:1065973706")
+        self.assertIn("Dark Side", am_song.title)
+
+        am_pl = AppleMusicClient.item_from_url(
+            "https://music.apple.com/us/playlist/chill-vibes/pl.u-abc123"
+        )
+        self.assertIsNotNone(am_pl)
+        assert am_pl is not None
+        self.assertEqual(am_pl.kind, "playlist")
+        self.assertEqual(am_pl.id, "apple:playlist:pl.u-abc123")
+
+        self.assertIsNone(AppleMusicClient.item_from_url("http://music.apple.com/us/song/foo/123"))
+        self.assertIsNone(AppleMusicClient.item_from_url("https://evil.example/us/song/foo/123"))
+        self.assertIsNone(AppleMusicClient.item_from_url("https://user:pass@music.apple.com/us/song/foo/123"))
+
+        sp_track = SpotifyClient.item_from_url(
+            "https://open.spotify.com/intl-de/track/4uLU6hMCjMI75M1A2tKUQC?si=xyz"
+        )
+        self.assertIsNotNone(sp_track)
+        assert sp_track is not None
+        self.assertEqual(sp_track.provider, "spotify")
+        self.assertEqual(sp_track.kind, "track")
+        self.assertEqual(sp_track.uri, "spotify:track:4uLU6hMCjMI75M1A2tKUQC")
+
+        sp_uri = SpotifyClient.item_from_url("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", title="Today Hits")
+        self.assertIsNotNone(sp_uri)
+        assert sp_uri is not None
+        self.assertEqual(sp_uri.title, "Today Hits")
+        self.assertEqual(sp_uri.kind, "playlist")
+
+        self.assertIsNone(SpotifyClient.item_from_url("http://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"))
+        self.assertIsNone(SpotifyClient.item_from_url("https://evil.example/track/4uLU6hMCjMI75M1A2tKUQC"))
+        self.assertIsNone(SpotifyClient.item_from_url("https://u:p@open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"))
+        self.assertIsNone(SpotifyClient.item_from_url("https://open.spotify.com:8443/track/4uLU6hMCjMI75M1A2tKUQC"))
+        self.assertIsNone(SpotifyClient.item_from_url("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC/extra"))
+        self.assertIsNone(SpotifyClient.item_from_url("spotify:track:short"))
+
+        # Strict Apple Music positional validation
+        self.assertIsNotNone(AppleMusicClient.item_from_url("https://music.apple.com/us/song/playlist/123"))
+        self.assertIsNone(AppleMusicClient.item_from_url("https://music.apple.com:8443/us/song/foo/123"))
+        self.assertIsNone(AppleMusicClient.item_from_url("https://music.apple.com/us/song/foo/not-numeric"))
+        self.assertIsNone(AppleMusicClient.item_from_url("https://music.apple.com/us/playlist/foo/bad-id"))
+
+    def test_spotify_invalid_grant_cleanup_stale_overwrite_and_playback_fallback(self) -> None:
+        from radio.streaming import SpotifyClient, StreamingAuthStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = StreamingAuthStore(Path(tmp) / "auth.json")
+            auth.set_spotify(
+                client_id="cid1",
+                access_token="expired",
+                refresh_token="old-ref",
+                expires_at=1,
+            )
+            sp = SpotifyClient(auth)
+
+            # Signed-out / 403 fallback opens external URL instead of failing
+            with unittest.mock.patch("radio.streaming._open_external_url", return_value=True) as m_open:
+                with unittest.mock.patch.object(sp, "_api", return_value=(403, None)):
+                    self.assertEqual(
+                        sp.play_with_outcome("spotify:track:4uLU6hMCjMI75M1A2tKUQC"),
+                        "opened_external",
+                    )
+                self.assertEqual(m_open.call_count, 1)
+
+            # Stale refresh must NOT overwrite a newer account's refresh token
+            def _stale_refresh(*_args, **_kw):
+                auth.set_spotify(
+                    client_id="cid2",
+                    access_token="new-acct-acc",
+                    refresh_token="new-acct-ref",
+                    expires_at=4102444800,
+                )
+                return 200, {"access_token": "stale-acc", "expires_in": 3600}
+
+            with unittest.mock.patch("radio.streaming._https_request_json", side_effect=_stale_refresh):
+                self.assertIsNone(sp.refresh_access_token(force=True))
+            self.assertEqual(auth.get_spotify()["refresh_token"], "new-acct-ref")
+
+            # invalid_grant clears access/refresh tokens while preserving client_id
+            with unittest.mock.patch(
+                "radio.streaming._https_request_json",
+                return_value=(400, {"error": "invalid_grant"}),
+            ):
+                self.assertIsNone(sp.refresh_access_token(force=True))
+            after = auth.get_spotify()
+            self.assertEqual(after["client_id"], "cid2")
+            self.assertEqual(after["access_token"], "")
+            self.assertEqual(after["refresh_token"], "")
+
+            # Signed-out playback opens canonical web URL
+            with unittest.mock.patch("radio.streaming._open_external_url", return_value=True) as m_open:
+                self.assertEqual(
+                    sp.play_with_outcome("spotify:track:4uLU6hMCjMI75M1A2tKUQC"),
+                    "opened_external",
+                )
+                self.assertIn("open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC", m_open.call_args.args[0])
 
 
 if __name__ == "__main__":

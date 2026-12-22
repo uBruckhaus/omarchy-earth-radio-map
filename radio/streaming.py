@@ -192,11 +192,18 @@ def _https_request_json(
     except urllib.error.HTTPError as exc:
         if watchdog.fired:
             raise TimeoutError("Streaming HTTP response exceeded deadline") from None
+        err_payload: Any = None
+        try:
+            raw_err = exc.read(65536)
+            if raw_err:
+                err_payload = json.loads(raw_err.decode("utf-8", errors="replace"))
+        except Exception:
+            err_payload = None
         try:
             exc.close()
         except Exception:
             pass
-        return exc.code, None
+        return exc.code, err_payload
     except (OSError, TimeoutError, ValueError):
         if watchdog.fired:
             raise TimeoutError("Streaming HTTP response exceeded deadline") from None
@@ -367,14 +374,19 @@ class StreamingAuthStore:
             self._data = dict(raw) if isinstance(raw, dict) else {}
             return dict(self._data)
 
-    def save(self) -> bool:
+    def _persist_copy(self, next_data: dict[str, Any]) -> bool:
         try:
-            atomic_write_json(self._path, self._data, mode=0o600)
+            atomic_write_json(self._path, next_data, mode=0o600)
+            self._data = next_data
             self.last_error = None
             return True
         except OSError as exc:
             self.last_error = str(exc)
             return False
+
+    def save(self) -> bool:
+        with self._lock:
+            return self._persist_copy(dict(self._data))
 
     def get_spotify(self) -> dict[str, Any]:
         with self._lock:
@@ -390,20 +402,22 @@ class StreamingAuthStore:
         expires_at: int = 0,
     ) -> bool:
         with self._lock:
-            self._data["spotify"] = {
+            next_data = dict(self._data)
+            next_data["spotify"] = {
                 "client_id": str(client_id or "").strip(),
                 "access_token": str(access_token or "").strip(),
                 "refresh_token": str(refresh_token or "").strip(),
                 "expires_at": int(expires_at or 0),
             }
-            return self.save()
+            return self._persist_copy(next_data)
 
     def clear_spotify(self) -> bool:
         with self._lock:
-            sp = self._data.get("spotify")
+            next_data = dict(self._data)
+            sp = next_data.get("spotify")
             cid = sp.get("client_id", "") if isinstance(sp, dict) else ""
-            self._data["spotify"] = {"client_id": cid, "access_token": "", "refresh_token": "", "expires_at": 0}
-            return self.save()
+            next_data["spotify"] = {"client_id": cid, "access_token": "", "refresh_token": "", "expires_at": 0}
+            return self._persist_copy(next_data)
 
     def get_apple_music(self) -> dict[str, str]:
         with self._lock:
@@ -417,16 +431,18 @@ class StreamingAuthStore:
 
     def set_apple_music(self, *, developer_token: str, user_token: str = "") -> bool:
         with self._lock:
-            self._data["apple_music"] = {
+            next_data = dict(self._data)
+            next_data["apple_music"] = {
                 "developer_token": str(developer_token or "").strip(),
                 "user_token": str(user_token or "").strip(),
             }
-            return self.save()
+            return self._persist_copy(next_data)
 
     def clear_apple_music(self) -> bool:
         with self._lock:
-            self._data["apple_music"] = {"developer_token": "", "user_token": ""}
-            return self.save()
+            next_data = dict(self._data)
+            next_data["apple_music"] = {"developer_token": "", "user_token": ""}
+            return self._persist_copy(next_data)
 
 
 def generate_pkce_pair() -> tuple[str, str]:
@@ -442,6 +458,51 @@ class SpotifyClient:
 
     def __init__(self, auth_store: StreamingAuthStore) -> None:
         self._auth = auth_store
+
+    @staticmethod
+    def item_from_url(url: str, *, title: str = "") -> StreamingItem | None:
+        """Parse a validated open.spotify.com URL or spotify: URI into a StreamingItem."""
+        trimmed = str(url or "").strip()
+        if not is_safe_streaming_uri(trimmed):
+            return None
+        allowed = {"track", "album", "playlist", "show", "episode"}
+        kind_str = ""
+        item_id = ""
+        if trimmed.lower().startswith("spotify:"):
+            parts = trimmed.split(":")
+            if len(parts) == 3 and parts[1].lower() in allowed:
+                kind_str = parts[1].lower()
+                item_id = parts[2].strip()
+        else:
+            try:
+                parsed = urllib.parse.urlparse(trimmed)
+                if parsed.port is not None:
+                    return None
+            except ValueError:
+                return None
+            if parsed.scheme.lower() != "https":
+                return None
+            if parsed.username is not None or parsed.password is not None:
+                return None
+            if (parsed.hostname or "").lower() != "open.spotify.com":
+                return None
+            segs = [s for s in parsed.path.split("/") if s]
+            offset = 1 if segs and re.fullmatch(r"intl-[a-z]{2}(?:-[a-z]{2})?", segs[0], re.IGNORECASE) else 0
+            if len(segs) == offset + 2 and segs[offset].lower() in allowed:
+                kind_str = segs[offset].lower()
+                item_id = segs[offset + 1].strip()
+        if not kind_str or not re.fullmatch(r"[A-Za-z0-9]{15,32}", item_id):
+            return None
+        canonical = f"spotify:{kind_str}:{item_id}"
+        clean_title = sanitize_text(title, 120) if title else f"Spotify {kind_str.title()}"
+        return StreamingItem(
+            id=canonical,
+            provider="spotify",
+            kind=kind_str,
+            title=clean_title or f"Spotify {kind_str.title()}",
+            subtitle="Spotify",
+            uri=canonical,
+        )
 
     def is_connected(self) -> bool:
         sp = self._auth.get_spotify()
@@ -521,7 +582,7 @@ class SpotifyClient:
         with auth_lock:
             self._auth_gen = getattr(self, "_auth_gen", 0) + 1
 
-    def refresh_access_token(self) -> str | None:
+    def refresh_access_token(self, *, force: bool = False) -> str | None:
         auth_lock, refresh_lock = self._ensure_locks()
         with refresh_lock:
             with auth_lock:
@@ -529,6 +590,10 @@ class SpotifyClient:
                 sp = self._auth.get_spotify()
                 client_id = str(sp.get("client_id") or "")
                 refresh_token = str(sp.get("refresh_token") or "")
+                cur_token = str(sp.get("access_token") or "")
+                cur_exp = int(sp.get("expires_at") or 0)
+            if not force and cur_token and (cur_exp == 0 or cur_exp - 60 > time.time()):
+                return cur_token
             if not client_id or not refresh_token:
                 return None
             body = urllib.parse.urlencode(
@@ -545,6 +610,15 @@ class SpotifyClient:
                 data=body,
             )
             if status >= 400 or not isinstance(payload, dict) or not payload.get("access_token"):
+                err_code = payload.get("error") if isinstance(payload, dict) else ""
+                if status == 401 or (status == 400 and err_code == "invalid_grant"):
+                    with auth_lock:
+                        current = self._auth.get_spotify()
+                        if (
+                            gen == getattr(self, "_auth_gen", 0)
+                            and current.get("refresh_token") == refresh_token
+                        ):
+                            self._auth.clear_spotify()
                 return None
             expires_in = int(payload.get("expires_in") or 3600)
             new_access = str(payload["access_token"])
@@ -553,7 +627,7 @@ class SpotifyClient:
                 if gen != getattr(self, "_auth_gen", 0):
                     return None
                 current = self._auth.get_spotify()
-                if not current.get("refresh_token"):
+                if current.get("refresh_token") != refresh_token:
                     return None
                 if not self._auth.set_spotify(
                     client_id=client_id,
@@ -693,7 +767,7 @@ class SpotifyClient:
             headers["Content-Type"] = "application/json"
             data = json.dumps(payload).encode("utf-8")
         status, resp = _https_request_json(url, method=method, headers=headers, data=data)
-        if status == 401 and self.refresh_access_token():
+        if status == 401 and self.refresh_access_token(force=True):
             token = str(self._auth.get_spotify().get("access_token") or "")
             if token:
                 headers["Authorization"] = f"Bearer {token}"
@@ -777,12 +851,12 @@ class SpotifyClient:
         status, _ = self._api(f"me/player/queue?{qs}", method="POST")
         return status in (200, 202, 204)
 
-    def search(self, query: str, *, limit: int = 15) -> list[StreamingItem]:
+    def search(self, query: str, *, limit: int = 10) -> list[StreamingItem]:
         q = str(query or "").strip()
         if not q:
             return []
         qs = urllib.parse.urlencode(
-            {"q": q, "type": "track,playlist,album,show,episode", "limit": max(1, min(25, int(limit)))}
+            {"q": q, "type": "track,playlist,album,show,episode", "limit": max(1, min(10, int(limit)))}
         )
         status, data = self._api(f"search?{qs}")
         if status >= 400 or not isinstance(data, dict):
@@ -815,12 +889,61 @@ class SpotifyClient:
                     out.append(item)
         return out
 
+    def search_tracks(
+        self,
+        *,
+        artist: str = "",
+        title: str = "",
+        genre: str = "",
+        query: str = "",
+        limit: int = 10,
+    ) -> list[StreamingItem]:
+        """Track-focused Spotify search using artist:/track:/genre: filters with fallback."""
+        def _clean_term(raw: str) -> str:
+            return re.sub(r"\s+", " ", re.sub(r'["\x00-\x1f\x7f]', " ", str(raw or ""))).strip()
+
+        a, t, g, q = _clean_term(artist), _clean_term(title), _clean_term(genre), _clean_term(query)
+        parts: list[str] = []
+        if a:
+            parts.append(f'artist:"{a}"')
+        if t:
+            parts.append(f'track:"{t}"')
+        if g:
+            parts.append(f'genre:"{g}"')
+        if q:
+            parts.append(q)
+        if not parts:
+            return []
+        clamped = max(1, min(10, int(limit)))
+
+        def _run(expr: str) -> list[StreamingItem]:
+            qs = urllib.parse.urlencode({"q": expr, "type": "track", "limit": clamped})
+            status, data = self._api(f"search?{qs}")
+            if status >= 400 or not isinstance(data, dict):
+                return []
+            out: list[StreamingItem] = []
+            for row in (data.get("tracks") or {}).get("items") or []:
+                if isinstance(row, dict):
+                    item = _spotify_track_item(row)
+                    if item is not None:
+                        out.append(item)
+            return out
+
+        structured = " ".join(parts)
+        results = _run(structured)
+        plain = " ".join(p for p in (a, t, g, q) if p)
+        if not results and plain and plain != structured:
+            results = _run(plain)
+        return results
+
     def resume(self) -> bool:
         status, _ = self._api("me/player/play", method="PUT", payload=None)
         return status in (200, 202, 204)
 
     def play_with_outcome(self, uri: str = "") -> str:
         """Start Spotify Connect playback; returns 'playing', 'opened_external', or 'failed'."""
+        if uri and is_safe_streaming_uri(uri) and not self.is_connected():
+            return "opened_external" if _open_external_url(spotify_uri_to_web_url(uri)) else "failed"
         body: dict[str, Any] | None = None
         if uri:
             if ":track:" in uri or ":episode:" in uri:
@@ -830,7 +953,7 @@ class SpotifyClient:
         status, _ = self._api("me/player/play", method="PUT", payload=body)
         if status in (200, 202, 204):
             return "playing"
-        if status == 404 and uri and is_safe_streaming_uri(uri):
+        if status in (403, 404) and uri and is_safe_streaming_uri(uri):
             return "opened_external" if _open_external_url(spotify_uri_to_web_url(uri)) else "failed"
         return "failed"
 
@@ -1016,14 +1139,14 @@ class AppleMusicClient:
         am = self._auth.get_apple_music()
         return bool(am.get("developer_token"))
 
-    def _api(self, path: str) -> tuple[int, Any]:
+    def _api(self, path: str, *, include_user_token: bool = True) -> tuple[int, Any]:
         am = self._auth.get_apple_music()
         dev = am.get("developer_token", "")
         usr = am.get("user_token", "")
         if not dev:
             return 401, None
         headers = {"Authorization": f"Bearer {dev}"}
-        if usr:
+        if include_user_token and usr:
             headers["Music-User-Token"] = usr
         return _https_request_json(f"{APPLE_MUSIC_API_BASE}/{path.lstrip('/')}", headers=headers)
 
@@ -1061,7 +1184,7 @@ class AppleMusicClient:
         qs = urllib.parse.urlencode(
             {"term": q, "types": "songs,playlists,albums", "limit": max(1, min(25, int(limit)))}
         )
-        status, data = self._api(f"catalog/{sf}/search?{qs}")
+        status, data = self._api(f"catalog/{sf}/search?{qs}", include_user_token=False)
         if status >= 400 or not isinstance(data, dict):
             return []
         results = data.get("results") if isinstance(data.get("results"), dict) else {}
@@ -1089,6 +1212,211 @@ class AppleMusicClient:
                 if item is not None:
                     out.append(item)
         return out
+
+    def search_tracks(
+        self,
+        *,
+        artist: str = "",
+        title: str = "",
+        genre: str = "",
+        query: str = "",
+        storefront: str | None = None,
+        limit: int = 10,
+    ) -> list[StreamingItem]:
+        """Track-focused Apple Music catalog search (omits Music-User-Token)."""
+        terms = " ".join(p.strip() for p in (artist, title, genre, query) if str(p or "").strip())
+        if not terms:
+            return []
+        sf = re.sub(r"[^a-zA-Z]", "", storefront or _default_apple_storefront()).lower() or "us"
+        qs = urllib.parse.urlencode({"term": terms, "types": "songs", "limit": max(1, min(10, int(limit)))})
+        status, data = self._api(f"catalog/{sf}/search?{qs}", include_user_token=False)
+        if status >= 400 or not isinstance(data, dict):
+            return []
+        songs = ((data.get("results") or {}).get("songs") or {}).get("data") or []
+        out: list[StreamingItem] = []
+        for row in songs:
+            if not isinstance(row, dict):
+                continue
+            attrs = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+            art = attrs.get("artwork") if isinstance(attrs.get("artwork"), dict) else {}
+            art_url = str(art.get("url") or "").replace("{w}", "256").replace("{h}", "256")
+            item = StreamingItem.from_dict(
+                {
+                    "id": str(row.get("id") or ""),
+                    "provider": "apple_music",
+                    "kind": "track",
+                    "title": str(attrs.get("name") or ""),
+                    "subtitle": str(attrs.get("artistName") or "Apple Music"),
+                    "artwork_url": art_url if _is_https_url(art_url) else "",
+                    "uri": str(attrs.get("url") or ""),
+                    "duration_sec": int((attrs.get("durationInMillis") or 0) // 1000),
+                }
+            )
+            if item is not None:
+                out.append(item)
+        return out
+
+    def search_public_itunes_tracks(
+        self,
+        *,
+        artist: str = "",
+        title: str = "",
+        genre: str = "",
+        query: str = "",
+        storefront: str | None = None,
+        limit: int = 10,
+    ) -> list[StreamingItem]:
+        """Zero-login public iTunes Music catalog search via hardened radio.net.fetch."""
+        from . import net as _net
+
+        a = str(artist or "").strip()
+        t = str(title or "").strip()
+        g = str(genre or "").strip()
+        q = str(query or "").strip()
+        terms = " ".join(p for p in (a, t, g, q) if p)
+        if not terms:
+            return []
+        sf = re.sub(r"[^a-zA-Z]", "", storefront or _default_apple_storefront()).upper() or "US"
+        params: dict[str, Any] = {
+            "term": terms,
+            "media": "music",
+            "entity": "song",
+            "country": sf,
+            "limit": max(1, min(30, int(limit))),
+        }
+        if a and not (t or g or q):
+            params["attribute"] = "artistTerm"
+        elif t and not (a or g or q):
+            params["attribute"] = "songTerm"
+        url = f"https://itunes.apple.com/search?{urllib.parse.urlencode(params)}"
+        try:
+            body = _net.fetch(url, max_bytes=512 * 1024, timeout=10.0)
+            payload = json.loads(body.decode("utf-8", errors="replace"))
+        except Exception as exc:
+            raise RuntimeError("Public Apple Music search failed.") from exc
+        rows = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            return []
+        out: list[StreamingItem] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            track_id = row.get("trackId")
+            name = str(row.get("trackName") or "").strip()
+            view_url = str(row.get("trackViewUrl") or "").strip()
+            if track_id is None or not name or not _is_https_url(view_url):
+                continue
+            art_url = str(row.get("artworkUrl100") or "").replace("100x100bb", "256x256bb")
+            dur_ms = row.get("trackTimeMillis")
+            dur_sec = (
+                int(dur_ms) // 1000
+                if isinstance(dur_ms, (int, float)) and not isinstance(dur_ms, bool) and dur_ms > 0
+                else 0
+            )
+            item = StreamingItem.from_dict(
+                {
+                    "id": str(track_id),
+                    "provider": "apple_music",
+                    "kind": "track",
+                    "title": name,
+                    "subtitle": str(row.get("artistName") or "Apple Music"),
+                    "artwork_url": art_url if _is_https_url(art_url) else "",
+                    "uri": view_url,
+                    "duration_sec": dur_sec,
+                }
+            )
+            if item is not None:
+                out.append(item)
+        return out
+
+    @staticmethod
+    def item_from_url(url: str, *, title: str = "") -> StreamingItem | None:
+        """Parse a validated https://music.apple.com/... URL into a StreamingItem."""
+        trimmed = str(url or "").strip()
+        if not is_safe_streaming_uri(trimmed):
+            return None
+        try:
+            parsed = urllib.parse.urlparse(trimmed)
+            if parsed.port is not None:
+                return None
+        except ValueError:
+            return None
+        if parsed.scheme.lower() != "https":
+            return None
+        if parsed.username is not None or parsed.password is not None:
+            return None
+        if (parsed.hostname or "").lower() != "music.apple.com":
+            return None
+        segs = [s for s in parsed.path.split("/") if s]
+        if not segs:
+            return None
+        start = 1 if len(segs) >= 2 and re.fullmatch(r"[a-z]{2}", segs[0], re.IGNORECASE) else 0
+        resource = segs[start].lower()
+        rest = segs[start + 1 :]
+        qs = urllib.parse.parse_qs(parsed.query)
+        song_id = (qs.get("i") or [""])[0].strip()
+
+        kind = "link"
+        id_part = ""
+        slug = ""
+        is_song_from_album = False
+        if resource == "playlist":
+            if not rest or len(rest) > 2:
+                return None
+            if not re.fullmatch(r"pl\.[A-Za-z0-9._-]+", rest[-1]):
+                return None
+            kind = "playlist"
+            id_part = rest[-1]
+            slug = rest[0] if len(rest) == 2 else ""
+        elif resource == "album":
+            if not rest or len(rest) > 2:
+                return None
+            if not re.fullmatch(r"\d+", rest[-1]):
+                return None
+            if song_id:
+                if not re.fullmatch(r"\d+", song_id):
+                    return None
+                kind = "track"
+                id_part = song_id
+                is_song_from_album = True
+            else:
+                kind = "album"
+                id_part = rest[-1]
+            slug = rest[0] if len(rest) == 2 else ""
+        elif resource == "song":
+            if not rest or len(rest) > 2:
+                return None
+            if not re.fullmatch(r"\d+", rest[-1]):
+                return None
+            kind = "track"
+            id_part = rest[-1]
+            slug = rest[0] if len(rest) == 2 else ""
+        else:
+            return None
+
+        resolved_title = sanitize_text(title, 120) if title else ""
+        if not resolved_title and slug:
+            decoded = urllib.parse.unquote(slug)
+            words = [w for w in re.split(r"[-_\s]+", decoded.strip()) if w]
+            pretty = " ".join(w[0].upper() + w[1:] for w in words)
+            if pretty and not re.match(r"^(id|pl\.)", pretty, re.IGNORECASE):
+                resolved_title = sanitize_text(
+                    f"Track ({pretty})" if is_song_from_album else pretty,
+                    120,
+                )
+        fallback = {
+            "track": "Apple Music Track",
+            "album": "Apple Music Album",
+            "playlist": "Apple Music Playlist",
+        }.get(kind, "Apple Music")
+        return StreamingItem(
+            id=f"apple:{kind}:{id_part}",
+            provider="apple_music",
+            kind=kind,
+            title=resolved_title or fallback,
+            subtitle="Apple Music",
+            uri=trimmed,
+        )
 
     def open_item(self, item_or_uri: StreamingItem | str) -> bool:
         uri = item_or_uri.uri if isinstance(item_or_uri, StreamingItem) else str(item_or_uri or "")
@@ -1199,6 +1527,51 @@ def _extract_mpris_string(text: str, key: str) -> str:
     return ""
 
 
+def _provider_from_metadata_url(raw: str, *, allow_artwork_cdn: bool) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(trimmed)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return None
+    if (
+        host in ("music.apple.com", "beta.music.apple.com")
+        or (allow_artwork_cdn and (host == "mzstatic.com" or host.endswith(".mzstatic.com")))
+    ):
+        return "apple_music"
+    if (
+        host in ("open.spotify.com", "play.spotify.com")
+        or (allow_artwork_cdn and (host == "scdn.co" or host.endswith(".scdn.co")))
+    ):
+        return "spotify"
+    if not allow_artwork_cdn and host.startswith("music.amazon."):
+        return "amazon_music"
+    return None
+
+
+def _detect_mpris_provider(bus_name: str, *, url: str = "", art_url: str = "") -> str:
+    lower_bus = (bus_name or "").lower()
+    if "spotify" in lower_bus or "librespot" in lower_bus:
+        return "spotify"
+    if "apple" in lower_bus or "cider" in lower_bus or "itunes" in lower_bus:
+        return "apple_music"
+    if "amazon" in lower_bus:
+        return "amazon_music"
+    return (
+        _provider_from_metadata_url(url, allow_artwork_cdn=False)
+        or _provider_from_metadata_url(art_url, allow_artwork_cdn=True)
+        or "mpris"
+    )
+
+
 def parse_mpris_properties(raw: str, bus_name: str = "") -> dict[str, Any]:
     """Parse gdbus GetAll org.mpris.MediaPlayer2.Player output."""
     if not isinstance(raw, str):
@@ -1208,18 +1581,11 @@ def parse_mpris_properties(raw: str, bus_name: str = "") -> dict[str, Any]:
     title = _extract_mpris_string(raw, "xesam:title")
     artist = _extract_mpris_string(raw, "xesam:artist")
     album = _extract_mpris_string(raw, "xesam:album")
+    media_url = _extract_mpris_string(raw, "xesam:url")
     art_m = re.search(r"'mpris:artUrl':\s*<'([^']+)'>", raw)
     art_url = art_m.group(1) if art_m and _is_https_url(art_m.group(1)) else ""
 
-    lower_bus = (bus_name or "").lower()
-    if "spotify" in lower_bus:
-        provider = "spotify"
-    elif "apple" in lower_bus:
-        provider = "apple_music"
-    elif "amazon" in lower_bus:
-        provider = "amazon_music"
-    else:
-        provider = "mpris"
+    provider = _detect_mpris_provider(bus_name, url=media_url, art_url=art_url)
 
     return {
         "bus_name": bus_name,
@@ -1266,7 +1632,7 @@ class MprisBridge:
         players = self.list_players()
         if not players:
             return None
-        for pref in ("spotify", "apple", "amazon"):
+        for pref in ("spotify", "apple", "cider", "amazon"):
             for p in players:
                 if pref in p.lower():
                     return p

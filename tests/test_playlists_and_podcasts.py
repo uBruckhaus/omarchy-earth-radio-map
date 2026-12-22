@@ -359,5 +359,297 @@ class PlayerAppearanceSettingsTests(unittest.TestCase):
             self.assertEqual(store.get("widget_background_color"), "neon_pop")
 
 
+class PlaylistV2AndTrackSearchTests(unittest.TestCase):
+    def test_v2_revisions_batch_ops_and_stale_undo(self) -> None:
+        from radio.playlists import AudioPlaylistEntry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pl_v2.json"
+            path.write_text(
+                json.dumps({
+                    "version": 1,
+                    "playlists": [{
+                        "id": "pl_old",
+                        "name": "Legacy",
+                        "created_at": 100,
+                        "updated_at": 100,
+                        "items": [{
+                            "id": "e1",
+                            "kind": "streaming",
+                            "added_at": 100,
+                            "streaming": {
+                                "id": "t1",
+                                "provider": "spotify",
+                                "kind": "track",
+                                "title": "Zulu",
+                                "subtitle": "Betsy",
+                                "uri": "spotify:track:t1",
+                                "duration_sec": 200,
+                            },
+                        }],
+                    }],
+                }),
+                encoding="utf-8",
+            )
+            store = AudioPlaylistStore(path)
+            store.load()
+            self.assertEqual(store.store_revision, 0)
+            self.assertEqual(store.by_id("pl_old").revision, 0)  # type: ignore[union-attr]
+
+            e2 = AudioPlaylistEntry(
+                id="e2",
+                kind="streaming",
+                added_at=200,
+                streaming=StreamingItem(
+                    id="t2",
+                    provider="spotify",
+                    kind="track",
+                    title="Alpha",
+                    subtitle="Aaron",
+                    uri="spotify:track:t2",
+                    duration_sec=180,
+                ),
+            )
+            created = store.create_with_entries("Road Trip", [e2, e2])
+            self.assertTrue(created.ok)
+            self.assertEqual(created.affected_count, 1)
+            self.assertEqual(created.skipped_duplicates, 1)
+            self.assertEqual(store.store_revision, 1)
+            pid = created.playlist_id
+            assert pid is not None
+
+            e3 = AudioPlaylistEntry(
+                id="e3",
+                kind="streaming",
+                added_at=201,
+                streaming=StreamingItem(
+                    id="t3",
+                    provider="spotify",
+                    kind="track",
+                    title="Beta",
+                    subtitle="Clara",
+                    uri="spotify:track:t3",
+                    duration_sec=240,
+                ),
+            )
+            appended = store.append_entries(pid, [e2, e3])
+            self.assertTrue(appended.ok)
+            self.assertEqual(appended.affected_count, 1)
+            self.assertEqual(appended.skipped_duplicates, 1)
+
+            s_title = store.sort_entries_checked(pid, "title_asc")
+            self.assertTrue(s_title.ok)
+            self.assertEqual(s_title.error_code, "unchanged")
+            self.assertIsNone(s_title.undo_token)
+
+            s_artist = store.sort_entries_checked(pid, "artist_asc")
+            self.assertTrue(s_artist.ok)
+            self.assertEqual([e.subtitle for e in store.by_id(pid).items], ["Aaron", "Clara"])  # type: ignore[union-attr]
+
+            dup = store.duplicate_playlist(pid, "Road Trip Copy")
+            self.assertTrue(dup.ok)
+            assert dup.playlist_id is not None
+            self.assertEqual(len(store.by_id(dup.playlist_id).items), 2)  # type: ignore[union-attr]
+
+            r1 = store.rename_playlist_checked(pid, "Trip v2")
+            r2 = store.rename_playlist_checked(pid, "Trip v3")
+            self.assertTrue(r1.ok and r2.ok)
+            assert r1.undo_token is not None and r2.undo_token is not None
+            stale = store.undo(r1.undo_token)
+            self.assertFalse(stale.ok)
+            self.assertEqual(stale.error_code, "stale")
+            self.assertEqual(store.by_id(pid).name, "Trip v3")  # type: ignore[union-attr]
+            self.assertTrue(store.undo(r2.undo_token).ok)
+            self.assertEqual(store.by_id(pid).name, "Trip v2")  # type: ignore[union-attr]
+
+            cleared = store.clear_playlist(pid)
+            self.assertTrue(cleared.ok)
+            self.assertEqual(len(store.by_id(pid).items), 0)  # type: ignore[union-attr]
+            assert cleared.undo_token is not None
+            self.assertTrue(store.undo(cleared.undo_token).ok)
+            self.assertEqual(len(store.by_id(pid).items), 2)  # type: ignore[union-attr]
+
+            rm = store.remove_entries_by_ids(pid, {store.by_id(pid).items[0].id})  # type: ignore[union-attr]
+            self.assertTrue(rm.ok)
+            self.assertEqual(len(store.by_id(pid).items), 1)  # type: ignore[union-attr]
+
+            disk = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(disk["version"], 2)
+            self.assertGreater(disk["storeRevision"], 0)
+
+            # Corrupt existing file must NOT be overwritten by a subsequent write
+            path.write_text("{corrupt", encoding="utf-8")
+            blocked = store.create_with_entries("Should Abort", ())
+            self.assertFalse(blocked.ok)
+            self.assertEqual(blocked.error_code, "read_failed")
+            self.assertEqual(path.read_text(encoding="utf-8"), "{corrupt")
+
+            # Capacity overflow must be reported via skipped_capacity
+            cap_store = AudioPlaylistStore(Path(tmp) / "cap.json")
+            cap_store._max_items = 2
+            entries = [
+                AudioPlaylistEntry(
+                    id=f"ce{i}",
+                    kind="streaming",
+                    added_at=300 + i,
+                    streaming=StreamingItem(
+                        id=f"ct{i}",
+                        provider="spotify",
+                        kind="track",
+                        title=f"Track {i}",
+                        uri=f"spotify:track:ct{i}",
+                    ),
+                )
+                for i in range(4)
+            ]
+            c_res = cap_store.create_with_entries("Cap Test", entries[:1])
+            self.assertTrue(c_res.ok and c_res.playlist_id is not None)
+            a_res = cap_store.append_entries(c_res.playlist_id, entries[1:])
+            self.assertTrue(a_res.ok)
+            self.assertEqual(a_res.affected_count, 1)
+            self.assertEqual(a_res.skipped_capacity, 2)
+
+            # Builder module imports cleanly (catches bad relative/top-level imports)
+            import ui.playlist_builder_dialog as _pbd
+            self.assertTrue(hasattr(_pbd, "PlaylistBuilderDialog"))
+
+    def test_enhanced_playlist_action_parsing(self) -> None:
+        from radio.ask_ai import parse_ai_response
+
+        raw = """```json
+{
+  "playlist_actions": [
+    {
+      "action": "create",
+      "name": "Evening Classics",
+      "artists": ["Pink Floyd", "Queen", "https://evil.example/a"],
+      "titles": ["Wish You Were Here"],
+      "genres": ["classic rock"],
+      "tracks": [{"title": "Time", "artist": "Pink Floyd"}],
+      "providers": ["spotify", "apple_music", "nope"],
+      "limit": 20
+    },
+    {"action": "reorder", "target_playlist": "Evening Classics", "from_index": 1, "to_index": 2},
+    {"action": "reorder", "target_playlist": "Evening Classics", "order": "artist_asc", "from_index": 1, "to_index": 2},
+    {"action": "reorder", "target_playlist": "Evening Classics", "from_index": 2},
+    {"action": "add_items", "target_playlist": "Evening Classics", "artists": ["spotify:artist:1"]},
+    {"action": "duplicate", "target_playlist": "Evening Classics", "new_name": "Weekend"},
+    {"action": "clear", "target_playlist": "Evening Classics"},
+    {"action": "play", "target_playlist": "Weekend"}
+  ]
+}
+```"""
+        ans = parse_ai_response(raw)
+        self.assertEqual(
+            [a.action for a in ans.playlist_actions],
+            ["create", "reorder", "add_items", "duplicate", "clear", "play"],
+        )
+        c = ans.playlist_actions[0]
+        self.assertEqual(c.artists, ("Pink Floyd", "Queen"))
+        self.assertEqual(c.titles, ("Wish You Were Here",))
+        self.assertEqual(c.genres, ("classic rock",))
+        self.assertEqual(c.providers, ("spotify", "apple_music"))
+        self.assertEqual(c.limit, 20)
+        self.assertEqual(ans.playlist_actions[1].from_index, 1)
+        self.assertEqual(ans.playlist_actions[1].to_index, 2)
+        self.assertEqual(ans.playlist_actions[2].artists, ())
+
+        raw2 = """```json
+{
+  "playlist_actions": [
+    {"action": "send_to_spotify_queue", "target_playlist": "Weekend"},
+    {"action": "undo"}
+  ]
+}
+```"""
+        ans2 = parse_ai_response(raw2)
+        self.assertEqual([a.action for a in ans2.playlist_actions], ["send_to_spotify_queue", "undo"])
+
+    def test_spotify_and_apple_track_search_and_auth_rollback(self) -> None:
+        from radio.streaming import AppleMusicClient
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = StreamingAuthStore(Path(tmp) / "auth.json")
+            auth.set_spotify(client_id="cid", access_token="tok", refresh_token="rt", expires_at=4102444800)
+            auth.set_apple_music(developer_token="dev-jwt", user_token="usr-secret")
+
+            # Transactional rollback: failed disk write must not mutate in-memory state
+            with mock.patch("radio.streaming.atomic_write_json", side_effect=OSError("disk full")):
+                self.assertFalse(auth.set_apple_music(developer_token="bad-jwt", user_token=""))
+            self.assertEqual(auth.get_apple_music()["developer_token"], "dev-jwt")
+
+            sp = SpotifyClient(auth)
+            sp_paths: list[str] = []
+
+            def fake_sp_api(path: str, *, method: str = "GET", payload=None):
+                sp_paths.append(path)
+                if "artist%3A" in path:
+                    return 200, {"tracks": {"items": []}}
+                return 200, {
+                    "tracks": {
+                        "items": [{
+                            "id": "fb1",
+                            "uri": "spotify:track:fb1",
+                            "name": "Time",
+                            "duration_ms": 413000,
+                            "artists": [{"name": "Pink Floyd"}],
+                        }],
+                    },
+                }
+
+            with mock.patch.object(sp, "_api", side_effect=fake_sp_api):
+                found = sp.search_tracks(artist="Pink Floyd", title="Time", limit=50)
+            self.assertEqual(len(found), 1)
+            self.assertIn("limit=10", sp_paths[0])
+            self.assertEqual(len(sp_paths), 2)
+
+            am = AppleMusicClient(auth)
+            am_calls: list[tuple[str, bool]] = []
+
+            def fake_am_api(path: str, *, include_user_token: bool = True):
+                am_calls.append((path, include_user_token))
+                return 200, {
+                    "results": {
+                        "songs": {
+                            "data": [{
+                                "id": "am1",
+                                "attributes": {
+                                    "name": "Money",
+                                    "artistName": "Pink Floyd",
+                                    "url": "https://music.apple.com/de/album/money/am1",
+                                    "durationInMillis": 382000,
+                                },
+                            }],
+                        },
+                    },
+                }
+
+            with mock.patch.object(am, "_api", side_effect=fake_am_api):
+                res = am.search_tracks(artist="Pink Floyd", storefront="de", limit=25)
+            self.assertEqual(len(res), 1)
+            self.assertEqual(am_calls[0][1], False)
+            self.assertIn("limit=10", am_calls[0][0])
+
+            itunes_payload = json.dumps({
+                "results": [{
+                    "trackId": 777,
+                    "trackName": "Us and Them",
+                    "artistName": "Pink Floyd",
+                    "trackViewUrl": "https://music.apple.com/at/album/us/777",
+                    "trackTimeMillis": 462000,
+                }],
+            }).encode("utf-8")
+            with mock.patch("radio.net.fetch", return_value=itunes_payload) as mf:
+                pub = am.search_public_itunes_tracks(artist="Pink Floyd", storefront="at", limit=20)
+            self.assertEqual(len(pub), 1)
+            self.assertEqual(pub[0].provider, "apple_music")
+            self.assertIn("attribute=artistTerm", mf.call_args.args[0])
+            self.assertIn("limit=20", mf.call_args.args[0])
+            self.assertIn("country=AT", mf.call_args.args[0])
+            with mock.patch("radio.net.fetch", return_value=itunes_payload) as mf2:
+                am.search_public_itunes_tracks(artist="Pink Floyd", storefront="at", limit=50)
+            self.assertIn("limit=30", mf2.call_args.args[0])
+
+
 if __name__ == "__main__":
     unittest.main()

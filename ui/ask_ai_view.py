@@ -111,9 +111,11 @@ def _category_examples(cat: str, ctx: dict[str, Any] | None) -> list[str]:
         ]
     if cat == "playlists":
         return [
-            _("Create a Morning Mix playlist with science news and calm jazz"),
-            _("Sort my playlist so podcast episodes play first"),
-            _("Add two space podcast episodes to my existing playlist"),
+            _('Create a playlist "Evening Classics" with Pink Floyd, Dire Straits and Queen'),
+            _("Show me jazz and blues tracks to choose from for a new playlist"),
+            _("Add five space podcast episodes to my existing playlist"),
+            _("Sort my playlist by artist A–Z"),
+            _("Duplicate my Morning Mix playlist as Weekend"),
         ]
     if cat == "now_playing":
         if isinstance(ctx, dict) and ctx.get("mode") == "on_demand" and isinstance(ctx.get("contribution"), dict):
@@ -1109,16 +1111,21 @@ class AskAiView(Gtk.Box):
                 albl.set_hexpand(True)
                 albl.set_ellipsize(Pango.EllipsizeMode.END)
                 arow.append(albl)
-                apply_btn = Gtk.Button(label=_("Apply"))
+                btn_label = (
+                    _("Review & Build")
+                    if act.action == "create"
+                    else (_("Review & Add") if act.action == "add_items" else _("Apply"))
+                )
+                apply_btn = Gtk.Button(label=btn_label)
                 apply_btn.add_css_class("erm-btn")
                 apply_btn.add_css_class("accent")
                 apply_btn.set_focus_on_click(False)
 
-                def _on_apply(b: Gtk.Button, a: PlaylistAction = act) -> None:
+                def _on_apply(b: Gtk.Button, a: PlaylistAction = act, orig: str = btn_label) -> None:
                     b.set_sensitive(False)
 
                     def _done(ok: bool, _msg: str) -> None:
-                        b.set_label(_("Applied") if ok else _("Apply"))
+                        b.set_label(_("Applied") if ok else orig)
                         b.set_sensitive(not ok)
 
                     self._on_apply_playlist_action(a, _done)  # type: ignore[misc]

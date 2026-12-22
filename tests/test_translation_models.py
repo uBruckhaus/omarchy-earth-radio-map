@@ -10,6 +10,8 @@ import threading
 import unittest
 from pathlib import Path
 
+import tests  # noqa: F401
+
 from radio.ask_ai import _is_safe_path_dir, effective_helper_env, helper_states
 from radio.translation_models import (
     TRANSLATION_MODEL_CATALOG,

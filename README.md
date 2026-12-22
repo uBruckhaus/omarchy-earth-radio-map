@@ -1,6 +1,6 @@
 # Audio Atlas
 
-![Audio Atlas: 3D Earth Atlas, colorful Widget Player skins, mixed Playlists, Spotify & Apple Podcasts](preview.png)
+![Audio Atlas 1.0.0: 3D Earth Atlas, Colorful Widget Player, Mixed Playlists & Playlist Builder](preview.png)
 
 **World Radio, Colorful Widget Player Skins, Mixed Audio Playlists, Spotify & Apple Podcasts, Ask AI Curation, Programme Guides & On-Demand Search on an interactive 3D Earth Atlas** — formerly *Earth Radio Map*, companion Omarchy shell plugin to **Maprisma Audio Atlas** (pure Python + QML for effortless Omarchy plugin installation).
 
@@ -8,6 +8,10 @@ Explore thousands of live internet radio stations across the planet on both an *
 
 ## Features
 
+- **Visual Playlist Builder, Full Playlist Controls & Remote Playback Guide (`v1.0.0`)**:
+  - **Interactive Playlist Builder & Preview (`ui/playlist_builder_dialog.py`)**: Build or extend mixed playlists visually with zero outbound requests on open — add artist, title, genre, keyword, or podcast criteria, click **Search & Preview** or **Search more** (preserving existing selections) across RSS podcasts, Spotify tracks/episodes, and the public iTunes/Apple Music catalog, toggle candidates, and save atomically with compare-and-undo.
+  - **Expanded Playlist Management**: Duplicate, clear, multi-select remove with confirmation, move up/down, and deterministic sorting (`Podcasts first`, `Streaming first`, `Shortest`/`Longest`, `Title A–Z`, `Artist A–Z`), all backed by revision-checked compare-and-undo tokens (`radio/playlists.py`).
+  - **Remote Playback & Streaming Polish**: Step-by-step Remote Playback Guide explaining how browsers and desktop players (Cider, Spotify Desktop App) sync back via MPRIS, improved metadata URL & artwork CDN provider detection (`radio/streaming.py`), and explicit Spotify Queue / Settings guidance.
 - **Colorful Widget Player, Mixed Playlists, Spotify/Apple Podcasts & Ask AI (`v0.10.0`)**:
   - **Colorful Animated Widget Player & Separate Look**: 10 animated Cairo backgrounds (`Pop Bubbles`, `Synthwave Grid`, `Aurora`, `Mesh`, `CRT Wave`, `Rain`, `Vinyl Waves`, `Starfield Warp`, `Prism Bars`, `None`), 7 vivid palettes (`Rainbow Pop`, `Neon Pop`, `Sunset`, `Ocean`, `Cotton Candy`, `Cyber Lime`, `Theme`), plus independent **Player skin** and **Player corners** (`Follow`, `Pill` 22px, `Rounded`, `Slight`, `Square`) settings that stay strictly reduced-motion safe.
   - **Unified Mixed Audio Playlists**: Private `0600` atomic `playlists.json` store combining RSS podcast episodes, Spotify tracks/episodes, Apple Music, and Amazon Music links with reordering, sorting, auto-advance on local EOF, cross-provider deduplication (`streaming:<provider>:<kind>:<id>`), **Send to Spotify Queue**, and a **Playlists** filter chip right inside Widget Player.
@@ -111,7 +115,10 @@ links (station homepage, episode page, song look-up) open in your browser only w
   - **ARD Audiothek** (`api.ardaudiothek.de/graphql`)
   - **Public radio RSS feeds** (fixed official feeds from Deutschlandfunk / Dlf Kultur / Dlf Nova, ORF Ö1, SRF,
     BBC, NPR, Radio France and CBC)
-  - **iTunes Podcast Search API** (`itunes.apple.com/search`)
+  - **iTunes Podcast Search & Lookup API** (`itunes.apple.com/search`, `itunes.apple.com/lookup`) — used for Topic Search, zero-login Apple Podcasts URL-to-RSS resolution, and public catalog track preview in Playlist Builder (only when you explicitly search or resolve a link).
+- **Optional Streaming Integrations** (`radio/streaming.py`, only when explicitly triggered by the user — never polled in the background):
+  - **Spotify Web API & PKCE OAuth** (`accounts.spotify.com`, `api.spotify.com`, localhost PKCE callback on `127.0.0.1` only while signing in): search tracks/episodes, browse playlists, and add to Spotify Connect Queue when you connect your own Spotify app Client ID in Settings.
+  - **Apple Music & Amazon Music links**: DRM-protected tracks open via `xdg-open` (strict `https://` / `spotify:` allowlist, no shell) in your browser or desktop player (e.g. Cider); optional MusicKit Developer JWT queries `api.music.apple.com` only on explicit search. Playback controls sync back locally via MPRIS2.
 - **Map tiles** (only from the fixed skin URLs in `radio/map_skins.py`, redirects only on the same host, at most
   1 MiB and 512×512 px checked from the header before decoding, max 2 concurrent requests per host, cached up to
   14 days / 2,500 files in `$XDG_CACHE_HOME/omarchy-earth-radio-map/tiles/`):
@@ -237,8 +244,8 @@ binaries. While at least one scheduled start is waiting it keeps one systemd **u
   values and applies post-read JavaScript character-length (UTF-16 code unit) checks before `JSON.parse()` —
   65,536 chars for status/settings/colors, 262,144 chars for schedules (then caps parsed schedules at 100 entries)
   — and strict hex regex extraction for theme colors):
-  - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`, `radio/podcasts.py`): settings, favorites, history, songs, last
-    station, queue, `podcasts.json` (favorite/subscribed shows and episode resume progress, atomic `0600`, 4 MiB read cap); `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
+  - `~/.config/omarchy/earth-radio-map/` (`radio/stores.py`, `radio/podcasts.py`, `radio/playlists.py`, `radio/streaming.py`): settings, favorites, history, songs, last
+    station, queue, `podcasts.json` (favorite/subscribed shows and episode resume progress, atomic `0600`, 4 MiB read cap), `playlists.json` (mixed audio playlists, atomic `0600`, 4 MiB read cap), `streaming_auth.json` & `streaming_favorites.json` (optional Spotify/Apple tokens and saved streaming links, atomic `0600`, 1 MiB read cap); `schedules.json` (`radio/schedules.py` → `ScheduleStore`: at most 100 starts and 256 KiB, each
     with a copy of its station that is re-checked like any station on every read) and its 0600 lock file
     `schedules.json.lock` (`flock`, serialises the app, the timer start and the in-app check).
   - `$XDG_CACHE_HOME/omarchy-earth-radio-map/programme_cache.json` (`radio/programme.py` → `ProgrammeService`):

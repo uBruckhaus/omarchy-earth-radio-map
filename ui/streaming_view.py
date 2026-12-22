@@ -8,7 +8,7 @@ from typing import Any, Callable
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from radio.i18n import _
 from radio.podcasts import parse_apple_podcast_url
@@ -18,6 +18,7 @@ from radio.streaming import (
     SpotifyClient,
     StreamingFavoritesStore,
     StreamingItem,
+    _open_external_url,
 )
 from radio.topic_search import format_duration
 from .input_guard import guard_text_field
@@ -41,6 +42,185 @@ def _clear_box(box: Gtk.Box) -> None:
         nxt = child.get_next_sibling()
         box.remove(child)
         child = nxt
+
+
+def show_remote_playback_guide_dialog(
+    parent: Gtk.Window | None,
+    *,
+    on_open_settings: Callable[[], None] | None = None,
+) -> Gtk.Window:
+    """Open a modal guide explaining how browsers and desktop music apps work with Radio."""
+    win = Gtk.Window(
+        title=_("How Remote Music Apps & Browsers Work"),
+        transient_for=parent,
+        modal=True,
+    )
+    win.set_default_size(560, 560)
+    win.set_destroy_with_parent(True)
+    win.add_css_class("erm-window")
+
+    if parent is not None:
+        parent_hide_hid = parent.connect("hide", lambda _w: win.close())
+        win.connect("destroy", lambda _w: parent.disconnect(parent_hide_hid) if parent.handler_is_connected(parent_hide_hid) else None)
+
+    def _on_key(_ctrl: Gtk.EventControllerKey, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
+        if keyval == Gdk.KEY_Escape:
+            win.close()
+            return True
+        return False
+
+    key_ctrl = Gtk.EventControllerKey()
+    key_ctrl.connect("key-pressed", _on_key)
+    win.add_controller(key_ctrl)
+
+    root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    root.set_margin_top(14)
+    root.set_margin_bottom(14)
+    root.set_margin_start(16)
+    root.set_margin_end(16)
+
+    hdr = Gtk.Label(label=_("How Remote Music Apps & Browsers Work"))
+    hdr.set_use_markup(False)
+    hdr.set_wrap(True)
+    hdr.set_xalign(0.0)
+    hdr.add_css_class("erm-section-title")
+    root.append(hdr)
+
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_vexpand(True)
+    scroll.set_hexpand(True)
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+
+    def _add_section(title_text: str, lines: list[str]) -> None:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.add_css_class("erm-card")
+        t_lbl = Gtk.Label(label=title_text)
+        t_lbl.set_use_markup(False)
+        t_lbl.set_wrap(True)
+        t_lbl.set_xalign(0.0)
+        t_lbl.add_css_class("erm-station-name")
+        card.append(t_lbl)
+        for line in lines:
+            l_lbl = Gtk.Label(label=line)
+            l_lbl.set_use_markup(False)
+            l_lbl.set_wrap(True)
+            l_lbl.set_xalign(0.0)
+            l_lbl.add_css_class("erm-station-meta")
+            card.append(l_lbl)
+        body.append(card)
+
+    _add_section(
+        _("4 Quick Steps to Play Playlist Titles"),
+        [
+            _(
+                "1. Sign in once: log in with your subscription in your browser (music.apple.com or open.spotify.com) or in a desktop music player (Cider, Apple Music app, or Spotify app)."
+            ),
+            _(
+                "2. Build playlists in Radio: search songs in the Music tab, paste links, or use Ask AI to collect titles into your Playlists."
+            ),
+            _(
+                "3. Click Play on any playlist title: Radio stops live radio and opens or starts that item in your browser or player app for full playback."
+            ),
+            _(
+                "4. Control from Radio: keep MPRIS / Media bridge turned on in Settings › Music Services — Now Playing and Previous / Play-Pause / Next appear inside Radio automatically once music plays."
+            ),
+        ],
+    )
+    _add_section(
+        _("Using Your Web Browser (Free)"),
+        [
+            _(
+                "Stay signed in at music.apple.com, open.spotify.com, or music.amazon.com in your default browser. Clicking Play opens that song, album, or playlist so your subscription plays the full item."
+            ),
+            _(
+                "Tip: If your browser blocks autoplay on new tabs, allow autoplay for music.apple.com or open.spotify.com in browser site settings (or click Play once on the opened page)."
+            ),
+            _(
+                "Note: Browser logins stay private inside your browser, so the setup/token badge stays unchanged — when Apple Music or Spotify starts playing, a separate green active badge appears."
+            ),
+        ],
+    )
+    _add_section(
+        _("Apple Music Player Apps"),
+        [
+            _(
+                "On Linux, Cider (paid one-time desktop app at cider.sh) plays full Apple Music subscription tracks and syncs playback controls automatically via MPRIS."
+            ),
+            _(
+                "Optional Apple Developer tokens enable authenticated catalog search inside Radio; adding a User Token also imports your private Apple Music library playlists (neither is needed for full playback in your browser or player app)."
+            ),
+        ],
+    )
+    _add_section(
+        _("Spotify App & Account Integration"),
+        [
+            _(
+                "Without signing in inside Radio: use your Spotify account in the free Spotify Desktop App or open.spotify.com — paste Spotify links into playlists and control playback via MPRIS/SMTC right away."
+            ),
+            _(
+                "With Spotify sign-in in Settings: search Spotify inside Radio, browse your playlists & podcasts, and send playlist tracks to Spotify Queue (direct remote playback requires Spotify Premium and an open Spotify player)."
+            ),
+        ],
+    )
+    _add_section(
+        _("Podcasts: Apple vs. Spotify"),
+        [
+            _(
+                "Apple Podcasts & RSS podcasts: play directly inside Radio with no login or external app needed — full episodes, seek bar, and playlists work built-in (only paid Apple Podcasts subscriber channels open in the browser)."
+            ),
+            _(
+                "Spotify Podcasts: play via the Spotify app or open.spotify.com just like Spotify music (with Spotify sign-in in Radio you can browse Saved Shows & Episodes and queue them on Spotify Premium)."
+            ),
+        ],
+    )
+
+    links_row = Gtk.FlowBox()
+    links_row.set_selection_mode(Gtk.SelectionMode.NONE)
+    links_row.set_column_spacing(6)
+    links_row.set_row_spacing(6)
+    links_row.set_homogeneous(False)
+    for btn_label, url in (
+        (_("Open Apple Music"), "https://music.apple.com"),
+        ("Cider", "https://cider.sh"),
+        (_("Open Spotify"), "https://open.spotify.com"),
+        (_("Get Spotify App"), "https://www.spotify.com/download"),
+    ):
+        b = Gtk.Button(label=btn_label)
+        b.add_css_class("erm-btn")
+        b.set_focus_on_click(False)
+        b.connect("clicked", lambda _b, u=url: _open_external_url(u))
+        links_row.insert(b, -1)
+    body.append(links_row)
+
+    scroll.set_child(body)
+    root.append(scroll)
+
+    actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    actions.set_halign(Gtk.Align.END)
+    if on_open_settings is not None:
+        settings_btn = Gtk.Button(label=_("Music Services"))
+        settings_btn.add_css_class("erm-btn")
+        settings_btn.set_focus_on_click(False)
+
+        def _open_set(_b: Gtk.Button) -> None:
+            win.close()
+            on_open_settings()
+
+        settings_btn.connect("clicked", _open_set)
+        actions.append(settings_btn)
+
+    close_btn = Gtk.Button(label=_("Close"))
+    close_btn.add_css_class("erm-btn")
+    close_btn.set_focus_on_click(False)
+    close_btn.connect("clicked", lambda _b: win.close())
+    actions.append(close_btn)
+    root.append(actions)
+
+    win.set_child(root)
+    win.present()
+    return win
 
 
 class StreamingView(Gtk.Box):
@@ -106,6 +286,25 @@ class StreamingView(Gtk.Box):
         title.set_hexpand(True)
         hdr.append(title)
 
+        open_am_btn = Gtk.Button(label=_("Open Apple Music"))
+        open_am_btn.add_css_class("erm-btn")
+        open_am_btn.set_focus_on_click(False)
+        open_am_btn.connect("clicked", lambda _b: _open_external_url("https://music.apple.com"))
+        hdr.append(open_am_btn)
+
+        cider_btn = Gtk.Button(label="Cider")
+        cider_btn.add_css_class("erm-btn")
+        cider_btn.set_focus_on_click(False)
+        cider_btn.set_tooltip_text(_("Get Cider (Apple Music desktop app)"))
+        cider_btn.connect("clicked", lambda _b: _open_external_url("https://cider.sh"))
+        hdr.append(cider_btn)
+
+        open_sp_btn = Gtk.Button(label=_("Open Spotify"))
+        open_sp_btn.add_css_class("erm-btn")
+        open_sp_btn.set_focus_on_click(False)
+        open_sp_btn.connect("clicked", lambda _b: _open_external_url("https://open.spotify.com"))
+        hdr.append(open_sp_btn)
+
         refresh_btn = Gtk.Button(label=_("Refresh"))
         refresh_btn.add_css_class("erm-btn")
         refresh_btn.set_focus_on_click(False)
@@ -118,6 +317,53 @@ class StreamingView(Gtk.Box):
         settings_btn.connect("clicked", lambda _b: self._on_open_settings())
         hdr.append(settings_btn)
         self.append(hdr)
+
+        # Service Registration Status strip
+        status_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._reg_sp_lbl = Gtk.Label(label="")
+        self._reg_sp_lbl.add_css_class("erm-chip")
+        self._reg_sp_lbl.set_use_markup(False)
+        status_strip.append(self._reg_sp_lbl)
+
+        self._reg_am_lbl = Gtk.Label(label="")
+        self._reg_am_lbl.add_css_class("erm-chip")
+        self._reg_am_lbl.set_use_markup(False)
+        status_strip.append(self._reg_am_lbl)
+
+        self._reg_active_lbl = Gtk.Label(label="")
+        self._reg_active_lbl.add_css_class("erm-chip")
+        self._reg_active_lbl.set_use_markup(False)
+        self._reg_active_lbl.set_visible(False)
+        status_strip.append(self._reg_active_lbl)
+        self.append(status_strip)
+
+        how_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        how_card.add_css_class("erm-card")
+        how_lbl = Gtk.Label(
+            label=_(
+                "Radio & Podcasts play directly inside this app. Apple Music, Spotify & Amazon Music are DRM-protected — Play opens them in your browser or desktop player (e.g. Cider for Apple Music or Spotify Desktop App), and media controls sync back here automatically."
+            )
+        )
+        how_lbl.set_use_markup(False)
+        how_lbl.set_wrap(True)
+        how_lbl.set_xalign(0.0)
+        how_lbl.add_css_class("erm-station-meta")
+        how_card.append(how_lbl)
+
+        guide_btn = Gtk.Button(label=_("Step-by-step guide"))
+        guide_btn.add_css_class("erm-btn")
+        guide_btn.set_focus_on_click(False)
+        guide_btn.set_halign(Gtk.Align.START)
+        guide_btn.connect(
+            "clicked",
+            lambda _b: show_remote_playback_guide_dialog(
+                self.get_root() if isinstance(self.get_root(), Gtk.Window) else None,
+                on_open_settings=self._on_open_settings,
+            ),
+        )
+        how_card.append(guide_btn)
+        self.append(how_card)
+        self._refresh_registration_labels()
 
         # Active MPRIS / Spotify Connect Player Card
         now_card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -195,7 +441,7 @@ class StreamingView(Gtk.Box):
 
         amz_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._amz_url_entry = Gtk.Entry()
-        self._amz_url_entry.set_placeholder_text("https://music.amazon.com/...")
+        self._amz_url_entry.set_placeholder_text("https://music.apple.com/... · open.spotify.com/... · music.amazon.com/...")
         self._amz_url_entry.set_hexpand(True)
         guard_text_field(self._amz_url_entry, max_length=1024)
         amz_row.append(self._amz_url_entry)
@@ -206,7 +452,7 @@ class StreamingView(Gtk.Box):
         guard_text_field(self._amz_title_entry)
         amz_row.append(self._amz_title_entry)
 
-        amz_add_btn = Gtk.Button(label=_("Add Amazon Music"))
+        amz_add_btn = Gtk.Button(label=_("Add link"))
         amz_add_btn.add_css_class("erm-btn")
         amz_add_btn.set_focus_on_click(False)
         amz_add_btn.connect("clicked", lambda _b: self._on_add_amazon_music())
@@ -261,6 +507,7 @@ class StreamingView(Gtk.Box):
             self._now_title.set_text(_("Nothing playing"))
             self._now_artist.set_text("")
             self._now_play_btn.set_label("▶")
+            self._refresh_registration_labels()
             return
         prov = _provider_label(str(info.get("provider") or "mpris"))
         state = _("Playing") if info.get("playing") else _("Paused")
@@ -268,6 +515,7 @@ class StreamingView(Gtk.Box):
         self._now_title.set_text(str(info.get("title") or ""))
         self._now_artist.set_text(str(info.get("artist") or info.get("album") or ""))
         self._now_play_btn.set_label("⏸" if info.get("playing") else "▶")
+        self._refresh_registration_labels()
 
     def refresh_all(self) -> None:
         self._on_mpris_refresh()
@@ -333,6 +581,10 @@ class StreamingView(Gtk.Box):
             self._status_lbl.set_visible(False)
             self.rebuild()
             return
+        if "://" in query or query.lower().startswith(("http:", "https:", "spotify:", "apple:")):
+            self._status_lbl.set_text(_("Paste links in the link bar below, or enter a song/artist to search."))
+            self._status_lbl.set_visible(True)
+            return
         self._status_lbl.set_text(_("Searching…"))
         self._status_lbl.set_visible(True)
 
@@ -345,8 +597,15 @@ class StreamingView(Gtk.Box):
             except Exception as exc:
                 errors.append(f"Spotify: {exc}")
             try:
+                apple_hits: list[StreamingItem] = []
                 if self._apple.is_configured():
-                    results.extend(self._apple.search_catalog(query, limit=10))
+                    try:
+                        apple_hits = self._apple.search_catalog(query, limit=10)
+                    except Exception:
+                        apple_hits = []
+                if not apple_hits:
+                    apple_hits = self._apple.search_public_itunes_tracks(query=query, limit=20)
+                results.extend(apple_hits)
             except Exception as exc:
                 errors.append(f"Apple Music: {exc}")
             GLib.idle_add(self._on_search_done, seq, results, errors)
@@ -373,9 +632,15 @@ class StreamingView(Gtk.Box):
     def _on_add_amazon_music(self) -> None:
         url = self._amz_url_entry.get_text().strip()
         title = self._amz_title_entry.get_text().strip()
-        item = AmazonMusicHelper.item_from_url(url, title=title)
+        item = (
+            AppleMusicClient.item_from_url(url, title=title)
+            or SpotifyClient.item_from_url(url, title=title)
+            or AmazonMusicHelper.item_from_url(url, title=title)
+        )
         if item is None:
-            self._amz_err_lbl.set_text(_("Please enter a valid https://music.amazon.* URL."))
+            self._amz_err_lbl.set_text(
+                _("Please enter a valid Apple Music, Spotify, or Amazon Music URL.")
+            )
             self._amz_err_lbl.set_visible(True)
             return
         self._amz_err_lbl.set_visible(False)
@@ -441,7 +706,30 @@ class StreamingView(Gtk.Box):
         self.rebuild()
         return False
 
+    def _refresh_registration_labels(self) -> None:
+        if self._spotify.is_connected():
+            self._reg_sp_lbl.set_text(f"● Spotify · {_('Connected · Remote control')}")
+        else:
+            self._reg_sp_lbl.set_text(f"● Spotify · {_('Links only · Not connected')}")
+        am_data = self._apple._auth.get_apple_music() if hasattr(self._apple, "_auth") else {}
+        if am_data.get("developer_token") and am_data.get("user_token"):
+            self._reg_am_lbl.set_text(f"● Apple Music · {_('Connected · Private library')}")
+        elif self._apple.is_configured():
+            self._reg_am_lbl.set_text(f"● Apple Music · {_('Catalog API only')}")
+        else:
+            self._reg_am_lbl.set_text(f"● Apple Music · {_('Search ready · External player')}")
+        active_prov = str((self._active_now or {}).get("provider") or "")
+        if active_prov == "apple_music":
+            self._reg_active_lbl.set_text(f"● {_('Apple Music active')}")
+            self._reg_active_lbl.set_visible(True)
+        elif active_prov == "spotify":
+            self._reg_active_lbl.set_text(f"● {_('Spotify active')}")
+            self._reg_active_lbl.set_visible(True)
+        else:
+            self._reg_active_lbl.set_visible(False)
+
     def rebuild(self) -> None:
+        self._refresh_registration_labels()
         _clear_box(self._list_box)
 
         if self._search_results:
@@ -462,7 +750,9 @@ class StreamingView(Gtk.Box):
 
         if not (self._search_results or favs or self._spotify_items or self._spotify_episodes or self._apple_items):
             empty = Gtk.Label(
-                label=_("Connect Spotify or Apple Music in Settings, or paste an Amazon Music link above.")
+                label=_(
+                    "Search Apple Music songs above right away, paste any Apple Music, Spotify, or Amazon Music link, or connect Spotify in Settings."
+                )
             )
             empty.add_css_class("erm-muted")
             empty.set_wrap(True)
@@ -496,6 +786,7 @@ class StreamingView(Gtk.Box):
         meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         meta.set_hexpand(True)
         title = Gtk.Label(label=item.title)
+        title.set_use_markup(False)
         title.add_css_class("erm-station-name")
         title.set_xalign(0.0)
         title.set_ellipsize(Pango.EllipsizeMode.END)
@@ -507,13 +798,14 @@ class StreamingView(Gtk.Box):
         if item.duration_sec > 0:
             sub_parts.append(format_duration(item.duration_sec))
         sub = Gtk.Label(label=" · ".join(sub_parts))
+        sub.set_use_markup(False)
         sub.add_css_class("erm-station-meta")
         sub.set_xalign(0.0)
         sub.set_ellipsize(Pango.EllipsizeMode.END)
         meta.append(sub)
         row.append(meta)
 
-        if item.provider == "spotify" and item.kind == "show":
+        if self._spotify.is_connected() and item.provider == "spotify" and item.kind == "show":
             ep_btn = Gtk.Button(label=_("Episodes"))
             ep_btn.add_css_class("erm-btn")
             ep_btn.set_focus_on_click(False)
@@ -528,7 +820,8 @@ class StreamingView(Gtk.Box):
         row.append(play_btn)
 
         if (
-            self._on_add_spotify_queue is not None
+            self._spotify.is_connected()
+            and self._on_add_spotify_queue is not None
             and item.provider == "spotify"
             and (item.uri.startswith("spotify:track:") or item.uri.startswith("spotify:episode:"))
         ):

@@ -47,7 +47,13 @@ from radio.i18n import _, current_language, set_language
 from radio.map_skins import MAP_SKINS, MapSkin, skin_from_id
 from radio.mpris import MprisService
 from radio.mpv_player import MpvPlayer, PlaybackSnapshot
-from radio.playlists import AudioPlaylist, AudioPlaylistEntry, AudioPlaylistStore
+from radio.playlists import (
+    AudioPlaylist,
+    AudioPlaylistEntry,
+    AudioPlaylistStore,
+    PlaylistCommandResult,
+    PlaylistUndoToken,
+)
 from radio.podcasts import (
     PodcastClient,
     PodcastShow,
@@ -221,6 +227,7 @@ class EarthRadioApp(Gtk.Application):
         self.playlists_store.load()
         self._active_playlist_id: str | None = None
         self._active_playlist_entry_id: str | None = None
+        self._last_playlist_undo_token: PlaylistUndoToken | None = None
         self.podcast_store = PodcastStore()
         self.podcast_client = PodcastClient()
         self._last_saved_pod_key: str = ""
@@ -951,11 +958,15 @@ class EarthRadioApp(Gtk.Application):
             on_play_playlist_entry=self._play_playlist_entry,
             on_play_playlist_prev=self._play_prev_in_playlist,
             on_play_playlist_next=self._play_next_in_playlist,
-            on_send_spotify_queue=self._send_playlist_to_spotify_queue,
+            on_send_spotify_queue=self._confirm_send_playlist_to_spotify_queue,
             is_spotify_connected=self.spotify_client.is_connected,
             on_playlists_changed=self._refresh_playlists_ui,
             on_toast=lambda m: self._show_toast(m, 2500),
             on_ask_ai_playlists=self._open_ask_ai_playlists,
+            on_open_playlist_builder=lambda pid: self._open_playlist_builder(target_playlist_id=pid),
+            on_undo_playlist=self._handle_undo_playlist_click,
+            has_playlist_undo=lambda: self._last_playlist_undo_token is not None,
+            on_record_playlist_undo=lambda tok: setattr(self, "_last_playlist_undo_token", tok),
         )
 
         # Center overlay + stack (every top-level workspace lives here so NowPlayingBar stays docked!)
@@ -1050,7 +1061,7 @@ class EarthRadioApp(Gtk.Application):
             on_toggle_favorite_streaming=self._toggle_streaming_favorite,
             on_schedule_streaming=self._schedule_streaming_item,
             is_streaming_favorite=lambda it: self.streaming_favorites_store.is_favorite(it.provider, it.id),
-            on_apply_playlist_action=self._apply_ai_playlist_action,
+            on_apply_playlist_action=self._apply_ai_playlist_action_ui,
             on_add_streaming_to_playlist=lambda it: show_add_to_playlist_dialog(
                 self._window,
                 self.playlists_store,
@@ -4347,6 +4358,521 @@ class EarthRadioApp(Gtk.Application):
                 return pl
         return None
 
+    def _record_playlist_undo(self, res: PlaylistCommandResult) -> None:
+        if res.ok and res.undo_token is not None:
+            self._last_playlist_undo_token = res.undo_token
+
+    def _undo_playlist_token(self, token: PlaylistUndoToken | None = None) -> PlaylistCommandResult:
+        tok = token or self._last_playlist_undo_token
+        if tok is None:
+            return PlaylistCommandResult(ok=False, error_code="empty", message=_("Nothing to undo."))
+        res = self.playlists_store.undo(tok)
+        if res.ok:
+            if self._last_playlist_undo_token is tok or (
+                self._last_playlist_undo_token is not None
+                and self._last_playlist_undo_token.playlist_id == tok.playlist_id
+                and self._last_playlist_undo_token.expected_post_revision == tok.expected_post_revision
+            ):
+                self._last_playlist_undo_token = None
+            if self._active_playlist_id == tok.playlist_id and self.playlists_store.by_id(tok.playlist_id) is None:
+                self._active_playlist_id = None
+                self._active_playlist_entry_id = None
+            self._refresh_playlists_ui()
+        return res
+
+    def _spotify_queue_summary(self, playlist_id: str) -> tuple[int, int, int]:
+        pl = self.playlists_store.by_id(playlist_id)
+        if pl is None:
+            return (0, 0, 0)
+        eligible = sum(
+            1
+            for e in pl.items
+            if e.kind == "streaming"
+            and e.streaming is not None
+            and e.streaming.provider == "spotify"
+            and (e.streaming.uri.startswith("spotify:track:") or e.streaming.uri.startswith("spotify:episode:"))
+        )
+        return (eligible, min(25, eligible), len(pl.items) - eligible)
+
+    def _search_playlist_candidates(
+        self,
+        *,
+        target_playlist_id: str | None = None,
+        artists: tuple[str, ...] | list[str] = (),
+        titles: tuple[str, ...] | list[str] = (),
+        genres: tuple[str, ...] | list[str] = (),
+        tracks: tuple[Any, ...] | list[Any] = (),
+        podcast_queries: tuple[str, ...] | list[str] = (),
+        streaming_queries: tuple[str, ...] | list[str] = (),
+        providers: tuple[str, ...] | list[str] = (),
+        limit: int = 15,
+    ) -> dict[str, Any]:
+        """Balanced track-focused search across Spotify, Apple Music / public iTunes, and Podcasts."""
+        target_limit = max(1, min(30, int(limit or 15)))
+        prov_set = set(providers) if providers else {"spotify", "apple_music", "podcasts"}
+        want_sp = "spotify" in prov_set and self.spotify_client.is_connected()
+        want_am = "apple_music" in prov_set
+        want_pod = "podcasts" in prov_set
+        existing_keys: set[str] = set()
+        if target_playlist_id:
+            pl = self.playlists_store.by_id(target_playlist_id)
+            if pl is not None:
+                existing_keys = {e.dedupe_key for e in pl.items}
+
+        errors: list[str] = []
+        used_public_apple = False
+        buckets: list[list[dict[str, Any]]] = []
+        max_calls = 18
+        calls = 0
+
+        def _music_bucket(*, artist: str = "", title: str = "", genre: str = "", query: str = "", per_prov: int = 6, match_label: str = "") -> list[dict[str, Any]]:
+            nonlocal calls, used_public_apple
+            sp_rows: list[dict[str, Any]] = []
+            am_rows: list[dict[str, Any]] = []
+            if want_sp and calls < max_calls:
+                calls += 1
+                try:
+                    for item in self.spotify_client.search_tracks(
+                        artist=artist, title=title, genre=genre, query=query, limit=min(10, per_prov)
+                    ):
+                        entry = AudioPlaylistEntry.from_streaming(item)
+                        sp_rows.append(
+                            {
+                                "entry": entry,
+                                "source_label": "Spotify",
+                                "match_label": match_label,
+                                "already_saved": entry.dedupe_key in existing_keys,
+                                "is_public_catalog": False,
+                            }
+                        )
+                except Exception:
+                    errors.append("Spotify search failed")
+
+            if want_am and calls < max_calls:
+                calls += 1
+                rows: list[StreamingItem] = []
+                from_pub = False
+                if self.apple_music_client.is_configured():
+                    try:
+                        rows = self.apple_music_client.search_tracks(
+                            artist=artist, title=title, genre=genre, query=query, limit=min(10, per_prov)
+                        )
+                    except Exception:
+                        rows = []
+                if not rows:
+                    from_pub = True
+                    try:
+                        rows = self.apple_music_client.search_public_itunes_tracks(
+                            artist=artist, title=title, genre=genre, query=query, limit=min(10, per_prov)
+                        )
+                    except Exception:
+                        errors.append("Apple Music search failed")
+                if from_pub and rows:
+                    used_public_apple = True
+                lbl = "Apple Music · Public" if from_pub else "Apple Music"
+                for item in rows:
+                    entry = AudioPlaylistEntry.from_streaming(item)
+                    am_rows.append(
+                        {
+                            "entry": entry,
+                            "source_label": lbl,
+                            "match_label": match_label,
+                            "already_saved": entry.dedupe_key in existing_keys,
+                            "is_public_catalog": from_pub,
+                        }
+                    )
+
+            merged: list[dict[str, Any]] = []
+            for i in range(max(len(sp_rows), len(am_rows))):
+                if i < len(sp_rows):
+                    merged.append(sp_rows[i])
+                if i < len(am_rows):
+                    merged.append(am_rows[i])
+            return merged
+
+        for spec in tracks:
+            if calls >= max_calls:
+                break
+            b = _music_bucket(
+                artist=getattr(spec, "artist", ""),
+                title=getattr(spec, "title", ""),
+                per_prov=3,
+                match_label=f"{getattr(spec, 'artist', '')} – {getattr(spec, 'title', '')}",
+            )
+            if b:
+                buckets.append(b)
+        for title in titles:
+            if calls >= max_calls:
+                break
+            b = _music_bucket(title=title, per_prov=4, match_label=title)
+            if b:
+                buckets.append(b)
+        per_artist = max(3, min(10, ((target_limit + max(1, len(artists)) - 1) // max(1, len(artists))) + 2))
+        for artist in artists:
+            if calls >= max_calls:
+                break
+            b = _music_bucket(artist=artist, per_prov=per_artist, match_label=artist)
+            if b:
+                buckets.append(b)
+        per_genre = max(3, min(10, ((target_limit + max(1, len(genres)) - 1) // max(1, len(genres))) + 2))
+        for genre in genres:
+            if calls >= max_calls:
+                break
+            b = _music_bucket(genre=genre, per_prov=per_genre, match_label=genre)
+            if b:
+                buckets.append(b)
+        for q in streaming_queries:
+            if calls >= max_calls:
+                break
+            b = _music_bucket(query=q, per_prov=6, match_label=q)
+            if b:
+                buckets.append(b)
+        if want_pod:
+            for q in podcast_queries:
+                if calls >= max_calls:
+                    break
+                calls += 1
+                try:
+                    res = self.topic_aggregator.search(TopicSearchQuery(query=q, broadcaster="Podcasts", limit=5))
+                    pb: list[dict[str, Any]] = []
+                    for ep in res.items[:5]:
+                        entry = AudioPlaylistEntry.from_podcast_episode(ep)
+                        pb.append(
+                            {
+                                "entry": entry,
+                                "source_label": "Podcast",
+                                "match_label": q,
+                                "already_saved": entry.dedupe_key in existing_keys,
+                                "is_public_catalog": False,
+                            }
+                        )
+                    if pb:
+                        buckets.append(pb)
+                except Exception:
+                    errors.append("Podcast search failed")
+
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        rnd = 0
+        progressed = True
+        while len(out) < target_limit and progressed:
+            progressed = False
+            for b in buckets:
+                if rnd < len(b):
+                    progressed = True
+                    cand = b[rnd]
+                    dk = cand["entry"].dedupe_key
+                    if dk not in seen:
+                        seen.add(dk)
+                        out.append(cand)
+                        if len(out) >= target_limit:
+                            break
+            rnd += 1
+
+        return {
+            "candidates": out,
+            "errors": list(dict.fromkeys(errors)),
+            "used_public_apple_catalog": used_public_apple,
+        }
+
+    def _handle_undo_playlist_click(self) -> None:
+        res = self._undo_playlist_token()
+        self._show_toast(_("Undone.") if res.ok else (res.message or _("Nothing to undo.")), 3000)
+
+    def _open_playlist_builder(
+        self,
+        *,
+        initial_action: PlaylistAction | None = None,
+        target_playlist_id: str | None = None,
+        on_saved: Callable[[Any], None] | None = None,
+    ) -> None:
+        from ui.playlist_builder_dialog import PlaylistBuilderDialog
+
+        def _audition(entry: AudioPlaylistEntry) -> None:
+            if entry.kind == "podcast_episode" and entry.contribution is not None:
+                self._play_contribution(entry.contribution)
+            elif entry.streaming is not None:
+                self._play_streaming_item(entry.streaming)
+
+        def _on_done(res: Any) -> None:
+            self._record_playlist_undo(res)
+            self._refresh_playlists_ui()
+            if on_saved is not None:
+                on_saved(res)
+            cap_skipped = int(getattr(res, "skipped_capacity", 0) or 0)
+            if cap_skipped > 0:
+                self._show_toast(
+                    _("Saved {0} items ({1} skipped: playlist limit reached).").format(
+                        res.affected_count, cap_skipped
+                    ),
+                    4000,
+                )
+            else:
+                self._show_toast(_("Playlist saved."), 3000)
+
+        dlg = PlaylistBuilderDialog(
+            parent=self._window,
+            playlists=self.playlists_store.playlists,
+            spotify_connected=self.spotify_client.is_connected(),
+            apple_api_configured=self.apple_music_client.is_configured(),
+            on_search=self._search_playlist_candidates,
+            on_commit_create=lambda name, entries: self.playlists_store.create_with_entries(name, entries),
+            on_commit_append=lambda pid, entries: self.playlists_store.append_entries(pid, entries),
+            on_audition=_audition,
+            initial_action=initial_action,
+            target_playlist_id=target_playlist_id,
+            on_done=_on_done,
+        )
+        dlg.present()
+
+    def _confirm_send_playlist_to_spotify_queue(self, playlist_id: str) -> None:
+        from ui.playlists_panel import _confirm_dialog
+
+        pl = self.playlists_store.by_id(playlist_id)
+        if pl is None:
+            return
+        elig, batch, skipped = self._spotify_queue_summary(pl.id)
+        if elig == 0:
+            self._show_toast(_("No Spotify tracks or episodes in this playlist."), 3000)
+            return
+        lines = [_("{0} Spotify items ready to queue.").format(batch)]
+        if elig > 25:
+            lines.append(_("First 25 of {0} eligible items will be sent.").format(elig))
+        if skipped > 0:
+            lines.append(_("{0} non-Spotify items will be skipped.").format(skipped))
+        _confirm_dialog(
+            self._window,
+            title=_("Send to Spotify Queue"),
+            body="\n".join(lines),
+            confirm_label=_("Queue on Spotify"),
+            on_confirm=lambda: self._send_playlist_to_spotify_queue(pl.id),
+        )
+
+    def _apply_ai_playlist_action_ui(
+        self,
+        action: PlaylistAction,
+        on_done: Callable[[bool, str], None] | None = None,
+    ) -> None:
+        from ui.playlists_panel import _confirm_dialog, _pick_playlist_dialog, _prompt_name_dialog
+
+        if action.action in ("create", "add_items"):
+            self._open_playlist_builder(
+                initial_action=action,
+                on_saved=lambda _res: on_done(True, "") if on_done is not None else None,
+            )
+            if on_done is not None:
+                on_done(False, "")
+            return
+
+        if action.action == "undo":
+            self._apply_ai_playlist_action(action, on_done)
+            return
+
+        matches = (
+            self.playlists_store.find_by_name(action.target_playlist)
+            if action.target_playlist
+            else self.playlists_store.playlists
+        )
+        if not matches:
+            self._show_toast(_('Playlist "{0}" not found.').format(action.target_playlist), 3000)
+            if on_done is not None:
+                on_done(False, "")
+            return
+
+        def _with_target(pl: AudioPlaylist) -> None:
+            if action.action in ("delete", "clear"):
+                is_del = action.action == "delete"
+                body = (
+                    _('Delete "{0}" ({1} items)?').format(pl.name, len(pl.items))
+                    if is_del
+                    else _('Remove all {0} items from "{1}"?').format(len(pl.items), pl.name)
+                )
+
+                def _exec() -> None:
+                    res = (
+                        self.playlists_store.delete_playlist_checked(pl.id, expected_revision=pl.revision)
+                        if is_del
+                        else self.playlists_store.clear_playlist(pl.id, expected_revision=pl.revision)
+                    )
+                    if res.ok:
+                        self._record_playlist_undo(res)
+                        if is_del and self._active_playlist_id == pl.id:
+                            self._active_playlist_id = None
+                            self._active_playlist_entry_id = None
+                        elif self._active_playlist_id == pl.id:
+                            self._active_playlist_entry_id = None
+                    self._refresh_playlists_ui()
+                    msg = (
+                        _('Deleted "{0}"').format(pl.name)
+                        if is_del and res.ok
+                        else (_('Cleared "{0}"').format(pl.name) if res.ok else (res.message or _("Could not update playlist.")))
+                    )
+                    self._show_toast(msg, 3000)
+                    if on_done is not None:
+                        on_done(res.ok, msg)
+
+                _confirm_dialog(
+                    self._window,
+                    title=_("Confirm playlist change"),
+                    body=body,
+                    confirm_label=_("Delete") if is_del else _("Clear"),
+                    on_confirm=_exec,
+                )
+                if on_done is not None:
+                    on_done(False, "")
+                return
+
+            if action.action == "remove_items":
+                needles = {t.strip().lower() for t in action.item_titles if t.strip()}
+                matched = [e for e in pl.items if e.title.strip().lower() in needles]
+                if not matched:
+                    self._show_toast(_("No matching items found to remove."), 3000)
+                    if on_done is not None:
+                        on_done(False, "")
+                    return
+                preview = "\n".join(f"• {e.title}" for e in matched[:8])
+
+                def _exec_rm() -> None:
+                    res = self.playlists_store.remove_entries_by_ids(
+                        pl.id, {e.id for e in matched}, expected_revision=pl.revision
+                    )
+                    if res.ok:
+                        self._record_playlist_undo(res)
+                    self._refresh_playlists_ui()
+                    msg = (
+                        _('Removed {0} items from "{1}"').format(res.affected_count, pl.name)
+                        if res.ok
+                        else (res.message or _("Could not update playlist."))
+                    )
+                    self._show_toast(msg, 3000)
+                    if on_done is not None:
+                        on_done(res.ok, msg)
+
+                _confirm_dialog(
+                    self._window,
+                    title=_("Remove selected items"),
+                    body=f"{_('Remove {0} items from \"{1}\"?').format(len(matched), pl.name)}\n\n{preview}",
+                    confirm_label=_("Remove"),
+                    on_confirm=_exec_rm,
+                )
+                if on_done is not None:
+                    on_done(False, "")
+                return
+
+            if action.action == "rename":
+                def _exec_rename(new_name: str) -> None:
+                    res = self.playlists_store.rename_playlist_checked(pl.id, new_name)
+                    if res.ok:
+                        self._record_playlist_undo(res)
+                    self._refresh_playlists_ui()
+                    msg = (
+                        _('Renamed "{0}" to "{1}"').format(pl.name, new_name)
+                        if res.ok
+                        else _("Could not rename playlist.")
+                    )
+                    self._show_toast(msg, 3000)
+                    if on_done is not None:
+                        on_done(res.ok, msg)
+
+                _prompt_name_dialog(
+                    self._window,
+                    title=_("Rename playlist"),
+                    initial=action.new_name or pl.name,
+                    confirm_label=_("Save"),
+                    on_submit=_exec_rename,
+                )
+                if on_done is not None:
+                    on_done(False, "")
+                return
+
+            if action.action == "duplicate":
+                def _exec_dup(copy_name: str) -> None:
+                    res = self.playlists_store.duplicate_playlist(pl.id, copy_name)
+                    if res.ok:
+                        self._record_playlist_undo(res)
+                    self._refresh_playlists_ui()
+                    msg = (
+                        _('Duplicated "{0}" as "{1}"').format(pl.name, copy_name)
+                        if res.ok
+                        else _("Could not duplicate playlist.")
+                    )
+                    self._show_toast(msg, 3000)
+                    if on_done is not None:
+                        on_done(res.ok, msg)
+
+                _prompt_name_dialog(
+                    self._window,
+                    title=_("Duplicate playlist"),
+                    initial=action.new_name or f"{pl.name} (Copy)",
+                    confirm_label=_("Duplicate"),
+                    on_submit=_exec_dup,
+                )
+                if on_done is not None:
+                    on_done(False, "")
+                return
+
+            if action.action == "reorder":
+                if action.from_index is not None and action.to_index is not None:
+                    res = self.playlists_store.move_entry_checked(
+                        pl.id, action.from_index - 1, action.to_index - 1
+                    )
+                    if res.ok:
+                        self._record_playlist_undo(res)
+                    self._refresh_playlists_ui()
+                    msg = _('Reordered "{0}"').format(pl.name) if res.ok else _("Could not update playlist.")
+                    self._show_toast(msg, 3000)
+                    if on_done is not None:
+                        on_done(res.ok, msg)
+                    return
+                res = self.playlists_store.sort_entries_checked(pl.id, action.order)
+                if res.ok:
+                    self._record_playlist_undo(res)
+                self._refresh_playlists_ui()
+                msg = (
+                    _('Sorted "{0}"').format(pl.name)
+                    if res.ok
+                    else _("Playlist already has fewer than 2 items.")
+                )
+                self._show_toast(msg, 3000)
+                if on_done is not None:
+                    on_done(res.ok, msg)
+                return
+
+            if action.action == "play":
+                if not pl.items:
+                    msg = _("This playlist is empty.")
+                    self._show_toast(msg, 3000)
+                    if on_done is not None:
+                        on_done(False, msg)
+                    return
+                self._play_playlist_entry(pl.id, pl.items[0].id)
+                msg = _('Playing "{0}"').format(pl.name)
+                self._refresh_playlists_ui()
+                self._show_toast(msg, 3000)
+                if on_done is not None:
+                    on_done(True, msg)
+                return
+
+            if action.action == "send_to_spotify_queue":
+                self._confirm_send_playlist_to_spotify_queue(pl.id)
+                if on_done is not None:
+                    on_done(False, "")
+                return
+
+            self._apply_ai_playlist_action(action, on_done)
+
+        if len(matches) == 1:
+            _with_target(matches[0])
+        else:
+            _pick_playlist_dialog(
+                self._window,
+                matches,
+                title=_("Select playlist"),
+                on_pick=_with_target,
+            )
+            if on_done is not None:
+                on_done(False, "")
+
     def _apply_ai_playlist_action(
         self,
         action: PlaylistAction,
@@ -4354,17 +4880,34 @@ class EarthRadioApp(Gtk.Application):
     ) -> None:
         def _finish(ok: bool, msg: str) -> None:
             self._refresh_playlists_ui()
-            self._show_toast(msg, 3000)
+            self._show_toast(msg, 3500)
             if on_done is not None:
                 on_done(ok, msg)
+
+        if action.action == "undo":
+            res = self._undo_playlist_token()
+            _finish(res.ok, _("Undone.") if res.ok else (res.message or _("Nothing to undo.")))
+            return
 
         if action.action == "rename":
             pl = self._find_playlist_by_name(action.target_playlist)
             if pl is None:
                 _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
                 return
-            ok = self.playlists_store.rename_playlist(pl.id, action.new_name)
-            _finish(ok, _('Renamed "{0}" to "{1}"').format(pl.name, action.new_name) if ok else _("Could not rename playlist."))
+            res = self.playlists_store.rename_playlist_checked(pl.id, action.new_name)
+            self._record_playlist_undo(res)
+            _finish(res.ok, _('Renamed "{0}" to "{1}"').format(pl.name, action.new_name) if res.ok else _("Could not rename playlist."))
+            return
+
+        if action.action == "duplicate":
+            pl = self._find_playlist_by_name(action.target_playlist)
+            if pl is None:
+                _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
+                return
+            copy_name = action.new_name or f"{pl.name} (Copy)"
+            res = self.playlists_store.duplicate_playlist(pl.id, copy_name)
+            self._record_playlist_undo(res)
+            _finish(res.ok, _('Duplicated "{0}" as "{1}"').format(pl.name, copy_name) if res.ok else _("Could not duplicate playlist."))
             return
 
         if action.action == "delete":
@@ -4372,14 +4915,28 @@ class EarthRadioApp(Gtk.Application):
             if pl is None:
                 _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
                 return
-            removed = self.playlists_store.delete_playlist(pl.id)
-            if removed is None:
+            res = self.playlists_store.delete_playlist_checked(pl.id)
+            if not res.ok:
                 _finish(False, _("Could not delete playlist."))
                 return
+            self._record_playlist_undo(res)
             if self._active_playlist_id == pl.id:
                 self._active_playlist_id = None
                 self._active_playlist_entry_id = None
-            _finish(True, _('Deleted "{0}"').format(removed[1].name))
+            _finish(True, _('Deleted "{0}"').format(pl.name))
+            return
+
+        if action.action == "clear":
+            pl = self._find_playlist_by_name(action.target_playlist)
+            if pl is None:
+                _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
+                return
+            res = self.playlists_store.clear_playlist(pl.id)
+            if res.ok:
+                self._record_playlist_undo(res)
+                if self._active_playlist_id == pl.id:
+                    self._active_playlist_entry_id = None
+            _finish(res.ok, _('Cleared "{0}"').format(pl.name) if res.ok else _("Could not update playlist."))
             return
 
         if action.action == "remove_items":
@@ -4388,13 +4945,16 @@ class EarthRadioApp(Gtk.Application):
                 _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
                 return
             needles = {t.strip().lower() for t in action.item_titles if t.strip()}
-            kept = [e for e in pl.items if e.title.strip().lower() not in needles]
-            removed_cnt = len(pl.items) - len(kept)
-            if removed_cnt == 0:
+            match_ids = {e.id for e in pl.items if e.title.strip().lower() in needles}
+            if not match_ids:
                 _finish(False, _("No matching items found to remove."))
                 return
-            ok = self.playlists_store.replace_entries(pl.id, kept)
-            _finish(ok, _('Removed {0} items from "{1}"').format(removed_cnt, pl.name) if ok else _("Could not update playlist."))
+            res = self.playlists_store.remove_entries_by_ids(pl.id, match_ids)
+            if res.ok:
+                self._record_playlist_undo(res)
+                if self._active_playlist_id == pl.id and self._active_playlist_entry_id in match_ids:
+                    self._active_playlist_entry_id = None
+            _finish(res.ok, _('Removed {0} items from "{1}"').format(res.affected_count, pl.name) if res.ok else _("Could not update playlist."))
             return
 
         if action.action == "reorder":
@@ -4402,87 +4962,84 @@ class EarthRadioApp(Gtk.Application):
             if pl is None:
                 _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
                 return
-            prev = self.playlists_store.sort_entries(pl.id, action.order)
-            if prev is None:
-                _finish(False, _("Playlist already has fewer than 2 items."))
+            if action.from_index is not None and action.to_index is not None:
+                res = self.playlists_store.move_entry_checked(pl.id, action.from_index - 1, action.to_index - 1)
+                if res.ok:
+                    self._record_playlist_undo(res)
+                _finish(res.ok, _('Reordered "{0}"').format(pl.name) if res.ok else _("Could not update playlist."))
                 return
-            _finish(True, _('Sorted "{0}"').format(pl.name))
+            res = self.playlists_store.sort_entries_checked(pl.id, action.order)
+            if res.ok:
+                self._record_playlist_undo(res)
+            _finish(res.ok, _('Sorted "{0}"').format(pl.name) if res.ok else _("Playlist already has fewer than 2 items."))
             return
 
-        # create / add_items: resolve queries off the GTK main thread
-        def _worker() -> tuple[list[AudioContribution], list[StreamingItem]]:
-            pods: list[AudioContribution] = []
-            streams: list[StreamingItem] = []
-            for q in action.podcast_queries:
-                if len(pods) >= 10:
-                    break
-                try:
-                    res = self.topic_aggregator.search(
-                        TopicSearchQuery(query=q, broadcaster="Podcasts", limit=2)
-                    )
-                    pods.extend(res.items[:2])
-                except Exception:
-                    continue
-            for q in action.streaming_queries:
-                if len(streams) >= 10:
-                    break
-                try:
-                    hits = search_configured_streaming(
-                        q,
-                        spotify_client=self.spotify_client if self.spotify_client.is_connected() else None,
-                        apple_client=self.apple_music_client if self.apple_music_client.is_configured() else None,
-                        favorites_store=self.streaming_favorites_store,
-                        limit=2,
-                    )
-                    streams.extend(hits[:2])
-                except Exception:
-                    continue
-            return pods, streams
+        if action.action == "play":
+            pl = self._find_playlist_by_name(action.target_playlist)
+            if pl is None:
+                _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
+                return
+            if not pl.items:
+                _finish(False, _("This playlist is empty."))
+                return
+            self._play_playlist_entry(pl.id, pl.items[0].id)
+            _finish(True, _('Playing "{0}"').format(pl.name))
+            return
+
+        if action.action == "send_to_spotify_queue":
+            pl = self._find_playlist_by_name(action.target_playlist)
+            if pl is None:
+                _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
+                return
+            self._send_playlist_to_spotify_queue(pl.id)
+            if on_done is not None:
+                on_done(True, "")
+            return
+
+        # create / add_items: resolved via PlaylistBuilderDialog in normal UI;
+        # this fallback uses balanced search + single atomic write when called headlessly.
+        def _worker() -> dict[str, Any]:
+            target_pl = self._find_playlist_by_name(action.target_playlist) if action.action == "add_items" else None
+            return self._search_playlist_candidates(
+                target_playlist_id=target_pl.id if target_pl is not None else None,
+                artists=action.artists,
+                titles=action.titles,
+                genres=action.genres,
+                tracks=action.tracks,
+                podcast_queries=action.podcast_queries,
+                streaming_queries=action.streaming_queries,
+                providers=action.providers,
+                limit=action.limit,
+            )
 
         def _done(result: Any, _err: BaseException | None) -> None:
-            pods, streams = result if isinstance(result, tuple) else ([], [])
+            cands = (result or {}).get("candidates", []) if isinstance(result, dict) else []
+            entries = [c["entry"] for c in cands if not c.get("already_saved")]
 
             def _apply() -> bool:
                 if action.action == "create":
-                    pl = self.playlists_store.create_playlist(action.name)
-                    if pl is None:
-                        _finish(False, _("Could not create playlist."))
-                        return False
-                    added = 0
-                    for ep in pods:
-                        if added >= 10:
-                            break
-                        if self.playlists_store.add_podcast_episode(pl.id, ep):
-                            added += 1
-                    for it in streams:
-                        if added >= 10:
-                            break
-                        if self.playlists_store.add_streaming_item(pl.id, it):
-                            added += 1
-                    msg = _('Created "{0}" ({1} items)').format(pl.name, added) if added > 0 else _('Created "{0}"').format(pl.name)
-                    _finish(True, msg)
+                    nm = action.name or _("New playlist")
+                    res = self.playlists_store.create_with_entries(nm, entries)
+                    self._record_playlist_undo(res)
+                    msg = (
+                        _('Created "{0}" ({1} items)').format(nm, res.affected_count)
+                        if res.ok and res.affected_count > 0
+                        else (_('Created "{0}"').format(nm) if res.ok else _("Could not create playlist."))
+                    )
+                    _finish(res.ok, msg)
                     return False
 
                 pl = self._find_playlist_by_name(action.target_playlist)
                 if pl is None:
-                    pl = self.playlists_store.create_playlist(action.target_playlist)
-                if pl is None:
-                    _finish(False, _("Could not create playlist."))
+                    _finish(False, _('Playlist "{0}" not found.').format(action.target_playlist))
                     return False
-                added = 0
-                for ep in pods:
-                    if added >= 10:
-                        break
-                    if self.playlists_store.add_podcast_episode(pl.id, ep):
-                        added += 1
-                for it in streams:
-                    if added >= 10:
-                        break
-                    if self.playlists_store.add_streaming_item(pl.id, it):
-                        added += 1
+                res = self.playlists_store.append_entries(pl.id, entries)
+                self._record_playlist_undo(res)
                 _finish(
-                    added > 0,
-                    _('Added {0} items to "{1}"').format(added, pl.name) if added > 0 else _("No matching items found to add."),
+                    res.ok,
+                    _('Added {0} items to "{1}"').format(res.affected_count, pl.name)
+                    if res.ok
+                    else _("No matching items found to add."),
                 )
                 return False
 
