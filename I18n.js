@@ -16,7 +16,6 @@ var STRINGS = {
     stop: "Stop",
     schedule: "Schedule…",
     openWidget: "Widget Player",
-    openMini: "Mini-player",
     openFull: "Open Full App",
     settings: "Settings…",
     quit: "Quit"
@@ -34,7 +33,6 @@ var STRINGS = {
     stop: "Stopp",
     schedule: "Zeitplan…",
     openWidget: "Widget-Player",
-    openMini: "Mini-Player",
     openFull: "Vollansicht öffnen",
     settings: "Einstellungen…",
     quit: "Beenden"
@@ -52,7 +50,6 @@ var STRINGS = {
     stop: "Arrêter",
     schedule: "Programmation…",
     openWidget: "Lecteur widget",
-    openMini: "Mini-lecteur",
     openFull: "Ouvrir l’application complète",
     settings: "Paramètres…",
     quit: "Quitter"
@@ -70,7 +67,6 @@ var STRINGS = {
     stop: "Detener",
     schedule: "Programación…",
     openWidget: "Reproductor widget",
-    openMini: "Minirreproductor",
     openFull: "Abrir aplicación completa",
     settings: "Ajustes…",
     quit: "Salir"
@@ -88,7 +84,6 @@ var STRINGS = {
     stop: "Ferma",
     schedule: "Programmazione…",
     openWidget: "Lettore widget",
-    openMini: "Mini-lettore",
     openFull: "Apri app completa",
     settings: "Impostazioni…",
     quit: "Esci"
@@ -106,7 +101,6 @@ var STRINGS = {
     stop: "Parar",
     schedule: "Agenda…",
     openWidget: "Player widget",
-    openMini: "Mini-player",
     openFull: "Abrir aplicativo completo",
     settings: "Configurações…",
     quit: "Sair"
@@ -124,7 +118,6 @@ var STRINGS = {
     stop: "Stoppen",
     schedule: "Schema…",
     openWidget: "Widget-speler",
-    openMini: "Minispeler",
     openFull: "Volledige app openen",
     settings: "Instellingen…",
     quit: "Afsluiten"
@@ -142,7 +135,6 @@ var STRINGS = {
     stop: "Zatrzymaj",
     schedule: "Harmonogram…",
     openWidget: "Odtwarzacz widżetowy",
-    openMini: "Miniodtwarzacz",
     openFull: "Otwórz pełną aplikację",
     settings: "Ustawienia…",
     quit: "Zakończ"

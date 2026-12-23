@@ -238,28 +238,25 @@ class SettingsPage(Gtk.Box):
         card_player.add_css_class("erm-card")
         card_player.append(self._heading(_("Player")))
 
-        dv_ids = ["full", "widget", "small"]
-        dv_labels = [_("Full app"), _("Widget player"), _("Small view")]
-        dv_initial = str(settings.get("default_view") or "")
-        if dv_initial not in dv_ids:
-            dv_initial = "small" if bool(settings.get("start_small_view", False)) else "full"
+        dv_ids = ["full", "widget"]
+        dv_labels = [_("Full app"), _("Widget player")]
+        dv_raw = str(settings.get("default_view") or "").strip().lower()
+        if dv_raw in ("widget", "small"):
+            dv_initial = "widget"
+        elif dv_raw == "full":
+            dv_initial = "full"
+        else:
+            dv_initial = "widget" if bool(settings.get("start_small_view", False)) else "full"
         self._default_view_dd = self._dropdown(dv_ids, dv_labels, dv_initial, "default_view")
         card_player.append(
             self._row(
                 _("Default view"),
                 self._default_view_dd,
-                _("Choose whether to open the full workspace, the compact Widget player, or the mini-player"),
+                _("Choose whether to open the full workspace or the compact Widget player"),
             )
         )
 
-        self._small_view_sw = self._switch(bool(settings.get("start_small_view", False)), "start_small_view")
-        card_player.append(
-            self._row(
-                _("Start in small view"),
-                self._small_view_sw,
-                _("Open as a compact mini-player without the map, view tabs, or genre bar"),
-            )
-        )
+        self._small_view_sw = None
         self._widget_anim_sw = self._switch(bool(settings.get("widget_animations", True)), "widget_animations")
         card_player.append(
             self._row(

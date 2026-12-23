@@ -264,22 +264,6 @@ class ThemeManager:
             color: {accent};
             opacity: 1.0;
         }}
-        .erm-mini-animated,
-        .erm-mini-animated list,
-        .erm-mini-animated listview,
-        .erm-mini-animated scrolledwindow,
-        .erm-mini-animated viewport,
-        .erm-mini-animated .erm-sidebar,
-        .erm-mini-animated .erm-side-panel,
-        .erm-mini-animated .erm-favorites-panel,
-        .erm-mini-animated .erm-station-drawer {{
-            background-color: transparent;
-        }}
-        .erm-mini-animated .erm-topbar,
-        .erm-mini-animated .erm-explore-bar,
-        .erm-mini-animated .erm-now-bar {{
-            background-color: {rgba_css(surface, 0.78)};
-        }}
         /* GTK themes (e.g. Adwaita) paint button backgrounds as an image, which
            covers our background-color: active buttons then showed accent-coloured
            text on a dark button. Drop the theme image so our colours apply. */

@@ -173,38 +173,19 @@ class TestViewOptionsGtk(unittest.TestCase):
         return app
 
     def test_start_small_view_and_expand(self) -> None:
+        # Legacy start_small_view=True opens the unified Widget Player and expands cleanly to Full view.
         app = self._build_app(start_small_view=True)
-        self.assertTrue(app._small_view)
-        self.assertFalse(app._nav_rail.get_visible())
-        self.assertTrue(app._small_header.get_visible())
-        self.assertFalse(app._explore_header.get_visible())
-        self.assertTrue(app._center_overlay.get_visible())
-        self.assertEqual(app._main_stack.get_visible_child_name(), "library")
-        self.assertFalse(app._right_stack.get_visible())
-        self.assertTrue(app._now_bar.get_visible())
-
-        # Switch to Stations inside small view
-        app._toggle_station_drawer()
-        self.assertEqual(app._small_tab, "stations")
-        self.assertEqual(app._main_stack.get_visible_child_name(), "list")
-        self.assertTrue(app._explore_header.get_visible())
-        self.assertTrue(app._search_entry.get_visible())
-        self.assertFalse(app._mode_bar.get_visible())
-
-        # Switch to Up Next queue inside small view
-        app._open_queue_panel()
-        self.assertEqual(app._small_tab, "queue")
-        self.assertFalse(app._center_overlay.get_visible())
-        self.assertTrue(app._right_stack.get_visible())
-        self.assertEqual(app._right_stack.get_visible_child_name(), "queue")
+        self.assertTrue(app._widget_view)
+        self.assertFalse(app._small_view)
+        self.assertTrue(app._widget_view_ctrl.get_visible())
+        self.assertFalse(app._body_row.get_visible())
 
         # Expand to full view
         app._toggle_small_view()
+        self.assertFalse(app._widget_view)
         self.assertFalse(app._small_view)
         self.assertTrue(app._nav_rail.get_visible())
-        self.assertFalse(app._small_header.get_visible())
         self.assertTrue(app._center_overlay.get_visible())
-        self.assertIn("Settings › Window & Interface", app._small_view_btn.get_tooltip_text() or "")
 
     def test_explore_mode_list_toggle_and_focus_restore(self) -> None:
         app = self._build_app(start_small_view=False, hide_map=False)
@@ -221,13 +202,13 @@ class TestViewOptionsGtk(unittest.TestCase):
         self.assertFalse(app.settings_store.get("hide_map"))
         self.assertEqual(app._main_stack.get_visible_child_name(), "geo")
 
-        # Explicit "Show on map" (_focus_station) reveals the map even from small view + hide_map
+        # Explicit "Show on map" (_focus_station) reveals the map even from widget view + hide_map
         app._toggle_hide_map()
         app._toggle_small_view()
-        self.assertTrue(app._small_view)
+        self.assertTrue(app._widget_view)
         self.assertTrue(app._is_map_hidden())
         app._focus_station(_station("s1", "Deutschlandfunk"))
-        self.assertFalse(app._small_view)
+        self.assertFalse(app._widget_view)
         self.assertFalse(app._is_map_hidden())
         self.assertEqual(app._main_stack.get_visible_child_name(), "geo")
 

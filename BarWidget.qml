@@ -8,7 +8,7 @@ import "I18n.js" as I18n
 
 // Bar icon for Earth Radio Map (singleton GTK4 app via earth-radio-map-toggle):
 // - Left click: show/hide Widget Player overlay (audio keeps streaming while hidden)
-// - Right click: quick menu (Play/Pause, Stop, Schedule, Widget/Mini/Full views, Settings, Quit)
+// - Right click: quick menu (Play/Pause, Stop, Schedule, Widget/Full view, Settings, Quit)
 // - Middle click: open Settings
 // Icon turns theme green while playing and accent while connecting/buffering.
 // A scheduled start still to come (schedules.json, read directly: the app may be closed) tints the idle
@@ -356,14 +356,6 @@ BarWidget {
         onTriggered: {
           root.menuOpen = false
           root.runToggle(["--widget"], true)
-        }
-      }
-
-      PopupMenuRow {
-        text: root.t("openMini")
-        onTriggered: {
-          root.menuOpen = false
-          root.runToggle(["--view", "small"], true)
         }
       }
 

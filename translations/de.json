@@ -986,5 +986,6 @@
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} kann deine Frage an andere Dienste weitergeben (zum Beispiel an ein Cloud-Modell); {app} kann das nicht prüfen.",
   "{name} at {address}": "{name} unter {address}",
   "{wd} {d} {mon}": "{wd} {d}. {mon}",
-  "Drag to resize · double-click for default size": "Ziehen zum Ändern der Größe · Doppelklick für Standardgröße"
+  "Drag to resize · double-click for default size": "Ziehen zum Ändern der Größe · Doppelklick für Standardgröße",
+  "Choose whether to open the full workspace or the compact Widget player": "Wählen, ob der vollständige Arbeitsbereich oder der kompakte Widget-Player geöffnet wird"
 }

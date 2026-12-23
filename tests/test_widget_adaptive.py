@@ -499,9 +499,9 @@ class TestWidgetAdaptiveGtk(unittest.TestCase):
             def set_exclusive_zone(self, win, zone: int) -> None:
                 self.calls.append(("exclusive", zone))
 
-        for cli_args, expect_widget, expect_small in (
-            (["--widget", "--anchor", "top:900"], True, False),
-            (["--view", "small", "--anchor", "top:900"], False, True),
+        for cli_args in (
+            ["--widget", "--anchor", "top:900"],
+            ["--view", "small", "--anchor", "top:900"],
         ):
             with tempfile.TemporaryDirectory(prefix="erm-overlay-") as tmp:
                 fake_ls = _FakeLayerShell()
@@ -513,8 +513,8 @@ class TestWidgetAdaptiveGtk(unittest.TestCase):
                 ):
                     app = appmod.EarthRadioApp(initial_args=cli_args)
                     self.assertEqual(app.get_application_id(), appmod.WIDGET_APP_ID)
-                    self.assertEqual(app._widget_view, expect_widget)
-                    self.assertEqual(app._small_view, expect_small)
+                    self.assertTrue(app._widget_view)
+                    self.assertFalse(app._small_view)
 
                     app._build_window()
                     self.assertTrue(app._overlay_mode)
@@ -528,22 +528,18 @@ class TestWidgetAdaptiveGtk(unittest.TestCase):
                     for edge in ("TOP", "BOTTOM", "LEFT", "RIGHT"):
                         self.assertIn(("anchor", edge, True), fake_ls.calls)
 
-                    if expect_widget:
-                        app._snap_widget_size(380, 120)
-                        self.assertEqual(app._overlay_card_size, (380, 120))
-                        self.assertEqual(app.settings_store.get("widget_size"), [380, 120])
-                        self.assertEqual(app._widget_view_ctrl.current_tier, TIER_STRIP)
-                        _wmin, wnat, _b1, _b2 = app._overlay_card.measure(Gtk.Orientation.HORIZONTAL, -1)
-                        _hmin, hnat, _b3, _b4 = app._overlay_card.measure(Gtk.Orientation.VERTICAL, -1)
-                        inner_w = wnat - app._overlay_card.get_margin_start() - app._overlay_card.get_margin_end()
-                        inner_h = hnat - app._overlay_card.get_margin_top() - app._overlay_card.get_margin_bottom()
-                        self.assertGreaterEqual(inner_w, 380)
-                        self.assertLessEqual(inner_w, 384)  # 380 + optional 1px CSS border each side
-                        self.assertGreaterEqual(inner_h, 120)
-                        self.assertLessEqual(inner_h, 124)
-                    if expect_small:
-                        assert app._now_bar is not None
-                        self.assertTrue(app._now_bar.narrow)
+                    app._snap_widget_size(380, 120)
+                    self.assertEqual(app._overlay_card_size, (380, 120))
+                    self.assertEqual(app.settings_store.get("widget_size"), [380, 120])
+                    self.assertEqual(app._widget_view_ctrl.current_tier, TIER_STRIP)
+                    _wmin, wnat, _b1, _b2 = app._overlay_card.measure(Gtk.Orientation.HORIZONTAL, -1)
+                    _hmin, hnat, _b3, _b4 = app._overlay_card.measure(Gtk.Orientation.VERTICAL, -1)
+                    inner_w = wnat - app._overlay_card.get_margin_start() - app._overlay_card.get_margin_end()
+                    inner_h = hnat - app._overlay_card.get_margin_top() - app._overlay_card.get_margin_bottom()
+                    self.assertGreaterEqual(inner_w, 380)
+                    self.assertLessEqual(inner_w, 384)  # 380 + optional 1px CSS border each side
+                    self.assertGreaterEqual(inner_h, 120)
+                    self.assertLessEqual(inner_h, 124)
 
         # Full view must NOT become a layer-shell overlay even when Gtk4LayerShell is supported
         with tempfile.TemporaryDirectory(prefix="erm-full-") as tmp:

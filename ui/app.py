@@ -146,7 +146,6 @@ from .station_menu import StationMenuActions, build_station_popover
 from .theme import APP_SKINS, ThemeManager
 from .topic_search_view import TopicSearchView
 from .up_next_panel import UpNextPanel
-from .widget_background import WidgetBackgroundCanvas
 from .widget_player_view import WidgetPlayerView
 
 APP_ID = "org.omarchy.earthradiomap"
@@ -321,7 +320,7 @@ def _starts_as_widget_view(
     initial_args: list[str] | None = None,
     settings_store: SettingsStore | None = None,
 ) -> bool:
-    """Return True when the initial UI should be the Widget Player (not Small/Full)."""
+    """Return True when the initial UI should be the unified Widget Player overlay."""
     args = list(initial_args or [])
     if "--full" in args:
         return False
@@ -329,9 +328,12 @@ def _starts_as_widget_view(
         return True
     if "--view" in args:
         idx = args.index("--view")
-        return idx + 1 < len(args) and args[idx + 1].strip().lower() == "widget"
+        return idx + 1 < len(args) and args[idx + 1].strip().lower() in ("widget", "small")
     store = settings_store if settings_store is not None else SettingsStore()
-    return str(store.get("default_view") or "full").strip().lower() == "widget"
+    explicit = _explicit_default_view(store)
+    if explicit is not None:
+        return explicit in ("widget", "small")
+    return bool(store.get("start_small_view", False))
 
 
 class EarthRadioApp(Gtk.Application):
@@ -348,8 +350,6 @@ class EarthRadioApp(Gtk.Application):
         self._overlay_backdrop: Gtk.Overlay | None = None
         self._overlay_card: Gtk.Overlay | None = None
         self._overlay_grip: Gtk.Image | None = None
-        self._root_box: Gtk.Box | None = None
-        self._mini_bg_canvas: WidgetBackgroundCanvas | None = None
         self._overlay_card_size: tuple[int, int] = OVERLAY_DEFAULT_SIZE
         self._overlay_anchor: tuple[str, int] | None = _extract_anchor_from_args(self._initial_args)
         self._overlay_monitor_name: str | None = _extract_monitor_from_args(self._initial_args)
@@ -455,27 +455,8 @@ class EarthRadioApp(Gtk.Application):
         self._selected_cluster: StationCluster | None = None
         self._settings_open: bool = False   # any side page (settings or schedule) is open
         self._page: str = "explore"          # explore | settings | schedule
-        explicit_default = _explicit_default_view(self.settings_store)
-        _arg_small = False
-        if "--view" in self._initial_args:
-            _vidx = self._initial_args.index("--view")
-            if _vidx + 1 < len(self._initial_args):
-                _arg_small = self._initial_args[_vidx + 1].strip().lower() == "small"
-        if self._start_widget:
-            self._widget_view: bool = True
-            self._small_view: bool = False
-        elif _arg_small:
-            self._widget_view = False
-            self._small_view = True
-        elif explicit_default is not None:
-            self._widget_view = False
-            self._small_view = explicit_default == "small"
-        elif bool(self.settings_store.get("start_small_view", False)):
-            self._widget_view = False
-            self._small_view = True
-        else:
-            self._widget_view = False
-            self._small_view = False
+        self._widget_view: bool = bool(self._start_widget)
+        self._small_view: bool = False
         self._return_to_widget_after_overlay: bool = False
         self._small_show_stations: bool = (
             not self.favorites_store.items and not bool(self.settings_store.get("favorites_open", True))
@@ -802,7 +783,6 @@ class EarthRadioApp(Gtk.Application):
         self._window = win
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self._root_box = root
 
         # Compact Mini-player header (visible only in Small view)
         small_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -915,10 +895,7 @@ class EarthRadioApp(Gtk.Application):
         widget_btn.set_tooltip_text(_("Widget player"))
         self._widget_view_btn = widget_btn
         nav_rail.append(widget_btn)
-
-        small_btn = make_nav("mini", "⤡", _("Mini-player"), self._toggle_small_view)
-        self._small_view_btn = small_btn
-        nav_rail.append(small_btn)
+        self._small_view_btn = None
 
         shortcuts_lbl = Gtk.Label(label=f"?  {_('Shortcuts')}")
         shortcuts_lbl.set_xalign(0.0)
@@ -1485,26 +1462,9 @@ class EarthRadioApp(Gtk.Application):
         )
         root.append(self._now_bar)
 
-        # Animated background behind Mini-player (controlled by widget_background settings)
-        self._mini_bg_canvas = WidgetBackgroundCanvas(
-            style=str(self.settings_store.get("widget_background", "none")),
-            color_palette=str(self.settings_store.get("widget_background_color", "rainbow")),
-            animations_enabled=bool(self.settings_store.get("widget_animations", True)),
-            accent=self.theme.accent,
-            bg=self.theme.colors.get("background", "#161924"),
-            fg=self.theme.colors.get("foreground", "#e5eaf5"),
-            green=self.theme.green,
-        )
-        self._mini_bg_canvas.set_visible(self._small_view)
-        root_overlay = Gtk.Overlay()
-        root_overlay.set_hexpand(True)
-        root_overlay.set_vexpand(True)
-        root_overlay.set_child(self._mini_bg_canvas)
-        root_overlay.add_overlay(root)
-
         # The watcher reports the real window width, also when a tiling compositor gives
         # less than the content asks for; compact layouts switch on that width.
-        self._width_watcher = WidthWatcher(root_overlay, self._on_window_width)
+        self._width_watcher = WidthWatcher(root, self._on_window_width)
         if self._overlay_mode:
             backdrop = Gtk.Overlay()
             backdrop.add_css_class("erm-overlay-backdrop")
@@ -2193,14 +2153,6 @@ class EarthRadioApp(Gtk.Application):
             self._now_bar.set_window_visible(self._window_visible)
         if self._widget_view_ctrl is not None:
             self._widget_view_ctrl.set_window_visible(self._window_visible and self._widget_view)
-        if self._mini_bg_canvas is not None:
-            self._mini_bg_canvas.set_visible(self._small_view)
-            self._mini_bg_canvas.set_window_visible(self._window_visible and self._small_view)
-        if self._root_box is not None:
-            if self._small_view and self._mini_bg_canvas is not None and self._mini_bg_canvas.style != "none":
-                self._root_box.add_css_class("erm-mini-animated")
-            else:
-                self._root_box.remove_css_class("erm-mini-animated")
 
     # --- Views, Nav Rail, Explore Mode, Skins, Borders ---
 
@@ -2369,13 +2321,6 @@ class EarthRadioApp(Gtk.Application):
                 red=self.theme.colors.get("red", "#e06c75"),
                 bg=self.theme.colors.get("background", "#161924"),
                 fg=self.theme.colors.get("foreground", "#e5eaf5"),
-            )
-        if self._mini_bg_canvas is not None:
-            self._mini_bg_canvas.set_colors(
-                accent=accent,
-                bg=self.theme.colors.get("background", "#161924"),
-                fg=self.theme.colors.get("foreground", "#e5eaf5"),
-                green=self.theme.green,
             )
         if self._now_bar is not None:
             self._now_bar.set_equalizer_color(self.theme.green)
@@ -3823,10 +3768,8 @@ class EarthRadioApp(Gtk.Application):
             self.mpris.dispose()
         self.player.dispose()
         self.tile_fetcher.shutdown()
-        flag = "--widget" if mode == "widget" else ("--view" if mode == "small" else "--full")
+        flag = "--widget" if mode in ("widget", "small") else "--full"
         argv = [sys.executable, sys.argv[0], flag]
-        if mode == "small":
-            argv.append("small")
         if extra_args:
             argv.extend(extra_args)
         if was_active and was_station is not None and not snap.is_on_demand:
@@ -3837,12 +3780,12 @@ class EarthRadioApp(Gtk.Application):
         norm = (mode or "full").strip().lower()
         want_floating = norm in ("widget", "small")
         if want_floating != (self._app_id == WIDGET_APP_ID) and self._can_relaunch_view_mode():
-            self._relaunch_for_view_mode(norm if norm in ("widget", "small") else "full")
+            self._relaunch_for_view_mode("widget" if want_floating else "full")
             return
         self._return_to_widget_after_overlay = False
         self._page = "explore"
         self._settings_open = False
-        if norm == "widget":
+        if want_floating:
             self._widget_view = True
             self._small_view = False
             if self._window is not None:
@@ -3852,16 +3795,6 @@ class EarthRadioApp(Gtk.Application):
                         self._apply_overlay_card_size(max(300, int(ws[0])), max(110, int(ws[1])))
                     else:
                         self._window.set_default_size(max(300, int(ws[0])), max(110, int(ws[1])))
-        elif norm == "small":
-            self._widget_view = False
-            self._small_view = True
-            if self._window is not None:
-                ws = self.settings_store.get("widget_size", [380, 520])
-                if isinstance(ws, list) and len(ws) == 2:
-                    if self._overlay_mode:
-                        self._apply_overlay_card_size(max(320, int(ws[0])), max(360, int(ws[1])))
-                    else:
-                        self._window.set_default_size(max(320, int(ws[0])), max(360, int(ws[1])))
         else:
             self._widget_view = False
             self._small_view = False
@@ -3926,11 +3859,12 @@ class EarthRadioApp(Gtk.Application):
             self._page = "explore"
             self._settings_open = False
             layout_changed = True
-        if self._small_view:
+        if self._small_view or self._widget_view:
             if self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
                 self._relaunch_for_view_mode("full")
                 return
             self._small_view = False
+            self._widget_view = False
             layout_changed = True
         if self._is_map_hidden():
             self.settings_store.set("hide_map", False)
@@ -4539,7 +4473,7 @@ class EarthRadioApp(Gtk.Application):
         self._sync_view_tickers()
 
     def _toggle_small_view(self) -> None:
-        self._apply_view_mode("full" if self._small_view else "small")
+        self._toggle_widget_view()
 
     def _toggle_hide_map(self) -> None:
         next_val = not self._is_map_hidden()
@@ -6526,19 +6460,12 @@ class EarthRadioApp(Gtk.Application):
         elif key == "widget_animations":
             if self._widget_view_ctrl is not None:
                 self._widget_view_ctrl.set_animations_enabled(bool(value))
-            if self._mini_bg_canvas is not None:
-                self._mini_bg_canvas.set_animations_enabled(bool(value))
         elif key == "widget_background":
             if self._widget_view_ctrl is not None:
                 self._widget_view_ctrl.set_background_style(str(value))
-            if self._mini_bg_canvas is not None:
-                self._mini_bg_canvas.set_style(str(value))
-            self._sync_view_tickers()
         elif key == "widget_background_color":
             if self._widget_view_ctrl is not None:
                 self._widget_view_ctrl.set_background_color(str(value))
-            if self._mini_bg_canvas is not None:
-                self._mini_bg_canvas.set_color_palette(str(value))
         elif key in ("ai_enabled", "ai_helper", "ai_token_hint", "ai_share_favorites", "ai_typed_only"):
             if key == "ai_token_hint" and value is True and self._ask_ai_view is not None:
                 self._ask_ai_view.reset_session_token_hint()
