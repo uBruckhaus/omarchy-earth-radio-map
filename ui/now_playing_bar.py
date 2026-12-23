@@ -134,6 +134,7 @@ class NowPlayingBar(Gtk.Box):
         self._last_seek_sent_ts = 0.0
         self._seek_suppress_until = 0.0
         self._compact = False
+        self._narrow = False
         self._scan_active = False
         self._scan_seconds = 0
 
@@ -174,11 +175,22 @@ class NowPlayingBar(Gtk.Box):
         self.append(self._seek_row)
 
         main_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        self._main_row = main_row
         self.append(main_row)
+
+        # Second row used only in narrow / Mini-player layout so station info keeps full width
+        narrow_ctrl_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        narrow_ctrl_row.add_css_class("erm-now-ctrl-row")
+        narrow_ctrl_row.set_visible(False)
+        self._narrow_ctrl_row = narrow_ctrl_row
+        self._narrow_spacer = Gtk.Box()
+        self._narrow_spacer.set_hexpand(True)
+        self.append(narrow_ctrl_row)
 
         # Left: station info (click station name/badge -> map; click track -> copy)
         info_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         info_box.set_hexpand(True)
+        self._info_box = info_box
 
         self._badge = Gtk.Label(label="FM")
         self._badge.add_css_class("erm-monogram")
@@ -247,9 +259,56 @@ class NowPlayingBar(Gtk.Box):
         info_box.append(text_col)
         main_row.append(info_box)
 
-        # Center: transport controls
-        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        # Center: dedicated transport cluster (Prev · Play/Pause · Next · Stop)
+        transport = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        transport.add_css_class("erm-transport-group")
+        transport.set_valign(Gtk.Align.CENTER)
+        self._transport_box = transport
+
+        self._prev_btn: Gtk.Button | None = None
+        if on_prev is not None or on_prev_episode is not None:
+            prev_btn = Gtk.Button.new_from_icon_name("media-skip-backward-symbolic")
+            prev_btn.add_css_class("erm-icon-btn")
+            prev_btn.set_focus_on_click(False)
+            prev_btn.set_tooltip_text(_("Previous station ([)"))
+            prev_btn.connect("clicked", lambda _b: self._handle_prev_click())
+            self._prev_btn = prev_btn
+            transport.append(prev_btn)
+
+        self._play_btn = Gtk.Button(label="▶")
+        self._play_btn.add_css_class("erm-btn")
+        self._play_btn.add_css_class("erm-now-play-btn")
+        self._play_btn.set_focus_on_click(False)
+        self._play_btn.set_tooltip_text(_("Play / Pause (Space)"))
+        self._play_btn.connect("clicked", self._on_play_btn_clicked)
+        self._spinner = Gtk.Spinner()
+        self._spinner.set_size_request(15, 15)
+        transport.append(self._play_btn)
+
+        self._next_btn: Gtk.Button | None = None
+        if on_next is not None or on_next_episode is not None:
+            next_btn = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
+            next_btn.add_css_class("erm-icon-btn")
+            next_btn.set_focus_on_click(False)
+            next_btn.set_tooltip_text(_("Next station (])"))
+            next_btn.connect("clicked", lambda _b: self._handle_next_click())
+            self._next_btn = next_btn
+            transport.append(next_btn)
+
+        self._stop_btn = Gtk.Button(label="■")
+        self._stop_btn.add_css_class("erm-icon-btn")
+        self._stop_btn.set_focus_on_click(False)
+        self._stop_btn.set_tooltip_text(_("Stop (S)"))
+        self._stop_btn.connect("clicked", lambda _b: on_stop())
+        transport.append(self._stop_btn)
+
+        main_row.append(transport)
+
+        # Secondary actions cluster (Favorite · Queue · active pills · More)
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        controls.add_css_class("erm-now-actions")
         controls.set_valign(Gtk.Align.CENTER)
+        self._actions_box = controls
 
         self._fav_btn = Gtk.Button(label="☆")
         self._fav_btn.add_css_class("erm-icon-btn")
@@ -267,42 +326,6 @@ class NowPlayingBar(Gtk.Box):
             ai_btn.set_visible(False)
             ai_btn.connect("clicked", lambda _b: on_ask_ai())
             self._ask_ai_btn = ai_btn
-
-        self._prev_btn: Gtk.Button | None = None
-        if on_prev is not None or on_prev_episode is not None:
-            prev_btn = Gtk.Button(label="⏮")
-            prev_btn.add_css_class("erm-icon-btn")
-            prev_btn.set_focus_on_click(False)
-            prev_btn.set_tooltip_text(_("Previous station ([)"))
-            prev_btn.connect("clicked", lambda _b: self._handle_prev_click())
-            self._prev_btn = prev_btn
-            controls.append(prev_btn)
-
-        self._play_btn = Gtk.Button(label="▶")
-        self._play_btn.add_css_class("erm-btn")
-        self._play_btn.set_focus_on_click(False)
-        self._play_btn.set_tooltip_text(_("Play / Pause (Space)"))
-        self._play_btn.connect("clicked", self._on_play_btn_clicked)
-        self._spinner = Gtk.Spinner()
-        self._spinner.set_size_request(15, 15)
-        controls.append(self._play_btn)
-
-        self._next_btn: Gtk.Button | None = None
-        if on_next is not None or on_next_episode is not None:
-            next_btn = Gtk.Button(label="⏭")
-            next_btn.add_css_class("erm-icon-btn")
-            next_btn.set_focus_on_click(False)
-            next_btn.set_tooltip_text(_("Next station (])"))
-            next_btn.connect("clicked", lambda _b: self._handle_next_click())
-            self._next_btn = next_btn
-            controls.append(next_btn)
-
-        self._stop_btn = Gtk.Button(label="■")
-        self._stop_btn.add_css_class("erm-icon-btn")
-        self._stop_btn.set_focus_on_click(False)
-        self._stop_btn.set_tooltip_text(_("Stop (S)"))
-        self._stop_btn.connect("clicked", lambda _b: on_stop())
-        controls.append(self._stop_btn)
 
         # Direct Up Next button with live count badge
         self._queue_btn: Gtk.Button | None = None
@@ -434,6 +457,7 @@ class NowPlayingBar(Gtk.Box):
         # Right: Mute + Volume slider (with mouse-wheel support)
         vol_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         vol_box.set_valign(Gtk.Align.CENTER)
+        self._vol_box = vol_box
 
         self._mute_btn = Gtk.Button(label="󰕾")
         self._mute_btn.add_css_class("erm-icon-btn")
@@ -459,6 +483,38 @@ class NowPlayingBar(Gtk.Box):
         vol_scroll.connect("scroll", self._on_volume_scroll)
         vol_box.add_controller(vol_scroll)
         main_row.append(vol_box)
+
+        # Compact volume popover button shown in narrow / Mini-player layout
+        self._vol_pop_btn = Gtk.MenuButton(label="󰕾")
+        self._vol_pop_btn.add_css_class("erm-icon-btn")
+        self._vol_pop_btn.set_focus_on_click(False)
+        self._vol_pop_btn.set_tooltip_text(_("Volume"))
+        self._vol_pop_btn.set_visible(False)
+        vol_pop = Gtk.Popover()
+        vp_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        vp_box.set_margin_top(6)
+        vp_box.set_margin_bottom(6)
+        vp_box.set_margin_start(8)
+        vp_box.set_margin_end(8)
+        self._vol_pop_mute_btn = Gtk.Button(label="󰕾")
+        self._vol_pop_mute_btn.add_css_class("erm-icon-btn")
+        self._vol_pop_mute_btn.set_focus_on_click(False)
+        self._vol_pop_mute_btn.set_tooltip_text(_("Mute / Unmute (M)"))
+        self._vol_pop_mute_btn.connect("clicked", lambda _b: on_toggle_mute())
+        vp_box.append(self._vol_pop_mute_btn)
+        self._vol_pop_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self._vol_pop_scale.set_draw_value(False)
+        self._vol_pop_scale.set_size_request(110, -1)
+        self._vol_pop_scale.set_value(75)
+        self._vol_pop_scale.set_focus_on_click(False)
+        self._vol_pop_scale.connect("value-changed", self._on_scale_changed)
+        vp_box.append(self._vol_pop_scale)
+        vol_pop.set_child(vp_box)
+        self._vol_pop_btn.set_popover(vol_pop)
+        vp_scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+        vp_scroll.connect("scroll", self._on_volume_scroll)
+        self._vol_pop_btn.add_controller(vp_scroll)
+        controls.append(self._vol_pop_btn)
 
     def _on_seek_scale_change_value(self, _scale: Gtk.Scale, _scroll_type, value: float) -> bool:
         if self._on_seek is None:
@@ -539,6 +595,12 @@ class NowPlayingBar(Gtk.Box):
         val = int(round(scale.get_value()))
         self._current_volume = val
         self._vol_lbl.set_text(f"{val}%")
+        self._syncing_volume = True
+        if scale is not self._vol_scale and abs(self._vol_scale.get_value() - val) >= 0.5:
+            self._vol_scale.set_value(val)
+        if scale is not self._vol_pop_scale and abs(self._vol_pop_scale.get_value() - val) >= 0.5:
+            self._vol_pop_scale.set_value(val)
+        self._syncing_volume = False
         if self._is_muted and val > 0:
             self._is_muted = False
             self._on_toggle_mute()
@@ -559,6 +621,7 @@ class NowPlayingBar(Gtk.Box):
         self._current_volume = new_vol
         self._syncing_volume = True
         self._vol_scale.set_value(new_vol)
+        self._vol_pop_scale.set_value(new_vol)
         self._vol_lbl.set_text(f"{new_vol}%")
         self._syncing_volume = False
         self._on_volume_changed(new_vol)
@@ -579,6 +642,47 @@ class NowPlayingBar(Gtk.Box):
     @property
     def compact(self) -> bool:
         return self._compact
+
+    def set_narrow(self, narrow: bool) -> None:
+        """Mini-player / narrow layout: stack station info above a clean transport + actions row."""
+        narrow = bool(narrow)
+        if narrow == self._narrow:
+            return
+        self._narrow = narrow
+        if narrow:
+            self.add_css_class("narrow")
+            for w in (self._transport_box, self._actions_box):
+                if w.get_parent() is self._main_row:
+                    self._main_row.remove(w)
+            if self._transport_box.get_parent() is None:
+                self._narrow_ctrl_row.append(self._transport_box)
+            if self._narrow_spacer.get_parent() is None:
+                self._narrow_ctrl_row.append(self._narrow_spacer)
+            if self._actions_box.get_parent() is None:
+                self._narrow_ctrl_row.append(self._actions_box)
+            self._vol_box.set_visible(False)
+            self._vol_pop_btn.set_visible(True)
+            self._narrow_ctrl_row.set_visible(True)
+        else:
+            self.remove_css_class("narrow")
+            for w in (self._transport_box, self._narrow_spacer, self._actions_box):
+                if w.get_parent() is self._narrow_ctrl_row:
+                    self._narrow_ctrl_row.remove(w)
+            self._narrow_ctrl_row.set_visible(False)
+            self._vol_pop_btn.set_visible(False)
+            self._vol_box.set_visible(True)
+            if self._vol_box.get_parent() is self._main_row:
+                self._main_row.remove(self._vol_box)
+            if self._transport_box.get_parent() is None:
+                self._main_row.append(self._transport_box)
+            if self._actions_box.get_parent() is None:
+                self._main_row.append(self._actions_box)
+            if self._vol_box.get_parent() is None:
+                self._main_row.append(self._vol_box)
+
+    @property
+    def narrow(self) -> bool:
+        return self._narrow
 
     def set_equalizer_color(self, hex_color: str) -> None:
         self._equalizer.set_color(hex_color)
@@ -775,9 +879,14 @@ class NowPlayingBar(Gtk.Box):
 
         # Mute & volume (show 0 when muted so dragging > 0 unmutes intuitively)
         shown_vol = 0 if snap.muted else snap.volume
-        self._mute_btn.set_label("󰖁" if snap.muted or snap.volume == 0 else "󰕾")
+        vol_icon = "󰖁" if snap.muted or snap.volume == 0 else "󰕾"
+        self._mute_btn.set_label(vol_icon)
+        self._vol_pop_btn.set_label(vol_icon)
+        self._vol_pop_mute_btn.set_label(vol_icon)
         self._syncing_volume = True
         if abs(self._vol_scale.get_value() - shown_vol) >= 0.5:
             self._vol_scale.set_value(shown_vol)
+        if abs(self._vol_pop_scale.get_value() - shown_vol) >= 0.5:
+            self._vol_pop_scale.set_value(shown_vol)
         self._vol_lbl.set_text(f"{shown_vol}%")
         self._syncing_volume = False

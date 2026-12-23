@@ -6,9 +6,9 @@ import qs.Commons as Commons
 import qs.Ui
 import "I18n.js" as I18n
 
-// Bar icon for Earth Radio Map (singleton normal GTK4 window via earth-radio-map-toggle):
-// - Left click: show/raise or hide window (audio keeps streaming while hidden)
-// - Right click: toggle play / pause directly
+// Bar icon for Earth Radio Map (singleton GTK4 app via earth-radio-map-toggle):
+// - Left click: show/hide Widget Player overlay (audio keeps streaming while hidden)
+// - Right click: quick menu (Play/Pause, Stop, Schedule, Widget/Mini/Full views, Settings, Quit)
 // - Middle click: open Settings
 // Icon turns theme green while playing and accent while connecting/buffering.
 // A scheduled start still to come (schedules.json, read directly: the app may be closed) tints the idle
@@ -43,6 +43,36 @@ BarWidget {
   property int schedPending: 0
   property double schedNextEpoch: 0   // epoch seconds: past 2038 for an int
   property string schedNextName: ""
+  property bool menuOpen: false
+
+  readonly property bool opened: menuOpen
+  function close() { menuOpen = false }
+
+  function anchorArgs() {
+    const args = []
+    const edge = (root.bar && typeof root.bar.position === "string" && root.bar.position !== "")
+      ? root.bar.position : "top"
+    const pt = button.mapToItem(null, button.width / 2, button.height / 2)
+    const coord = (edge === "left" || edge === "right") ? Math.round(pt.y) : Math.round(pt.x)
+    if (Number.isFinite(coord) && coord >= 0) {
+      args.push("--anchor", edge + ":" + String(coord))
+    }
+    const mon = (root.bar && root.bar.screen && typeof root.bar.screen.name === "string")
+      ? root.bar.screen.name.trim() : ""
+    if (mon !== "" && mon.length <= 64) {
+      args.push("--monitor", mon)
+    }
+    return args
+  }
+
+  function runToggle(args, withAnchor) {
+    const cmd = [root.togglePath].concat(args || [])
+    if (withAnchor) {
+      const a = root.anchorArgs()
+      for (let i = 0; i < a.length; i++) cmd.push(a[i])
+    }
+    Quickshell.execDetached(cmd)
+  }
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -229,16 +259,143 @@ BarWidget {
     active: root.busy || root.scheduled
     activeColor: !root.busy ? root.waitColor
                  : root.playing ? root.green : root.errored ? root.red : Commons.Color.accent
-    tooltipText: root.schedLine !== "" ? root.baseTip + "\n" + root.schedLine : root.baseTip
+    tooltipText: root.menuOpen ? "" : (root.schedLine !== "" ? root.baseTip + "\n" + root.schedLine : root.baseTip)
 
     onPressed: function(mouseButton) {
       if (!root.bar) return
-      if (mouseButton === Qt.RightButton)
-        Quickshell.execDetached([root.togglePath, "--toggle-play"])
-      else if (mouseButton === Qt.MiddleButton)
-        Quickshell.execDetached([root.togglePath, "--page", "settings"])
-      else
-        Quickshell.execDetached([root.togglePath, "--toggle", "--widget"])
+      if (mouseButton === Qt.RightButton) {
+        root.menuOpen = !root.menuOpen
+      } else if (mouseButton === Qt.MiddleButton) {
+        root.menuOpen = false
+        root.runToggle(["--page", "settings"], false)
+      } else {
+        root.menuOpen = false
+        root.runToggle(["--toggle", "--widget"], true)
+      }
+    }
+  }
+
+  PopupCard {
+    id: contextMenu
+    anchorItem: root
+    bar: root.bar
+    owner: root
+    open: root.menuOpen
+    contentWidth: contextMenu.fittedContentWidth(Style.space(230))
+    contentHeight: contextMenu.fittedContentHeight(menuCol.implicitHeight)
+
+    Column {
+      id: menuCol
+      width: parent.width
+      spacing: Style.space(2)
+
+      Text {
+        visible: root.live && root.station !== "" && (root.playing || root.connecting)
+        width: parent.width
+        leftPadding: Style.spacing.controlPaddingX
+        rightPadding: Style.spacing.controlPaddingX
+        topPadding: Style.space(2)
+        bottomPadding: Style.space(4)
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+        text: (root.playing ? "♫ " : "⏸ ") + root.playingSummary
+        color: root.playing ? root.green : Commons.Color.accent
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        font.bold: true
+      }
+
+      PopupMenuRow {
+        text: (root.live && root.playing) ? ("⏸  " + root.t("pause")) : ("▶  " + root.t("play"))
+        onTriggered: {
+          root.menuOpen = false
+          root.runToggle(["--toggle-play"], false)
+        }
+      }
+
+      PopupMenuRow {
+        visible: root.live && (root.playing || root.connecting)
+        text: "■  " + root.t("stop")
+        onTriggered: {
+          root.menuOpen = false
+          root.runToggle(["--stop"], false)
+        }
+      }
+
+      Rectangle {
+        width: parent.width
+        height: 1
+        color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.14)
+      }
+
+      Text {
+        visible: root.schedLine !== ""
+        width: parent.width
+        leftPadding: Style.spacing.controlPaddingX
+        rightPadding: Style.spacing.controlPaddingX
+        topPadding: Style.space(4)
+        bottomPadding: Style.space(2)
+        elide: Text.ElideRight
+        textFormat: Text.PlainText
+        text: "⏰ " + root.schedLine
+        color: Qt.darker(Commons.Color.popups.text, 1.45)
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+
+      PopupMenuRow {
+        text: root.t("schedule")
+        onTriggered: {
+          root.menuOpen = false
+          root.runToggle(["--page", "schedule"], false)
+        }
+      }
+
+      PopupMenuRow {
+        text: root.t("openWidget")
+        onTriggered: {
+          root.menuOpen = false
+          root.runToggle(["--widget"], true)
+        }
+      }
+
+      PopupMenuRow {
+        text: root.t("openMini")
+        onTriggered: {
+          root.menuOpen = false
+          root.runToggle(["--view", "small"], true)
+        }
+      }
+
+      PopupMenuRow {
+        text: root.t("openFull")
+        onTriggered: {
+          root.menuOpen = false
+          root.runToggle(["--full"], false)
+        }
+      }
+
+      PopupMenuRow {
+        text: root.t("settings")
+        onTriggered: {
+          root.menuOpen = false
+          root.runToggle(["--page", "settings"], false)
+        }
+      }
+
+      Rectangle {
+        width: parent.width
+        height: 1
+        color: Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g, Commons.Color.popups.text.b, 0.14)
+      }
+
+      PopupMenuRow {
+        text: root.t("quit")
+        onTriggered: {
+          root.menuOpen = false
+          root.runToggle(["--quit"], false)
+        }
+      }
     }
   }
 

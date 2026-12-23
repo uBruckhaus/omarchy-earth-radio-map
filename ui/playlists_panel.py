@@ -53,10 +53,10 @@ def show_add_to_playlist_dialog(
     streaming_item: StreamingItem | None = None,
     on_changed: Callable[[], None] | None = None,
     on_toast: Callable[[str], None] | None = None,
-) -> None:
+) -> Gtk.Window | None:
     """Modal dialog to add a podcast episode or streaming item to a playlist."""
     if contribution is None and streaming_item is None:
-        return
+        return None
     dedupe_key = (
         f"podcast:{podcast_progress_key(contribution)}"
         if contribution is not None
@@ -150,6 +150,7 @@ def show_add_to_playlist_dialog(
     root.append(close_btn)
 
     dialog.present()
+    return dialog
 
 
 def _prompt_name_dialog(
@@ -743,13 +744,13 @@ class PlaylistsPanel(Gtk.Box):
             actions.append(sel_btn)
 
         if self._active_pl_id == pl.id:
-            prev_btn = Gtk.Button(label="⏮")
+            prev_btn = Gtk.Button.new_from_icon_name("media-skip-backward-symbolic")
             prev_btn.add_css_class("erm-btn")
             prev_btn.set_focus_on_click(False)
             prev_btn.connect("clicked", lambda _b: self._on_play_prev())
             actions.append(prev_btn)
 
-            next_btn = Gtk.Button(label="⏭")
+            next_btn = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
             next_btn.add_css_class("erm-btn")
             next_btn.set_focus_on_click(False)
             next_btn.connect("clicked", lambda _b: self._on_play_next())

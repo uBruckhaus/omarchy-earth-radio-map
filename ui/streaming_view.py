@@ -390,7 +390,7 @@ class StreamingView(Gtk.Box):
 
         ctrl_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         ctrl_box.set_valign(Gtk.Align.CENTER)
-        prev_btn = Gtk.Button(label="⏮")
+        prev_btn = Gtk.Button.new_from_icon_name("media-skip-backward-symbolic")
         prev_btn.add_css_class("erm-btn")
         prev_btn.set_focus_on_click(False)
         prev_btn.set_tooltip_text(_("Previous track"))
@@ -404,7 +404,7 @@ class StreamingView(Gtk.Box):
         self._now_play_btn.connect("clicked", lambda _b: self._on_mpris_play_pause())
         ctrl_box.append(self._now_play_btn)
 
-        next_btn = Gtk.Button(label="⏭")
+        next_btn = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
         next_btn.add_css_class("erm-btn")
         next_btn.set_focus_on_click(False)
         next_btn.set_tooltip_text(_("Next track"))

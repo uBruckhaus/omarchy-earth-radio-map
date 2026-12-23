@@ -1,6 +1,6 @@
 # Audio Atlas
 
-![Audio Atlas: 3D Earth Atlas, Visual Playlist Builder, Mixed Playlists & Colorful Widget Player](preview.png)
+![Audio Atlas: 3D Earth Atlas, Wayland Overlay Widget Player & Mini-player](preview.png)
 
 **World Radio, Colorful Widget Player Skins, Mixed Audio Playlists, Spotify & Apple Podcasts, Ask AI Curation, Programme Guides & On-Demand Search on an interactive 3D Earth Atlas** — formerly *Earth Radio Map*, companion Omarchy shell plugin to **Maprisma Audio Atlas** (pure Python + QML for effortless Omarchy plugin installation).
 
@@ -8,6 +8,11 @@ Explore thousands of live internet radio stations across the planet on both an *
 
 ## Features
 
+- **Wayland Layer-Shell Overlays, Bar Right-Click Menu & Transport Bar Redesign (`v1.1.0`)**:
+  - **Bar-Anchored Layer-Shell Overlays (`earth_radio_app.py`, `ui/app.py`, `BarWidget.qml`)**: Both **Widget Player** and **Mini-player** now run as native `Gtk4LayerShell` overlays (`Layer.OVERLAY`, `KeyboardMode.ON_DEMAND`, namespace `earth-radio-map`) anchored directly to the clicked bar icon on the active monitor — floating cleanly like WLAN Monitor instead of tiling as normal windows, with click-outside dismissal, exact `_FixedOverlayCard` sizing, adaptive corner resize grip (double-click resets to `380×520`), and automatic dialog yielding so modal dialogs never open behind the overlay. Full view (`--full`) stays a normal window.
+  - **Animated Backgrounds in Both Overlay Views**: The 10 animated Cairo skins (`widget_background`) and 7 palettes now render behind both **Widget Player** and **Mini-player**.
+  - **Bar Icon Right-Click Menu (`BarWidget.qml`, `I18n.js`)**: Right-clicking the Omarchy bar icon opens a native `PopupCard` context menu in all 8 languages with live Now Playing status, **Play / Pause**, **Stop**, next scheduled start + **Schedule…**, **Widget Player**, **Mini-player**, **Open Full App**, **Settings…**, and **Quit**.
+  - **Redesigned Bottom Transport Bar (`ui/now_playing_bar.py`, `ui/widget_player_view.py`)**: Dedicated transport pill (`Previous · Play/Pause · Next · Stop`) with crisp GTK4 symbolic skip icons (`media-skip-backward-symbolic` / `media-skip-forward-symbolic`) distinct from `■` Stop, prominent accented Play/Pause button, separated secondary actions (`☆ · ≡ · ⋯`), a responsive two-row narrow layout with popover volume for Mini-player, and a split centered transport row + full-width volume row in Widget Player.
 - **Visual Playlist Builder, Full Playlist Controls & Remote Playback Guide (`v1.0.0`)**:
   - **Interactive Playlist Builder & Preview (`ui/playlist_builder_dialog.py`)**: Build or extend mixed playlists visually with zero outbound requests on open — add artist, title, genre, keyword, or podcast criteria, click **Search & Preview** or **Search more** (preserving existing selections) across RSS podcasts, Spotify tracks/episodes, and the public iTunes/Apple Music catalog, toggle candidates, and save atomically with compare-and-undo.
   - **Expanded Playlist Management**: Duplicate, clear, multi-select remove with confirmation, move up/down, and deterministic sorting (`Podcasts first`, `Streaming first`, `Shortest`/`Longest`, `Title A–Z`, `Artist A–Z`), all backed by revision-checked compare-and-undo tokens (`radio/playlists.py`).
@@ -58,7 +63,7 @@ Explore thousands of live internet radio stations across the planet on both an *
   - **Persistent Transport Bar** (stays visible across every workspace, including **Settings** and **Schedule**): live 5-bar **mini equalizer**, media-aware **Previous / Next** (steps stations on live radio or queued episodes on-demand), direct **Up Next** button with live count badge, **More (`⋯`)** overflow menu consolidating **Ask AI**, **Surprise me**, **Car-Radio Scan Mode** (`X`, 12s preview skipping failed streams), and **Sleep Timer** (`T`, gentle 10s fade-out; active pills show only while running), connecting spinner, explicit **Retry** on stream error, click-to-copy active song title (`C`), and mouse-wheel volume adjustment.
   - **Resizable Right Panel & Active Filter Strip**: Toggle the optional right-hand **Stations** drawer or **Up Next** queue panel (`×` in header, toolbar `☰`, or queue badge button) and drag the divider to resize (width remembered). Active filters show as a summary strip with one-click **Reset** (clearing search, genre, HD, and GPS filters).
   - **Compact Mini-player Mode**: Switch between the full shell and a compact mini-player (**Favorites | Stations | Up Next** + persistent Now Playing bar) with **Mini-player** / **Full view**, or make it the startup default in **Settings › Window & Interface → Start in small view**.
-  - Live Omarchy bar widget: turns theme green while playing, accent while connecting, and red on error; while a scheduled start is waiting it turns theme yellow when idle and shows a small dot, and its tooltip adds “Next: {station} · {Wed 07:00}”; left-click toggles window, right-click toggles play/pause, middle-click opens Settings.
+  - Live Omarchy bar widget: turns theme green while playing, accent while connecting, and red on error; while a scheduled start is waiting it turns theme yellow when idle and shows a small dot, and its tooltip adds “Next: {station} · {Wed 07:00}”; left-click toggles the Widget Player overlay, right-click opens the quick menu (Play/Pause, Stop, Schedule, Widget/Mini/Full views, Settings, Quit), middle-click opens Settings.
 
 ## Languages and settings
 

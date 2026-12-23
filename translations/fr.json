@@ -985,5 +985,6 @@
   "{date}, {time}": "{date}, {time}",
   "{helper} may pass your question on to other services (for example a cloud model); {app} cannot check this.": "{helper} peut transmettre votre question à d'autres services (par exemple un modèle cloud) ; {app} ne peut pas le vérifier.",
   "{name} at {address}": "{name} à {address}",
-  "{wd} {d} {mon}": "{wd} {d} {mon}"
+  "{wd} {d} {mon}": "{wd} {d} {mon}",
+  "Drag to resize · double-click for default size": "Glisser pour redimensionner · double-clic pour la taille par défaut"
 }

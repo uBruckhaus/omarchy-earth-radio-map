@@ -242,6 +242,44 @@ class ThemeManager:
             background-color: {bg};
             color: {fg};
         }}
+        window.erm-window.erm-overlay-window {{
+            background-color: transparent;
+        }}
+        .erm-overlay-backdrop {{
+            background-color: transparent;
+        }}
+        .erm-overlay-card {{
+            background-color: {bg};
+            color: {fg};
+            border: 1px solid {accent};
+            border-radius: {r_card}px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+        }}
+        .erm-resize-grip {{
+            color: {text_secondary};
+            opacity: 0.55;
+            padding: 4px;
+        }}
+        .erm-resize-grip:hover {{
+            color: {accent};
+            opacity: 1.0;
+        }}
+        .erm-mini-animated,
+        .erm-mini-animated list,
+        .erm-mini-animated listview,
+        .erm-mini-animated scrolledwindow,
+        .erm-mini-animated viewport,
+        .erm-mini-animated .erm-sidebar,
+        .erm-mini-animated .erm-side-panel,
+        .erm-mini-animated .erm-favorites-panel,
+        .erm-mini-animated .erm-station-drawer {{
+            background-color: transparent;
+        }}
+        .erm-mini-animated .erm-topbar,
+        .erm-mini-animated .erm-explore-bar,
+        .erm-mini-animated .erm-now-bar {{
+            background-color: {rgba_css(surface, 0.78)};
+        }}
         /* GTK themes (e.g. Adwaita) paint button backgrounds as an image, which
            covers our background-color: active buttons then showed accent-coloured
            text on a dark button. Drop the theme image so our colours apply. */
@@ -712,6 +750,39 @@ class ThemeManager:
             background-color: {surface};
             border-top: 1px solid {border_strong};
             padding: 8px 14px;
+        }}
+        .erm-now-bar.narrow {{
+            padding: 8px 10px;
+        }}
+        .erm-now-ctrl-row {{
+            margin-top: 6px;
+        }}
+        .erm-transport-group {{
+            background-color: {rgba_css(surface_alt, 0.7)};
+            border: 1px solid {border};
+            border-radius: 999px;
+            padding: 2px 6px;
+        }}
+        .erm-now-play-btn {{
+            min-width: 34px;
+            min-height: 34px;
+            padding: 0 10px;
+            border-radius: 999px;
+            background-color: {accent};
+            color: {accent_fg};
+            border: none;
+            font-weight: 700;
+        }}
+        .erm-now-play-btn:hover {{
+            background-color: {blend_hex(accent, "#ffffff" if not is_dark_color(accent) else "#f8fafc", 0.12)};
+        }}
+        .erm-now-play-btn.playing {{
+            background-color: {green};
+            color: {on_color(green)};
+        }}
+        .erm-now-play-btn.retry {{
+            background-color: {red};
+            color: {on_color(red)};
         }}
         .erm-live-dot {{
             color: {green_readable};

@@ -18,6 +18,12 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
+try:
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gtk4LayerShell
+except (ImportError, ValueError):
+    Gtk4LayerShell = None  # type: ignore[assignment]
+
 import pidfile
 import screenshots
 from radio.ask_ai import (
@@ -140,15 +146,137 @@ from .station_menu import StationMenuActions, build_station_popover
 from .theme import APP_SKINS, ThemeManager
 from .topic_search_view import TopicSearchView
 from .up_next_panel import UpNextPanel
+from .widget_background import WidgetBackgroundCanvas
 from .widget_player_view import WidgetPlayerView
 
 APP_ID = "org.omarchy.earthradiomap"
 WIDGET_APP_ID = "org.omarchy.earthradiomap.Widget"
+OVERLAY_NAMESPACE = "earth-radio-map"
+OVERLAY_GAP = 8
+OVERLAY_DEFAULT_SIZE = (380, 520)
 CENTER_MIN_WIDTH = 240  # the map never gets narrower than this when columns are restored
 NOW_BAR_COMPACT_WIDTH = 1000  # below this window width the player bar shows icons instead of labels
 SCHEDULE_TICK_SEC = 15      # in-process schedule check (a timer that fires while the app runs is dropped)
 SCHEDULED_RETRIES = 3       # stream start retries after resume (network may still be down)
 SCHEDULED_RETRY_SEC = 5
+
+
+class _FixedOverlayCard(Gtk.Widget):
+    """Single-child wrapper whose measured size is clamped to its requested (w, h)."""
+
+    def __init__(self, child: Gtk.Widget, width: int = OVERLAY_DEFAULT_SIZE[0], height: int = OVERLAY_DEFAULT_SIZE[1]) -> None:
+        super().__init__()
+        self._child: Gtk.Widget | None = child
+        self._target_w = max(1, int(width))
+        self._target_h = max(1, int(height))
+        self.set_overflow(Gtk.Overflow.HIDDEN)
+        child.set_parent(self)
+
+    def set_target_size(self, width: int, height: int) -> None:
+        w = max(1, int(width))
+        h = max(1, int(height))
+        if w != self._target_w or h != self._target_h:
+            self._target_w = w
+            self._target_h = h
+            self.queue_resize()
+
+    def do_get_request_mode(self) -> Gtk.SizeRequestMode:
+        return Gtk.SizeRequestMode.CONSTANT_SIZE
+
+    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+        if self._child is not None:
+            self._child.measure(orientation, -1)
+        target = self._target_w if orientation == Gtk.Orientation.HORIZONTAL else self._target_h
+        return (target, target, -1, -1)
+
+    def do_size_allocate(self, width: int, height: int, baseline: int) -> None:
+        if self._child is not None:
+            self._child.allocate(width, height, baseline, None)
+
+    def do_dispose(self) -> None:
+        if self._child is not None:
+            self._child.unparent()
+            self._child = None
+        Gtk.Widget.do_dispose(self)
+
+
+def _layer_shell_available() -> bool:
+    """Return True when Gtk4LayerShell is loaded and supported by the active compositor."""
+    if Gtk4LayerShell is None:
+        return False
+    try:
+        return bool(Gtk4LayerShell.is_supported())
+    except Exception:
+        return False
+
+
+def parse_anchor_arg(raw: str | None) -> tuple[str, int] | None:
+    """Parse '--anchor <edge>:<coord>' (e.g. 'top:840') into (edge, coord) or None."""
+    if not isinstance(raw, str) or ":" not in raw:
+        return None
+    edge, _, coord_str = raw.partition(":")
+    edge = edge.strip().lower()
+    if edge not in ("top", "bottom", "left", "right"):
+        return None
+    try:
+        coord = int(coord_str.strip())
+    except ValueError:
+        return None
+    if coord < 0 or coord > 16384:
+        return None
+    return (edge, coord)
+
+
+def _extract_anchor_from_args(args: list[str] | None) -> tuple[str, int] | None:
+    items = list(args or [])
+    if "--anchor" in items:
+        idx = items.index("--anchor")
+        if idx + 1 < len(items):
+            return parse_anchor_arg(items[idx + 1])
+    return None
+
+
+def _extract_monitor_from_args(args: list[str] | None) -> str | None:
+    items = list(args or [])
+    if "--monitor" in items:
+        idx = items.index("--monitor")
+        if idx + 1 < len(items):
+            name = items[idx + 1].strip()
+            if name and len(name) <= 64 and all(32 < ord(ch) < 127 for ch in name):
+                return name
+    return None
+
+
+def compute_overlay_margins(
+    card_w: int,
+    card_h: int,
+    mon_w: int,
+    mon_h: int,
+    anchor: tuple[str, int] | None,
+    *,
+    gap: int = OVERLAY_GAP,
+) -> tuple[str, str, int, int, int, int]:
+    """Return (halign, valign, margin_start, margin_end, margin_top, margin_bottom)."""
+    w = max(1, int(card_w))
+    h = max(1, int(card_h))
+    mw = max(w + 2 * gap, int(mon_w))
+    mh = max(h + 2 * gap, int(mon_h))
+    if anchor is None:
+        return ("end", "start", 0, gap, gap, 0)
+    edge, coord = anchor
+    if edge == "top":
+        x = max(gap, min(int(coord) - w // 2, mw - w - gap))
+        return ("start", "start", x, 0, gap, 0)
+    if edge == "bottom":
+        x = max(gap, min(int(coord) - w // 2, mw - w - gap))
+        return ("start", "end", x, 0, 0, gap)
+    if edge == "left":
+        y = max(gap, min(int(coord) - h // 2, mh - h - gap))
+        return ("start", "start", gap, 0, y, 0)
+    if edge == "right":
+        y = max(gap, min(int(coord) - h // 2, mh - h - gap))
+        return ("end", "start", 0, gap, y, 0)
+    return ("end", "start", 0, gap, gap, 0)
 
 
 def _explicit_default_view(store: SettingsStore) -> str | None:
@@ -216,6 +344,20 @@ class EarthRadioApp(Gtk.Application):
         GLib.set_prgname(app_id)
         super().__init__(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
         self._window: Gtk.ApplicationWindow | None = None
+        self._overlay_mode: bool = False
+        self._overlay_backdrop: Gtk.Overlay | None = None
+        self._overlay_card: Gtk.Overlay | None = None
+        self._overlay_grip: Gtk.Image | None = None
+        self._root_box: Gtk.Box | None = None
+        self._mini_bg_canvas: WidgetBackgroundCanvas | None = None
+        self._overlay_card_size: tuple[int, int] = OVERLAY_DEFAULT_SIZE
+        self._overlay_anchor: tuple[str, int] | None = _extract_anchor_from_args(self._initial_args)
+        self._overlay_monitor_name: str | None = _extract_monitor_from_args(self._initial_args)
+        self._overlay_resizing: bool = False
+        self._overlay_just_resized: bool = False
+        self._overlay_resize_origin: tuple[int, int] = OVERLAY_DEFAULT_SIZE
+        self._overlay_halign: str = "end"
+        self._overlay_valign: str = "start"
         set_language(self.settings_store.get("language", "auto"))
 
         self.favorites_store = FavoritesStore()
@@ -313,9 +455,17 @@ class EarthRadioApp(Gtk.Application):
         self._settings_open: bool = False   # any side page (settings or schedule) is open
         self._page: str = "explore"          # explore | settings | schedule
         explicit_default = _explicit_default_view(self.settings_store)
+        _arg_small = False
+        if "--view" in self._initial_args:
+            _vidx = self._initial_args.index("--view")
+            if _vidx + 1 < len(self._initial_args):
+                _arg_small = self._initial_args[_vidx + 1].strip().lower() == "small"
         if self._start_widget:
             self._widget_view: bool = True
             self._small_view: bool = False
+        elif _arg_small:
+            self._widget_view = False
+            self._small_view = True
         elif explicit_default is not None:
             self._widget_view = False
             self._small_view = explicit_default == "small"
@@ -569,6 +719,15 @@ class EarthRadioApp(Gtk.Application):
         if "--stop" in args:
             self._stop_playback()
             return from_startup
+        anchor = _extract_anchor_from_args(args)
+        if anchor is not None:
+            self._overlay_anchor = anchor
+        mon_name = _extract_monitor_from_args(args)
+        if mon_name is not None:
+            self._overlay_monitor_name = mon_name
+        if (anchor is not None or mon_name is not None) and self._overlay_mode:
+            self._apply_overlay_monitor()
+            self._position_overlay_card()
         if "--view" in args:
             idx = args.index("--view")
             if idx + 1 < len(args):
@@ -603,7 +762,29 @@ class EarthRadioApp(Gtk.Application):
         win.set_title("Audio Atlas")
         win.set_decorated(False)
         win.add_css_class("erm-window")
-        if self._widget_view:
+        self._overlay_mode = bool(self._app_id == WIDGET_APP_ID and _layer_shell_available())
+        if self._overlay_mode and Gtk4LayerShell is not None:
+            win.add_css_class("erm-overlay-window")
+            Gtk4LayerShell.init_for_window(win)
+            Gtk4LayerShell.set_namespace(win, OVERLAY_NAMESPACE)
+            Gtk4LayerShell.set_layer(win, Gtk4LayerShell.Layer.OVERLAY)
+            Gtk4LayerShell.set_keyboard_mode(win, Gtk4LayerShell.KeyboardMode.ON_DEMAND)
+            for edge in (
+                Gtk4LayerShell.Edge.TOP,
+                Gtk4LayerShell.Edge.BOTTOM,
+                Gtk4LayerShell.Edge.LEFT,
+                Gtk4LayerShell.Edge.RIGHT,
+            ):
+                Gtk4LayerShell.set_anchor(win, edge, True)
+            Gtk4LayerShell.set_exclusive_zone(win, 0)
+            self._window = win
+            self._apply_overlay_monitor()
+            ws = self.settings_store.get("widget_size", list(OVERLAY_DEFAULT_SIZE))
+            w = int(ws[0]) if isinstance(ws, list) and len(ws) == 2 else OVERLAY_DEFAULT_SIZE[0]
+            h = int(ws[1]) if isinstance(ws, list) and len(ws) == 2 else OVERLAY_DEFAULT_SIZE[1]
+            min_w, min_h = (320, 360) if self._small_view else (300, 110)
+            self._overlay_card_size = (max(min_w, w), max(min_h, h))
+        elif self._widget_view:
             w, h = self.settings_store.get("widget_size", [380, 520])
             win.set_default_size(max(300, int(w)), max(110, int(h)))
             win.set_size_request(300, 110)
@@ -620,6 +801,7 @@ class EarthRadioApp(Gtk.Application):
         self._window = win
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._root_box = root
 
         # Compact Mini-player header (visible only in Small view)
         small_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -1032,12 +1214,14 @@ class EarthRadioApp(Gtk.Application):
             on_open_website=self._open_safe_https_url,
             on_cancel=self._cancel_topic_search,
             on_ask_ai=self._open_ask_ai_from_topics,
-            on_add_to_playlist=lambda c: show_add_to_playlist_dialog(
-                self._window,
-                self.playlists_store,
-                contribution=c,
-                on_changed=self._refresh_playlists_ui,
-                on_toast=lambda m: self._show_toast(m, 2500),
+            on_add_to_playlist=lambda c: self._yield_overlay_for_dialog(
+                show_add_to_playlist_dialog(
+                    None if self._overlay_mode else self._window,
+                    self.playlists_store,
+                    contribution=c,
+                    on_changed=self._refresh_playlists_ui,
+                    on_toast=lambda m: self._show_toast(m, 2500),
+                )
             ),
         )
         main_stack.add_named(self._topic_view, "topics")
@@ -1228,12 +1412,14 @@ class EarthRadioApp(Gtk.Application):
             on_streaming_prev=self._mpris_prev,
             on_streaming_next=self._mpris_next,
             on_play_playlist=self._play_playlist,
-            on_add_to_playlist=lambda c: show_add_to_playlist_dialog(
-                self._window,
-                self.playlists_store,
-                contribution=c,
-                on_changed=self._refresh_playlists_ui,
-                on_toast=lambda m: self._show_toast(m, 2500),
+            on_add_to_playlist=lambda c: self._yield_overlay_for_dialog(
+                show_add_to_playlist_dialog(
+                    None if self._overlay_mode else self._window,
+                    self.playlists_store,
+                    contribution=c,
+                    on_changed=self._refresh_playlists_ui,
+                    on_toast=lambda m: self._show_toast(m, 2500),
+                )
             ),
             animations_enabled=bool(self.settings_store.get("widget_animations", True)),
             background_style=str(self.settings_store.get("widget_background", "none")),
@@ -1298,10 +1484,73 @@ class EarthRadioApp(Gtk.Application):
         )
         root.append(self._now_bar)
 
+        # Animated background behind Mini-player (controlled by widget_background settings)
+        self._mini_bg_canvas = WidgetBackgroundCanvas(
+            style=str(self.settings_store.get("widget_background", "none")),
+            color_palette=str(self.settings_store.get("widget_background_color", "rainbow")),
+            animations_enabled=bool(self.settings_store.get("widget_animations", True)),
+            accent=self.theme.accent,
+            bg=self.theme.colors.get("background", "#161924"),
+            fg=self.theme.colors.get("foreground", "#e5eaf5"),
+            green=self.theme.green,
+        )
+        self._mini_bg_canvas.set_visible(self._small_view)
+        root_overlay = Gtk.Overlay()
+        root_overlay.set_hexpand(True)
+        root_overlay.set_vexpand(True)
+        root_overlay.set_child(self._mini_bg_canvas)
+        root_overlay.add_overlay(root)
+
         # The watcher reports the real window width, also when a tiling compositor gives
         # less than the content asks for; compact layouts switch on that width.
-        self._width_watcher = WidthWatcher(root, self._on_window_width)
-        win.set_child(self._width_watcher)
+        self._width_watcher = WidthWatcher(root_overlay, self._on_window_width)
+        if self._overlay_mode:
+            backdrop = Gtk.Overlay()
+            backdrop.add_css_class("erm-overlay-backdrop")
+            backdrop.set_hexpand(True)
+            backdrop.set_vexpand(True)
+            backdrop.set_halign(Gtk.Align.FILL)
+            backdrop.set_valign(Gtk.Align.FILL)
+            backdrop.set_child(Gtk.Box())
+
+            card_inner = Gtk.Overlay()
+            card_inner.set_child(self._width_watcher)
+
+            grip = Gtk.Image.new_from_icon_name("pan-down-symbolic")
+            grip.add_css_class("erm-resize-grip")
+            grip.set_pixel_size(14)
+            grip.set_size_request(24, 24)
+            grip.set_halign(Gtk.Align.END)
+            grip.set_valign(Gtk.Align.END)
+            grip.set_cursor_from_name("se-resize")
+            grip.set_tooltip_text(_("Drag to resize · double-click for default size"))
+            grip_click = Gtk.GestureClick()
+            grip_click.connect("released", self._on_overlay_grip_click)
+            grip.add_controller(grip_click)
+            card_inner.add_overlay(grip)
+
+            card_frame = _FixedOverlayCard(card_inner, *self._overlay_card_size)
+            card_frame.add_css_class("erm-overlay-card")
+
+            backdrop.add_overlay(card_frame)
+
+            bg_click = Gtk.GestureClick()
+            bg_click.connect("released", self._on_overlay_backdrop_click)
+            backdrop.add_controller(bg_click)
+
+            sizer = Gtk.GestureDrag()
+            sizer.connect("drag-begin", self._on_overlay_resize_begin)
+            sizer.connect("drag-update", self._on_overlay_resize_update)
+            sizer.connect("drag-end", self._on_overlay_resize_end)
+            backdrop.add_controller(sizer)
+
+            self._overlay_backdrop = backdrop
+            self._overlay_card = card_frame
+            self._overlay_grip = grip
+            win.set_child(backdrop)
+            self._apply_overlay_card_size(*self._overlay_card_size)
+        else:
+            win.set_child(self._width_watcher)
 
         # Mouse button state: a divider move while a button is held is a user drag
         pointer = Gtk.EventControllerLegacy()
@@ -1591,6 +1840,190 @@ class EarthRadioApp(Gtk.Application):
         if self._preview_card is not None:
             self._preview_card.set_visible(False)
 
+    # --- Layer-shell Overlay helpers (Widget Player & Mini-player) ---
+
+    def _find_overlay_monitor(self) -> Gdk.Monitor | None:
+        if not self._overlay_monitor_name:
+            return None
+        try:
+            display = Gdk.Display.get_default()
+            if display is None:
+                return None
+            monitors = display.get_monitors()
+            if monitors is None:
+                return None
+            for i in range(monitors.get_n_items()):
+                mon = monitors.get_item(i)
+                if mon is not None and getattr(mon, "get_connector", lambda: None)() == self._overlay_monitor_name:
+                    return mon
+        except Exception:
+            pass
+        return None
+
+    def _apply_overlay_monitor(self) -> None:
+        if not self._overlay_mode or Gtk4LayerShell is None or self._window is None:
+            return
+        mon = self._find_overlay_monitor()
+        if mon is not None:
+            try:
+                Gtk4LayerShell.set_monitor(self._window, mon)
+            except Exception:
+                pass
+
+    def _overlay_monitor_size(self) -> tuple[int, int]:
+        """Return logical (width, height) of the active monitor, or (1920, 1080)."""
+        try:
+            target = self._find_overlay_monitor()
+            if target is not None:
+                geo = target.get_geometry()
+                if geo.width > 0 and geo.height > 0:
+                    return (int(geo.width), int(geo.height))
+            display = Gdk.Display.get_default()
+            if display is not None:
+                if self._window is not None:
+                    surf = self._window.get_surface()
+                    if surf is not None:
+                        mon = display.get_monitor_at_surface(surf)
+                        if mon is not None:
+                            geo = mon.get_geometry()
+                            if geo.width > 0 and geo.height > 0:
+                                return (int(geo.width), int(geo.height))
+                monitors = display.get_monitors()
+                if monitors is not None and monitors.get_n_items() > 0:
+                    mon = monitors.get_item(0)
+                    if mon is not None:
+                        geo = mon.get_geometry()
+                        if geo.width > 0 and geo.height > 0:
+                            return (int(geo.width), int(geo.height))
+        except Exception:
+            pass
+        return (1920, 1080)
+
+    def _overlay_size_bounds(self) -> tuple[int, int, int, int]:
+        mon_w, mon_h = self._overlay_monitor_size()
+        min_w, min_h = (320, 360) if self._small_view else (300, 110)
+        max_w = max(min_w, mon_w - 2 * OVERLAY_GAP)
+        max_h = max(min_h, mon_h - 2 * OVERLAY_GAP)
+        return (min_w, min_h, max_w, max_h)
+
+    def _position_overlay_card(self) -> None:
+        if not self._overlay_mode or self._overlay_card is None:
+            return
+        mon_w, mon_h = self._overlay_monitor_size()
+        w, h = self._overlay_card_size
+        halign, valign, ms, me, mt, mb = compute_overlay_margins(
+            w, h, mon_w, mon_h, self._overlay_anchor, gap=OVERLAY_GAP
+        )
+        self._overlay_halign = halign
+        self._overlay_valign = valign
+        self._overlay_card.set_halign(Gtk.Align.START if halign == "start" else Gtk.Align.END)
+        self._overlay_card.set_valign(Gtk.Align.START if valign == "start" else Gtk.Align.END)
+        self._overlay_card.set_margin_start(ms)
+        self._overlay_card.set_margin_end(me)
+        self._overlay_card.set_margin_top(mt)
+        self._overlay_card.set_margin_bottom(mb)
+        if self._overlay_grip is not None:
+            grip_end_x = halign != "end"
+            grip_end_y = valign != "end"
+            self._overlay_grip.set_halign(Gtk.Align.END if grip_end_x else Gtk.Align.START)
+            self._overlay_grip.set_valign(Gtk.Align.END if grip_end_y else Gtk.Align.START)
+            if grip_end_x and grip_end_y:
+                cursor = "se-resize"
+            elif not grip_end_x and grip_end_y:
+                cursor = "sw-resize"
+            elif grip_end_x and not grip_end_y:
+                cursor = "ne-resize"
+            else:
+                cursor = "nw-resize"
+            self._overlay_grip.set_cursor_from_name(cursor)
+
+    def _apply_overlay_card_size(self, w: int, h: int, *, save: bool = False) -> None:
+        if not self._overlay_mode or self._overlay_card is None:
+            return
+        min_w, min_h, max_w, max_h = self._overlay_size_bounds()
+        cw = max(min_w, min(int(w), max_w))
+        ch = max(min_h, min(int(h), max_h))
+        self._overlay_card_size = (cw, ch)
+        if isinstance(self._overlay_card, _FixedOverlayCard):
+            self._overlay_card.set_target_size(cw, ch)
+        else:
+            self._overlay_card.set_size_request(cw, ch)
+        self._position_overlay_card()
+        if self._widget_view and self._widget_view_ctrl is not None:
+            self._widget_view_ctrl.set_viewport_height(ch)
+        if save:
+            self.settings_store.set("widget_size", [cw, ch])
+
+    @staticmethod
+    def _widget_is_descendant(widget: Gtk.Widget | None, ancestor: Gtk.Widget | None) -> bool:
+        cur = widget
+        while cur is not None:
+            if cur is ancestor:
+                return True
+            cur = cur.get_parent()
+        return False
+
+    def _on_overlay_backdrop_click(self, _gesture: Gtk.GestureClick, _n_press: int, x: float, y: float) -> None:
+        if self._overlay_just_resized:
+            self._overlay_just_resized = False
+            return
+        if self._overlay_backdrop is None or self._overlay_card is None:
+            return
+        picked = self._overlay_backdrop.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if not self._widget_is_descendant(picked, self._overlay_card):
+            self._hide_window()
+
+    def _on_overlay_grip_click(self, _gesture: Gtk.GestureClick, n_press: int, _x: float, _y: float) -> None:
+        if n_press == 2:
+            self._apply_overlay_card_size(*OVERLAY_DEFAULT_SIZE, save=True)
+            self._overlay_just_resized = True
+
+    def _on_overlay_resize_begin(self, gesture: Gtk.GestureDrag, x: float, y: float) -> None:
+        if self._overlay_backdrop is None or self._overlay_grip is None:
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        picked = self._overlay_backdrop.pick(x, y, Gtk.PickFlags.DEFAULT)
+        if not self._widget_is_descendant(picked, self._overlay_grip):
+            gesture.set_state(Gtk.EventSequenceState.DENIED)
+            return
+        self._overlay_resizing = True
+        self._overlay_resize_origin = self._overlay_card_size
+
+    def _on_overlay_resize_update(self, _gesture: Gtk.GestureDrag, dx: float, dy: float) -> None:
+        if not self._overlay_resizing:
+            return
+        ow, oh = self._overlay_resize_origin
+        nw = ow - int(dx) if self._overlay_halign == "end" else ow + int(dx)
+        nh = oh - int(dy) if self._overlay_valign == "end" else oh + int(dy)
+        self._apply_overlay_card_size(nw, nh, save=False)
+
+    def _on_overlay_resize_end(self, _gesture: Gtk.GestureDrag, _dx: float, _dy: float) -> None:
+        if not self._overlay_resizing:
+            return
+        self._overlay_resizing = False
+        self._overlay_just_resized = True
+        self._save_window_geometry()
+        GLib.idle_add(self._clear_overlay_just_resized)
+
+    def _clear_overlay_just_resized(self) -> bool:
+        self._overlay_just_resized = False
+        return False
+
+    def _yield_overlay_for_dialog(self, dlg: Gtk.Window | None) -> Gtk.Window | None:
+        """Hide layer-shell overlay while a separate Gtk.Window dialog is open so it isn't covered."""
+        if not self._overlay_mode or dlg is None or self._window is None:
+            return dlg
+        if self._window.get_visible():
+            self._window.set_visible(False)
+
+            def _restore(*_args) -> None:
+                if self._window is not None and self._window_visible:
+                    self._window.set_visible(True)
+                    self._window.present()
+
+            dlg.connect("destroy", _restore)
+        return dlg
+
     # --- Window show/hide/close ---
 
     def _show_window(self) -> None:
@@ -1599,6 +2032,8 @@ class EarthRadioApp(Gtk.Application):
         self._window_visible = True
         self._window_ever_shown = True
         self._cancel_quit_when_idle()
+        if self._overlay_mode:
+            self._apply_overlay_card_size(*self._overlay_card_size)
         self._window.set_visible(True)
         self._window.present()
         self._sync_view_tickers()
@@ -1613,7 +2048,10 @@ class EarthRadioApp(Gtk.Application):
     def _save_window_geometry(self) -> None:
         if self._window is None:
             return
-        w, h = self._window.get_width(), self._window.get_height()
+        if self._overlay_mode:
+            w, h = self._overlay_card_size
+        else:
+            w, h = self._window.get_width(), self._window.get_height()
         if self._widget_view:
             if w >= 300 and h >= 110:
                 self.settings_store.set("widget_size", [w, h])
@@ -1627,11 +2065,17 @@ class EarthRadioApp(Gtk.Application):
     def _on_window_height_changed(self) -> None:
         if not self._widget_view or self._window is None or self._widget_view_ctrl is None:
             return
-        h = int(self._window.get_height() or self._window.get_default_size()[1])
+        if self._overlay_mode:
+            h = int(self._overlay_card_size[1])
+        else:
+            h = int(self._window.get_height() or self._window.get_default_size()[1])
         if h > 0:
             self._widget_view_ctrl.set_viewport_height(h)
 
     def _snap_widget_size(self, w: int, h: int) -> None:
+        if self._overlay_mode:
+            self._apply_overlay_card_size(int(w), int(h), save=True)
+            return
         if self._widget_view_ctrl is not None:
             self._widget_view_ctrl.set_viewport_height(int(h))
         if self._window is not None:
@@ -1727,6 +2171,14 @@ class EarthRadioApp(Gtk.Application):
             self._now_bar.set_window_visible(self._window_visible)
         if self._widget_view_ctrl is not None:
             self._widget_view_ctrl.set_window_visible(self._window_visible and self._widget_view)
+        if self._mini_bg_canvas is not None:
+            self._mini_bg_canvas.set_visible(self._small_view)
+            self._mini_bg_canvas.set_window_visible(self._window_visible and self._small_view)
+        if self._root_box is not None:
+            if self._small_view and self._mini_bg_canvas is not None and self._mini_bg_canvas.style != "none":
+                self._root_box.add_css_class("erm-mini-animated")
+            else:
+                self._root_box.remove_css_class("erm-mini-animated")
 
     # --- Views, Nav Rail, Explore Mode, Skins, Borders ---
 
@@ -1895,6 +2347,13 @@ class EarthRadioApp(Gtk.Application):
                 red=self.theme.colors.get("red", "#e06c75"),
                 bg=self.theme.colors.get("background", "#161924"),
                 fg=self.theme.colors.get("foreground", "#e5eaf5"),
+            )
+        if self._mini_bg_canvas is not None:
+            self._mini_bg_canvas.set_colors(
+                accent=accent,
+                bg=self.theme.colors.get("background", "#161924"),
+                fg=self.theme.colors.get("foreground", "#e5eaf5"),
+                green=self.theme.green,
             )
         if self._now_bar is not None:
             self._now_bar.set_equalizer_color(self.theme.green)
@@ -3263,6 +3722,10 @@ class EarthRadioApp(Gtk.Application):
             payload["sched_autostop"] = bool(self._sched_autostop)
         if self._streaming_stop_end_epoch > int(time.time()):
             payload["streaming_stop_end_epoch"] = int(self._streaming_stop_end_epoch)
+        if self._overlay_anchor is not None:
+            payload["overlay_anchor"] = [self._overlay_anchor[0], int(self._overlay_anchor[1])]
+        if self._overlay_monitor_name:
+            payload["overlay_monitor"] = self._overlay_monitor_name
         if payload:
             try:
                 atomic_write_json(config_dir() / "relaunch_state.json", payload, mode=0o600)
@@ -3303,6 +3766,17 @@ class EarthRadioApp(Gtk.Application):
         rem_stream = stream_end - int(time.time())
         if rem_stream > 0 and self.spotify_client.is_connected():
             self._arm_streaming_stop(rem_stream)
+        raw_anchor = data.get("overlay_anchor")
+        if self._overlay_anchor is None and isinstance(raw_anchor, list) and len(raw_anchor) == 2:
+            parsed = parse_anchor_arg(f"{raw_anchor[0]}:{raw_anchor[1]}")
+            if parsed is not None:
+                self._overlay_anchor = parsed
+        raw_mon = data.get("overlay_monitor")
+        if self._overlay_monitor_name is None and isinstance(raw_mon, str) and raw_mon.strip():
+            self._overlay_monitor_name = raw_mon.strip()[:64]
+        if self._overlay_mode and (self._overlay_anchor is not None or self._overlay_monitor_name is not None):
+            self._apply_overlay_monitor()
+            self._position_overlay_card()
 
     def _relaunch_for_view_mode(self, mode: str, extra_args: list[str] | None = None) -> None:
         signal.signal(signal.SIGUSR1, signal.SIG_IGN)
@@ -3352,14 +3826,20 @@ class EarthRadioApp(Gtk.Application):
             if self._window is not None:
                 ws = self.settings_store.get("widget_size", [380, 520])
                 if isinstance(ws, list) and len(ws) == 2:
-                    self._window.set_default_size(max(300, int(ws[0])), max(110, int(ws[1])))
+                    if self._overlay_mode:
+                        self._apply_overlay_card_size(max(300, int(ws[0])), max(110, int(ws[1])))
+                    else:
+                        self._window.set_default_size(max(300, int(ws[0])), max(110, int(ws[1])))
         elif norm == "small":
             self._widget_view = False
             self._small_view = True
             if self._window is not None:
                 ws = self.settings_store.get("widget_size", [380, 520])
                 if isinstance(ws, list) and len(ws) == 2:
-                    self._window.set_default_size(max(320, int(ws[0])), max(360, int(ws[1])))
+                    if self._overlay_mode:
+                        self._apply_overlay_card_size(max(320, int(ws[0])), max(360, int(ws[1])))
+                    else:
+                        self._window.set_default_size(max(320, int(ws[0])), max(360, int(ws[1])))
         else:
             self._widget_view = False
             self._small_view = False
@@ -3737,7 +4217,7 @@ class EarthRadioApp(Gtk.Application):
     def _open_custom_station_dialog(self) -> None:
         if self._window is None:
             return
-        dlg = Gtk.Window(transient_for=self._window, modal=True, title=_("Add custom stream"))
+        dlg = Gtk.Window(transient_for=None if self._overlay_mode else self._window, modal=True, title=_("Add custom stream"))
         dlg.add_css_class("erm-window")
         dlg.set_default_size(420, -1)
         dlg.set_resizable(False)
@@ -3806,6 +4286,7 @@ class EarthRadioApp(Gtk.Application):
         btn_row.append(add_btn)
         box.append(btn_row)
         dlg.set_child(box)
+        self._yield_overlay_for_dialog(dlg)
         dlg.present()
 
     def _set_favorite_group(self, uuid: str, group: str) -> None:
@@ -3908,7 +4389,10 @@ class EarthRadioApp(Gtk.Application):
                 self._search_timer_id = 0
             self._remote_searching = False
             if self._window is not None:
-                self._window.set_size_request(300, 110)
+                if self._overlay_mode:
+                    self._apply_overlay_card_size(*self._overlay_card_size)
+                else:
+                    self._window.set_size_request(300, 110)
             if self._body_row is not None:
                 self._body_row.set_visible(False)
             if self._small_header is not None:
@@ -3917,17 +4401,23 @@ class EarthRadioApp(Gtk.Application):
                 self._now_bar.set_visible(False)
             if self._widget_view_ctrl is not None:
                 self._widget_view_ctrl.set_visible(True)
-                if self._window is not None:
+                if self._overlay_mode:
+                    h = int(self._overlay_card_size[1])
+                elif self._window is not None:
                     h = int(self._window.get_height() or self._window.get_default_size()[1] or 0)
-                    if h > 0:
-                        self._widget_view_ctrl.set_viewport_height(h)
+                else:
+                    h = 0
+                if h > 0:
+                    self._widget_view_ctrl.set_viewport_height(h)
             self._refresh_widget_view()
             self._sync_view_tickers()
             self._sync_mpris_polling()
             return
 
         if self._window is not None:
-            if self._small_view:
+            if self._overlay_mode:
+                self._apply_overlay_card_size(*self._overlay_card_size)
+            elif self._small_view:
                 self._window.set_size_request(320, 360)
             else:
                 self._window.set_size_request(640, 460)
@@ -3937,6 +4427,8 @@ class EarthRadioApp(Gtk.Application):
             self._body_row.set_visible(True)
         if self._now_bar is not None:
             self._now_bar.set_visible(True)
+            if self._small_view:
+                self._now_bar.set_narrow(True)
 
         if self._small_view:
             if self._nav_rail is not None:
@@ -4129,6 +4621,7 @@ class EarthRadioApp(Gtk.Application):
                 self._shortcuts_lbl.set_xalign(0.0 if extended else 0.5)
         if self._now_bar is not None:
             self._now_bar.set_compact(width < NOW_BAR_COMPACT_WIDTH)
+            self._now_bar.set_narrow(self._small_view or width < 680)
         if self._settings_page is not None:
             self._settings_page.set_compact(width < SETTINGS_COMPACT_WIDTH)
         self._schedule_column_apply()
@@ -5433,8 +5926,8 @@ class EarthRadioApp(Gtk.Application):
             return
         if not self._window_visible:
             self._show_window()
-        ScheduleEditor(
-            parent=self._window,
+        dlg = ScheduleEditor(
+            parent=None if self._overlay_mode else self._window,
             store=self.schedule_store,
             tz=local_zone(),
             station=station,
@@ -5443,7 +5936,9 @@ class EarthRadioApp(Gtk.Application):
             on_saved=self._on_schedule_entry_saved,
             start_at=start_at,
             duration_min=duration_min,
-        ).present()
+        )
+        self._yield_overlay_for_dialog(dlg)
+        dlg.present()
 
     def _on_schedule_entry_saved(self, entry: ScheduleEntry, _created: bool) -> None:
         if entry.next_fire_epoch > 0:
@@ -5898,6 +6393,9 @@ class EarthRadioApp(Gtk.Application):
         next_page = page if page in ("settings", "schedule") else "explore"
         if next_page != "explore":
             if self._widget_view:
+                if self._app_id == WIDGET_APP_ID and self._can_relaunch_view_mode():
+                    self._relaunch_for_view_mode("full", extra_args=["--page", next_page])
+                    return
                 self._save_window_geometry()
                 self._return_to_widget_after_overlay = True
                 self._widget_view = False
@@ -5993,12 +6491,19 @@ class EarthRadioApp(Gtk.Application):
         elif key == "widget_animations":
             if self._widget_view_ctrl is not None:
                 self._widget_view_ctrl.set_animations_enabled(bool(value))
+            if self._mini_bg_canvas is not None:
+                self._mini_bg_canvas.set_animations_enabled(bool(value))
         elif key == "widget_background":
             if self._widget_view_ctrl is not None:
                 self._widget_view_ctrl.set_background_style(str(value))
+            if self._mini_bg_canvas is not None:
+                self._mini_bg_canvas.set_style(str(value))
+            self._sync_view_tickers()
         elif key == "widget_background_color":
             if self._widget_view_ctrl is not None:
                 self._widget_view_ctrl.set_background_color(str(value))
+            if self._mini_bg_canvas is not None:
+                self._mini_bg_canvas.set_color_palette(str(value))
         elif key in ("ai_enabled", "ai_helper", "ai_token_hint", "ai_share_favorites", "ai_typed_only"):
             if key == "ai_token_hint" and value is True and self._ask_ai_view is not None:
                 self._ask_ai_view.reset_session_token_hint()

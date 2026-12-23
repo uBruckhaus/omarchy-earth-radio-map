@@ -424,6 +424,188 @@ class TestWidgetAdaptiveGtk(unittest.TestCase):
                 self.assertEqual(app.settings_store.get("window_size"), [1260, 780])
                 self.assertEqual(app._widget_view_ctrl.current_tier, TIER_STRIP)
 
+    def test_overlay_anchor_parsing_and_margin_clamping(self) -> None:
+        self.assertEqual(appmod.parse_anchor_arg("top:840"), ("top", 840))
+        self.assertEqual(appmod.parse_anchor_arg("BOTTOM:120"), ("bottom", 120))
+        self.assertEqual(appmod.parse_anchor_arg("left:400"), ("left", 400))
+        self.assertEqual(appmod.parse_anchor_arg("right:0"), ("right", 0))
+        self.assertIsNone(appmod.parse_anchor_arg("center:100"))
+        self.assertIsNone(appmod.parse_anchor_arg("top:-5"))
+        self.assertIsNone(appmod.parse_anchor_arg("top:99999"))
+        self.assertIsNone(appmod.parse_anchor_arg("invalid"))
+        self.assertIsNone(appmod.parse_anchor_arg(None))
+
+        # No anchor -> top-right default
+        self.assertEqual(
+            appmod.compute_overlay_margins(380, 520, 1920, 1080, None, gap=8),
+            ("end", "start", 0, 8, 8, 0),
+        )
+        # Centered under top bar icon at x=960 -> 960 - 190 = 770
+        self.assertEqual(
+            appmod.compute_overlay_margins(380, 520, 1920, 1080, ("top", 960), gap=8),
+            ("start", "start", 770, 0, 8, 0),
+        )
+        # Clamped to left edge
+        self.assertEqual(
+            appmod.compute_overlay_margins(380, 520, 1920, 1080, ("top", 20), gap=8),
+            ("start", "start", 8, 0, 8, 0),
+        )
+        # Clamped to right edge (1920 - 380 - 8 = 1532)
+        self.assertEqual(
+            appmod.compute_overlay_margins(380, 520, 1920, 1080, ("top", 1910), gap=8),
+            ("start", "start", 1532, 0, 8, 0),
+        )
+        # Bottom bar anchor
+        self.assertEqual(
+            appmod.compute_overlay_margins(380, 520, 1920, 1080, ("bottom", 500), gap=8),
+            ("start", "end", 310, 0, 0, 8),
+        )
+
+    def test_widget_and_small_views_use_layer_shell_overlay_when_supported(self) -> None:
+        class _FakeLayerShell:
+            class Layer:
+                OVERLAY = "OVERLAY"
+
+            class KeyboardMode:
+                ON_DEMAND = "ON_DEMAND"
+
+            class Edge:
+                TOP = "TOP"
+                BOTTOM = "BOTTOM"
+                LEFT = "LEFT"
+                RIGHT = "RIGHT"
+
+            def __init__(self) -> None:
+                self.calls: list[tuple] = []
+
+            def is_supported(self) -> bool:
+                return True
+
+            def init_for_window(self, win) -> None:
+                self.calls.append(("init", win))
+
+            def set_namespace(self, win, ns: str) -> None:
+                self.calls.append(("namespace", ns))
+
+            def set_layer(self, win, layer) -> None:
+                self.calls.append(("layer", layer))
+
+            def set_keyboard_mode(self, win, mode) -> None:
+                self.calls.append(("keyboard", mode))
+
+            def set_anchor(self, win, edge, anchored: bool) -> None:
+                self.calls.append(("anchor", edge, anchored))
+
+            def set_exclusive_zone(self, win, zone: int) -> None:
+                self.calls.append(("exclusive", zone))
+
+        for cli_args, expect_widget, expect_small in (
+            (["--widget", "--anchor", "top:900"], True, False),
+            (["--view", "small", "--anchor", "top:900"], False, True),
+        ):
+            with tempfile.TemporaryDirectory(prefix="erm-overlay-") as tmp:
+                fake_ls = _FakeLayerShell()
+                with (
+                    mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": tmp, "XDG_DATA_HOME": tmp}),
+                    mock.patch.object(appmod, "MpvPlayer", _FakePlayer),
+                    mock.patch.object(appmod, "MprisService", _NoMpris),
+                    mock.patch.object(appmod, "Gtk4LayerShell", fake_ls),
+                ):
+                    app = appmod.EarthRadioApp(initial_args=cli_args)
+                    self.assertEqual(app.get_application_id(), appmod.WIDGET_APP_ID)
+                    self.assertEqual(app._widget_view, expect_widget)
+                    self.assertEqual(app._small_view, expect_small)
+
+                    app._build_window()
+                    self.assertTrue(app._overlay_mode)
+                    self.assertIsNotNone(app._overlay_card)
+                    self.assertIsNotNone(app._overlay_backdrop)
+                    self.assertIsNotNone(app._overlay_grip)
+                    self.assertIn(("namespace", appmod.OVERLAY_NAMESPACE), fake_ls.calls)
+                    self.assertIn(("layer", "OVERLAY"), fake_ls.calls)
+                    self.assertIn(("keyboard", "ON_DEMAND"), fake_ls.calls)
+                    self.assertIn(("exclusive", 0), fake_ls.calls)
+                    for edge in ("TOP", "BOTTOM", "LEFT", "RIGHT"):
+                        self.assertIn(("anchor", edge, True), fake_ls.calls)
+
+                    if expect_widget:
+                        app._snap_widget_size(380, 120)
+                        self.assertEqual(app._overlay_card_size, (380, 120))
+                        self.assertEqual(app.settings_store.get("widget_size"), [380, 120])
+                        self.assertEqual(app._widget_view_ctrl.current_tier, TIER_STRIP)
+                        _wmin, wnat, _b1, _b2 = app._overlay_card.measure(Gtk.Orientation.HORIZONTAL, -1)
+                        _hmin, hnat, _b3, _b4 = app._overlay_card.measure(Gtk.Orientation.VERTICAL, -1)
+                        inner_w = wnat - app._overlay_card.get_margin_start() - app._overlay_card.get_margin_end()
+                        inner_h = hnat - app._overlay_card.get_margin_top() - app._overlay_card.get_margin_bottom()
+                        self.assertGreaterEqual(inner_w, 380)
+                        self.assertLessEqual(inner_w, 384)  # 380 + optional 1px CSS border each side
+                        self.assertGreaterEqual(inner_h, 120)
+                        self.assertLessEqual(inner_h, 124)
+                    if expect_small:
+                        assert app._now_bar is not None
+                        self.assertTrue(app._now_bar.narrow)
+
+        # Full view must NOT become a layer-shell overlay even when Gtk4LayerShell is supported
+        with tempfile.TemporaryDirectory(prefix="erm-full-") as tmp:
+            fake_ls = _FakeLayerShell()
+            with (
+                mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": tmp, "XDG_DATA_HOME": tmp}),
+                mock.patch.object(appmod, "MpvPlayer", _FakePlayer),
+                mock.patch.object(appmod, "MprisService", _NoMpris),
+                mock.patch.object(appmod, "Gtk4LayerShell", fake_ls),
+            ):
+                app = appmod.EarthRadioApp(initial_args=["--full"])
+                self.assertEqual(app.get_application_id(), appmod.APP_ID)
+                app._build_window()
+                self.assertFalse(app._overlay_mode)
+                self.assertEqual(fake_ls.calls, [])
+
+    def test_now_playing_bar_transport_grouping_and_narrow_reflow(self) -> None:
+        from ui.now_playing_bar import NowPlayingBar
+
+        bar = NowPlayingBar(
+            on_toggle_play=lambda: None,
+            on_stop=lambda: None,
+            on_toggle_favorite=lambda: None,
+            on_focus_station=lambda: None,
+            on_surprise=lambda: None,
+            on_volume_changed=lambda _v: None,
+            on_toggle_mute=lambda: None,
+            on_prev=lambda: None,
+            on_next=lambda: None,
+            on_open_queue=lambda: None,
+        )
+        # Transport cluster holds Prev, Play/Pause, Next, Stop (not Favorite)
+        self.assertIs(bar._play_btn.get_parent(), bar._transport_box)
+        self.assertIs(bar._stop_btn.get_parent(), bar._transport_box)
+        self.assertIs(bar._prev_btn.get_parent(), bar._transport_box)
+        self.assertIs(bar._next_btn.get_parent(), bar._transport_box)
+        self.assertIs(bar._fav_btn.get_parent(), bar._actions_box)
+
+        # Wide default: single row, inline volume visible, popover volume hidden
+        self.assertFalse(bar.narrow)
+        self.assertFalse(bar._narrow_ctrl_row.get_visible())
+        self.assertTrue(bar._vol_box.get_visible())
+        self.assertFalse(bar._vol_pop_btn.get_visible())
+        self.assertIs(bar._transport_box.get_parent(), bar._main_row)
+
+        # Narrow (Mini-player): two rows, transport + actions on bottom row, popover volume shown
+        bar.set_narrow(True)
+        self.assertTrue(bar.narrow)
+        self.assertTrue(bar._narrow_ctrl_row.get_visible())
+        self.assertFalse(bar._vol_box.get_visible())
+        self.assertTrue(bar._vol_pop_btn.get_visible())
+        self.assertIs(bar._transport_box.get_parent(), bar._narrow_ctrl_row)
+        self.assertIs(bar._actions_box.get_parent(), bar._narrow_ctrl_row)
+
+        # Back to wide: restores single row
+        bar.set_narrow(False)
+        self.assertFalse(bar.narrow)
+        self.assertFalse(bar._narrow_ctrl_row.get_visible())
+        self.assertTrue(bar._vol_box.get_visible())
+        self.assertFalse(bar._vol_pop_btn.get_visible())
+        self.assertIs(bar._transport_box.get_parent(), bar._main_row)
+
 
 if __name__ == "__main__":
     unittest.main()
