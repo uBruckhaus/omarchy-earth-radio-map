@@ -46,17 +46,12 @@ def _kind_label(kind: str) -> str:
 
 
 def _present_dialog(dlg: Gtk.Window, parent: Gtk.Window | None) -> Gtk.Window:
-    """Present dlg above a layer-shell overlay parent (hiding overlay until dlg closes)."""
+    """Present dlg above a layer-shell overlay parent via the app's yield state."""
     if parent is not None and parent.has_css_class("erm-overlay-window"):
-        if parent.get_visible():
-            parent.set_visible(False)
-
-            def _restore(*_args) -> None:
-                if parent.get_application() is not None:
-                    parent.set_visible(True)
-                    parent.present()
-
-            dlg.connect("destroy", _restore)
+        app = parent.get_application()
+        yielder = getattr(app, "_yield_overlay_for_dialog", None)
+        if callable(yielder):
+            yielder(dlg)
     elif parent is not None:
         dlg.set_transient_for(parent)
     dlg.present()

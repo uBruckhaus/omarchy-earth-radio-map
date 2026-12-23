@@ -50,18 +50,25 @@ def show_remote_playback_guide_dialog(
     on_open_settings: Callable[[], None] | None = None,
 ) -> Gtk.Window:
     """Open a modal guide explaining how browsers and desktop music apps work with Radio."""
+    is_overlay = parent is not None and parent.has_css_class("erm-overlay-window")
     win = Gtk.Window(
         title=_("How Remote Music Apps & Browsers Work"),
-        transient_for=parent,
+        transient_for=None if is_overlay else parent,
         modal=True,
     )
     win.set_default_size(560, 560)
-    win.set_destroy_with_parent(True)
+    if not is_overlay:
+        win.set_destroy_with_parent(True)
     win.add_css_class("erm-window")
 
-    if parent is not None:
+    if parent is not None and not is_overlay:
         parent_hide_hid = parent.connect("hide", lambda _w: win.close())
         win.connect("destroy", lambda _w: parent.disconnect(parent_hide_hid) if parent.handler_is_connected(parent_hide_hid) else None)
+    elif is_overlay and parent is not None:
+        app = parent.get_application()
+        yielder = getattr(app, "_yield_overlay_for_dialog", None)
+        if callable(yielder):
+            yielder(win)
 
     def _on_key(_ctrl: Gtk.EventControllerKey, keyval: int, _keycode: int, _state: Gdk.ModifierType) -> bool:
         if keyval == Gdk.KEY_Escape:

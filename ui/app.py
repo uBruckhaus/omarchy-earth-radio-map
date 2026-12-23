@@ -2052,6 +2052,10 @@ class EarthRadioApp(Gtk.Application):
         self._cancel_quit_when_idle()
         if self._overlay_mode:
             self._apply_overlay_card_size(*self._overlay_card_size)
+            if self._overlay_dialog_depth > 0:
+                self._sync_view_tickers()
+                self._sync_mpris_polling()
+                return
         self._window.set_visible(True)
         self._window.present()
         self._sync_view_tickers()

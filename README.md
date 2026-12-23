@@ -228,7 +228,7 @@ links (station homepage, episode page, song look-up) open in your browser only w
 ## Requirements
 
 - `python3` with PyGObject (`GTK 4.0`, `python-cairo`) and either `ffmpeg` + `pw-play` / `aplay` (stock Omarchy) or `mpv` (optional `python-numpy` for GPU-like shaded 3D Atlas raycasting; falls back cleanly to a pure-Cairo vector globe if absent).
-- Optional: `ssh-keygen` (OpenSSH) to verify guide-list updates, `notify-send` (libnotify) for scheduled-start
+- Optional: `gtk4-layer-shell` (`libgtk4-layer-shell.so.0`) for bar-anchored Wayland overlay mode on Widget Player and Mini-player (falls back cleanly to normal windows when unavailable), `ssh-keygen` (OpenSSH) to verify guide-list updates, `notify-send` (libnotify) for scheduled-start
   notifications while the window is hidden, systemd user session for starts while the app is closed.
 
 ## Maintainer notes
