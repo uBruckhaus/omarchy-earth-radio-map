@@ -358,6 +358,7 @@ class EarthRadioApp(Gtk.Application):
         self._overlay_resize_origin: tuple[int, int] = OVERLAY_DEFAULT_SIZE
         self._overlay_halign: str = "end"
         self._overlay_valign: str = "start"
+        self._overlay_dialog_depth: int = 0
         set_language(self.settings_store.get("language", "auto"))
 
         self.favorites_store = FavoritesStore()
@@ -2009,17 +2010,34 @@ class EarthRadioApp(Gtk.Application):
         self._overlay_just_resized = False
         return False
 
+    def _begin_overlay_dialog_yield(self) -> bool:
+        """Temporarily hide the layer-shell overlay while a modal dialog or FileDialog is open."""
+        if not self._overlay_mode or self._window is None:
+            return False
+        self._overlay_dialog_depth += 1
+        if self._window.get_visible():
+            self._window.set_visible(False)
+        return True
+
+    def _end_overlay_dialog_yield(self) -> None:
+        if self._overlay_dialog_depth <= 0:
+            return
+        self._overlay_dialog_depth -= 1
+        if self._overlay_dialog_depth == 0 and self._overlay_mode and self._window is not None and self._window_visible:
+            self._window.set_visible(True)
+            self._window.present()
+
     def _yield_overlay_for_dialog(self, dlg: Gtk.Window | None) -> Gtk.Window | None:
         """Hide layer-shell overlay while a separate Gtk.Window dialog is open so it isn't covered."""
         if not self._overlay_mode or dlg is None or self._window is None:
             return dlg
-        if self._window.get_visible():
-            self._window.set_visible(False)
+        if self._begin_overlay_dialog_yield():
+            done = {"ended": False}
 
             def _restore(*_args) -> None:
-                if self._window is not None and self._window_visible:
-                    self._window.set_visible(True)
-                    self._window.present()
+                if not done["ended"]:
+                    done["ended"] = True
+                    self._end_overlay_dialog_yield()
 
             dlg.connect("destroy", _restore)
         return dlg
@@ -4167,6 +4185,7 @@ class EarthRadioApp(Gtk.Application):
     def _import_playlist_dialog(self) -> None:
         if self._window is None:
             return
+        yielded = self._begin_overlay_dialog_yield()
         try:
             dialog = Gtk.FileDialog()
             dialog.set_title(_("Import playlist (M3U/PLS/JSON)"))
@@ -4177,30 +4196,39 @@ class EarthRadioApp(Gtk.Application):
             filters = Gio.ListStore.new(Gtk.FileFilter)
             filters.append(flt)
             dialog.set_filters(filters)
-            dialog.open(self._window, None, self._on_import_playlist_done)
+            dialog.open(
+                None if self._overlay_mode else self._window,
+                None,
+                lambda d, r, y=yielded: self._on_import_playlist_done(d, r, yielded=y),
+            )
         except Exception:
-            pass
+            if yielded:
+                self._end_overlay_dialog_yield()
 
-    def _on_import_playlist_done(self, dialog: Gtk.FileDialog, result) -> None:
+    def _on_import_playlist_done(self, dialog: Gtk.FileDialog, result, *, yielded: bool = False) -> None:
         try:
-            gfile = dialog.open_finish(result)
-        except Exception:
-            return
-        if gfile is None:
-            return
-        path_str = gfile.get_path()
-        if not path_str:
-            return
-        try:
-            imported = import_playlist_file(Path(path_str))
-        except Exception:  # noqa: BLE001 - a crafted playlist must never break the window
-            imported = []
-        added = self.favorites_store.import_stations(imported)
-        self._refresh_favorites_ui()
-        if added > 0:
-            self._show_toast(_("Imported {0} stations").format(added))
-        else:
-            self._show_toast(_("No new valid stations found"))
+            try:
+                gfile = dialog.open_finish(result)
+            except Exception:
+                return
+            if gfile is None:
+                return
+            path_str = gfile.get_path()
+            if not path_str:
+                return
+            try:
+                imported = import_playlist_file(Path(path_str))
+            except Exception:  # noqa: BLE001 - a crafted playlist must never break the window
+                imported = []
+            added = self.favorites_store.import_stations(imported)
+            self._refresh_favorites_ui()
+            if added > 0:
+                self._show_toast(_("Imported {0} stations").format(added))
+            else:
+                self._show_toast(_("No new valid stations found"))
+        finally:
+            if yielded:
+                self._end_overlay_dialog_yield()
 
     def _sync_from_maprisma(self) -> None:
         try:
@@ -5104,7 +5132,7 @@ class EarthRadioApp(Gtk.Application):
                 self._show_toast(_("Playlist saved."), 3000)
 
         dlg = PlaylistBuilderDialog(
-            parent=self._window,
+            parent=None if self._overlay_mode else self._window,
             playlists=self.playlists_store.playlists,
             spotify_connected=self.spotify_client.is_connected(),
             apple_api_configured=self.apple_music_client.is_configured(),
@@ -5116,6 +5144,7 @@ class EarthRadioApp(Gtk.Application):
             target_playlist_id=target_playlist_id,
             on_done=_on_done,
         )
+        self._yield_overlay_for_dialog(dlg)
         dlg.present()
 
     def _confirm_send_playlist_to_spotify_queue(self, playlist_id: str) -> None:
@@ -5897,8 +5926,8 @@ class EarthRadioApp(Gtk.Application):
             return
         if not self._window_visible:
             self._show_window()
-        ProgrammeDialog(
-            parent=self._window,
+        dlg = ProgrammeDialog(
+            parent=None if self._overlay_mode else self._window,
             station=station,
             on_schedule_start=lambda st: self._open_schedule_editor(st),
             on_open_website=self._open_station_website,
@@ -5908,7 +5937,9 @@ class EarthRadioApp(Gtk.Application):
             settings=self.settings_store,
             tz=local_zone(),
             on_scheduled=lambda entry: self._on_schedule_entry_saved(entry, True),
-        ).present()
+        )
+        self._yield_overlay_for_dialog(dlg)
+        dlg.present()
 
     @property
     def programme_service(self) -> ProgrammeService:
@@ -7133,8 +7164,8 @@ class EarthRadioApp(Gtk.Application):
         if not self._window_visible:
             self._show_window()
         st = streaming_placeholder_station(item)
-        ScheduleEditor(
-            parent=self._window,
+        dlg = ScheduleEditor(
+            parent=None if self._overlay_mode else self._window,
             store=self.schedule_store,
             tz=local_zone(),
             station=st,
@@ -7143,7 +7174,9 @@ class EarthRadioApp(Gtk.Application):
             streaming_uri=item.uri,
             streaming_title=item.title,
             streaming_provider=item.provider,
-        ).present()
+        )
+        self._yield_overlay_for_dialog(dlg)
+        dlg.present()
 
     def _poll_mpris_async(self) -> None:
         mpris_on = bool(self.settings_store.get("mpris_bridge", True))

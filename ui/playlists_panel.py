@@ -45,6 +45,24 @@ def _kind_label(kind: str) -> str:
     }.get(kind, _("Link"))
 
 
+def _present_dialog(dlg: Gtk.Window, parent: Gtk.Window | None) -> Gtk.Window:
+    """Present dlg above a layer-shell overlay parent (hiding overlay until dlg closes)."""
+    if parent is not None and parent.has_css_class("erm-overlay-window"):
+        if parent.get_visible():
+            parent.set_visible(False)
+
+            def _restore(*_args) -> None:
+                if parent.get_application() is not None:
+                    parent.set_visible(True)
+                    parent.present()
+
+            dlg.connect("destroy", _restore)
+    elif parent is not None:
+        dlg.set_transient_for(parent)
+    dlg.present()
+    return dlg
+
+
 def show_add_to_playlist_dialog(
     parent: Gtk.Window | None,
     store: AudioPlaylistStore,
@@ -65,8 +83,6 @@ def show_add_to_playlist_dialog(
     item_title = contribution.title if contribution is not None else streaming_item.title  # type: ignore[union-attr]
 
     dialog = Gtk.Window(title=_("Add to playlist"), modal=True)
-    if parent is not None:
-        dialog.set_transient_for(parent)
     dialog.set_default_size(380, 360)
 
     root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -149,8 +165,7 @@ def show_add_to_playlist_dialog(
     close_btn.connect("clicked", lambda _b: dialog.close())
     root.append(close_btn)
 
-    dialog.present()
-    return dialog
+    return _present_dialog(dialog, parent)
 
 
 def _prompt_name_dialog(
@@ -162,8 +177,6 @@ def _prompt_name_dialog(
     on_submit: Callable[[str], None],
 ) -> None:
     dlg = Gtk.Window(title=title, modal=True)
-    if parent is not None:
-        dlg.set_transient_for(parent)
     dlg.set_default_size(340, 140)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
     box.set_margin_top(14)
@@ -198,7 +211,7 @@ def _prompt_name_dialog(
     ok_btn.connect("clicked", _ok)
     btns.append(ok_btn)
     box.append(btns)
-    dlg.present()
+    _present_dialog(dlg, parent)
 
 
 def _confirm_dialog(
@@ -213,8 +226,6 @@ def _confirm_dialog(
     dlg.set_title(title)
     dlg.set_default_size(380, -1)
     dlg.set_modal(True)
-    if parent is not None:
-        dlg.set_transient_for(parent)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
     box.set_margin_top(14)
     box.set_margin_bottom(14)
@@ -243,7 +254,7 @@ def _confirm_dialog(
     btns.append(ok_btn)
     box.append(btns)
     dlg.set_child(box)
-    dlg.present()
+    _present_dialog(dlg, parent)
 
 
 def _pick_playlist_dialog(
@@ -257,8 +268,6 @@ def _pick_playlist_dialog(
     dlg.set_title(title)
     dlg.set_default_size(360, 260)
     dlg.set_modal(True)
-    if parent is not None:
-        dlg.set_transient_for(parent)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     box.set_margin_top(14)
     box.set_margin_bottom(14)
@@ -288,7 +297,7 @@ def _pick_playlist_dialog(
     cancel_btn.connect("clicked", lambda _b: dlg.close())
     box.append(cancel_btn)
     dlg.set_child(box)
-    dlg.present()
+    _present_dialog(dlg, parent)
 
 
 class PlaylistsPanel(Gtk.Box):
