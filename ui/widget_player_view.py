@@ -48,20 +48,39 @@ TIER_DRAWER = "drawer"
 SNAP_SIZES: tuple[tuple[int, int], ...] = ((380, 120), (380, 320), (400, 560))
 
 
-def tier_for_height(height: int) -> str:
-    """Return adaptive widget layout tier for a given viewport height."""
+def tier_for_height(height: int, current_tier: str | None = None) -> str:
+    """Return adaptive widget layout tier for a given viewport height with hysteresis."""
+    if current_tier == TIER_STRIP:
+        if height >= 500:
+            return TIER_DRAWER
+        if height >= 240:
+            return TIER_CARD
+        return TIER_STRIP
+    if current_tier == TIER_CARD:
+        if height < 200:
+            return TIER_STRIP
+        if height >= 500:
+            return TIER_DRAWER
+        return TIER_CARD
+    if current_tier == TIER_DRAWER:
+        if height < 200:
+            return TIER_STRIP
+        if height < 440:
+            return TIER_CARD
+        return TIER_DRAWER
     if height < 220:
         return TIER_STRIP
-    if height < 440:
+    if height < 500:
         return TIER_CARD
     return TIER_DRAWER
 
 
-def next_snap_size(height: int) -> tuple[int, int]:
-    """Cycle Strip (380x120) -> Card (380x320) -> Drawer (400x560) based on current height."""
-    if height < 220:
+def next_snap_size(height: int, current_tier: str | None = None) -> tuple[int, int]:
+    """Cycle Strip (380x120) -> Card (380x320) -> Drawer (400x560) based on current tier/height."""
+    tier = current_tier if current_tier in (TIER_STRIP, TIER_CARD, TIER_DRAWER) else tier_for_height(height)
+    if tier == TIER_STRIP:
         return SNAP_SIZES[1]
-    if height < 440:
+    if tier == TIER_CARD:
         return SNAP_SIZES[2]
     return SNAP_SIZES[0]
 
@@ -400,6 +419,7 @@ class WidgetPlayerView(Gtk.Box):
         self._window_visible = True
         self._animations_setting = bool(animations_enabled)
         self._tier = TIER_DRAWER
+        self._tier_resolved = False
         self._last_alloc_height = 0
         self._pending_tier_id = 0
         self._accent = "#3584e4"
@@ -929,9 +949,10 @@ class WidgetPlayerView(Gtk.Box):
         Gtk.Box.do_size_allocate(self, width, height, baseline)
         if height > 0:
             self._last_alloc_height = height
-            target = tier_for_height(height)
+            cur = self._tier if self._tier_resolved else None
+            target = tier_for_height(height, current_tier=cur)
             self._pending_tier = target
-            if target != self._tier and self._pending_tier_id == 0:
+            if (not self._tier_resolved or target != self._tier) and self._pending_tier_id == 0:
                 self._pending_tier_id = GLib.idle_add(self._apply_pending_tier)
 
     def _apply_pending_tier(self) -> bool:
@@ -943,12 +964,14 @@ class WidgetPlayerView(Gtk.Box):
     def set_viewport_height(self, height: int) -> None:
         if height > 0:
             self._last_alloc_height = height
-            self._apply_tier(tier_for_height(height))
+            cur = self._tier if self._tier_resolved else None
+            self._apply_tier(tier_for_height(height, current_tier=cur))
 
     def _apply_tier(self, tier: str) -> None:
         if tier not in (TIER_STRIP, TIER_CARD, TIER_DRAWER):
             tier = TIER_DRAWER
         self._tier = tier
+        self._tier_resolved = True
         is_strip = tier == TIER_STRIP
         is_card = tier == TIER_CARD
         is_drawer = tier == TIER_DRAWER
@@ -973,7 +996,7 @@ class WidgetPlayerView(Gtk.Box):
         cur_h = self._last_alloc_height or self.get_height()
         if cur_h <= 0:
             cur_h = 520 if self._tier == TIER_DRAWER else (320 if self._tier == TIER_CARD else 120)
-        w, h = next_snap_size(cur_h)
+        w, h = next_snap_size(cur_h, current_tier=self._tier)
         if self._cb_snap_size is not None:
             self._cb_snap_size(w, h)
 

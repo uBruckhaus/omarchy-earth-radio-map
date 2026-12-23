@@ -258,8 +258,15 @@ class TestWidgetAdaptiveGtk(unittest.TestCase):
         self.assertEqual(tier_for_height(110), TIER_STRIP)
         self.assertEqual(tier_for_height(219), TIER_STRIP)
         self.assertEqual(tier_for_height(220), TIER_CARD)
-        self.assertEqual(tier_for_height(439), TIER_CARD)
-        self.assertEqual(tier_for_height(440), TIER_DRAWER)
+        self.assertEqual(tier_for_height(499), TIER_CARD)
+        self.assertEqual(tier_for_height(500), TIER_DRAWER)
+        # Hysteresis: resizing a little bit stays in the active tier
+        self.assertEqual(tier_for_height(235, current_tier=TIER_STRIP), TIER_STRIP)
+        self.assertEqual(tier_for_height(240, current_tier=TIER_STRIP), TIER_CARD)
+        self.assertEqual(tier_for_height(460, current_tier=TIER_CARD), TIER_CARD)
+        self.assertEqual(tier_for_height(205, current_tier=TIER_CARD), TIER_CARD)
+        self.assertEqual(tier_for_height(450, current_tier=TIER_DRAWER), TIER_DRAWER)
+        self.assertEqual(tier_for_height(439, current_tier=TIER_DRAWER), TIER_CARD)
         self.assertEqual(next_snap_size(120), SNAP_SIZES[1])
         self.assertEqual(next_snap_size(320), SNAP_SIZES[2])
         self.assertEqual(next_snap_size(560), SNAP_SIZES[0])
@@ -303,6 +310,8 @@ class TestWidgetAdaptiveGtk(unittest.TestCase):
         )
 
         # Tier 3: Drawer
+        w.set_viewport_height(460)
+        self.assertEqual(w.current_tier, TIER_CARD)
         w.set_viewport_height(520)
         self.assertEqual(w.current_tier, TIER_DRAWER)
         self.assertFalse(w._strip_bar.get_visible())
