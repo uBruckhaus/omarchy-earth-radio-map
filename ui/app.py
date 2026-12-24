@@ -3276,7 +3276,7 @@ class EarthRadioApp(Gtk.Application):
             ev.set()
 
     def _on_topic_search(self, query: TopicSearchQuery, bypass_cache: bool) -> None:
-        self._topic_search_gen += 1
+        self._cancel_topic_search()
         gen = self._topic_search_gen
         if self._topic_view is not None:
             self._topic_view.set_loading(True)
@@ -3355,14 +3355,15 @@ class EarthRadioApp(Gtk.Application):
 
     def _schedule_planned_radio_hit(self, hit: Any) -> None:
         st = None
+        reg = self.programme_service.registry
+        reg_st = reg.by_key(hit.station_key)
+        stream_hosts = reg_st.stream_hosts if reg_st is not None else ()
         for cand in list(self.favorites_store.items) + list(self._all_stations):
-            src = self.programme_service.registry.match(cand)
+            src = reg.match(cand)
             if src is not None and src.key == hit.station_key:
-                # Prefer verified stream-host matches or explicit user favorites.
                 if (
                     cand in self.favorites_store.items
-                    or not src.stream_hosts
-                    or any(h in cand.stream_url.lower() for h in src.stream_hosts)
+                    or (stream_hosts and any(h in cand.stream_url.lower() for h in stream_hosts))
                 ):
                     st = cand
                     break

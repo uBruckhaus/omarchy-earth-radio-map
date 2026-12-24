@@ -466,7 +466,7 @@ class TopicSearchView(Gtk.Box):
             return
         self._language = lang
         self._sync_filter_chips()
-        if self._entry.get_text().strip():
+        if self._entry.get_text().strip() and (not self._planned_mode or self._has_searched):
             self._submit_search(bypass_cache=False)
 
     def _set_broadcaster(self, bc: str) -> None:
@@ -474,7 +474,7 @@ class TopicSearchView(Gtk.Box):
             return
         self._broadcaster = bc
         self._sync_filter_chips()
-        if self._entry.get_text().strip():
+        if self._entry.get_text().strip() and (not self._planned_mode or self._has_searched):
             self._submit_search(bypass_cache=False)
 
     def _set_sort(self, mode: str) -> None:
@@ -493,10 +493,7 @@ class TopicSearchView(Gtk.Box):
         self._has_searched = False
         self._last_submitted_key = ""
         self._sync_filter_chips()
-        if self._entry.get_text().strip():
-            self._submit_search(bypass_cache=False)
-        else:
-            self._rebuild_results()
+        self._rebuild_results()
         if self._entry.get_text().strip():
             self._submit_search(bypass_cache=False)
 

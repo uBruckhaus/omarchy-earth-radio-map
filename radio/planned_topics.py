@@ -171,9 +171,7 @@ def search_planned_podcasts(
                 language=language,
                 limit=MAX_PLANNED_DISCOVERED_FEEDS,
             )
-            for show in discovered:
-                if len(feeds_to_check) >= MAX_PLANNED_SUBSCRIBED_FEEDS + MAX_PLANNED_DISCOVERED_FEEDS:
-                    break
+            for show in discovered[:MAX_PLANNED_DISCOVERED_FEEDS]:
                 if show.feed_url and show.feed_url not in seen_feeds:
                     seen_feeds.add(show.feed_url)
                     feeds_to_check.append(show)
