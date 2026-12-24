@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 from typing import Callable
 
 import gi
@@ -10,6 +11,9 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk, Pango
 
 from radio.i18n import _
+from radio.planned_topics import PlannedTopicSearchResult
+from radio.podcasts import PlannedPodcastItem
+from radio.programme_ai import ProgrammeHit
 from radio.topic_search import (
     BROADCASTER_OPTIONS,
     AudioContribution,
@@ -46,6 +50,9 @@ class TopicSearchView(Gtk.Box):
         on_cancel: Callable[[], None] | None = None,
         on_ask_ai: Callable[[str], None] | None = None,
         on_add_to_playlist: Callable[[AudioContribution], None] | None = None,
+        on_planned_search: Callable[[TopicSearchQuery], None] | None = None,
+        on_schedule_hit: Callable[[ProgrammeHit], None] | None = None,
+        on_subscribe_podcast: Callable[[str, str], None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.add_css_class("erm-topic-view")
@@ -63,16 +70,23 @@ class TopicSearchView(Gtk.Box):
         self._on_cancel = on_cancel
         self._on_ask_ai = on_ask_ai
         self._on_add_to_playlist = on_add_to_playlist
+        self._on_planned_search = on_planned_search
+        self._on_schedule_hit = on_schedule_hit
+        self._on_subscribe_podcast = on_subscribe_podcast
 
         self._language = ""
         self._broadcaster = ""
         self._sort_mode = "relevance"
+        self._planned_mode = False
         self._debounce_id = 0
         self._suppress_change = False
         self._last_submitted_key = ""
         self._loading = False
         self._has_searched = False
         self._last_result: TopicSearchResult = TopicSearchResult()
+        self._last_planned_result: PlannedTopicSearchResult = PlannedTopicSearchResult(
+            radio_hits=[], podcast_hits=[]
+        )
         self._queue_ids: set[str] = set()
         self._active_id: str | None = None
         self._active_playing = False
@@ -150,9 +164,27 @@ class TopicSearchView(Gtk.Box):
         self._meta_lbl.set_valign(Gtk.Align.CENTER)
         top_filters.append(self._meta_lbl)
 
+        # Mode segmented control (On-demand | Planned)
+        mode_seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        mode_seg.add_css_class("erm-seg-bar")
+        self._ondemand_btn = Gtk.Button(label=_("On-demand"))
+        self._ondemand_btn.add_css_class("erm-seg-btn")
+        self._ondemand_btn.add_css_class("active")
+        self._ondemand_btn.set_focus_on_click(False)
+        self._ondemand_btn.connect("clicked", lambda _b: self._set_planned_mode(False))
+        mode_seg.append(self._ondemand_btn)
+
+        self._planned_btn = Gtk.Button(label=_("Planned"))
+        self._planned_btn.add_css_class("erm-seg-btn")
+        self._planned_btn.set_focus_on_click(False)
+        self._planned_btn.connect("clicked", lambda _b: self._set_planned_mode(True))
+        mode_seg.append(self._planned_btn)
+        top_filters.append(mode_seg)
+
         # Sort segmented control
         sort_seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         sort_seg.add_css_class("erm-seg-bar")
+        self._sort_seg = sort_seg
         self._rel_btn = Gtk.Button(label=_("Relevance"))
         self._rel_btn.add_css_class("erm-seg-btn")
         self._rel_btn.add_css_class("active")
@@ -244,7 +276,14 @@ class TopicSearchView(Gtk.Box):
         if self._ask_ai_btn is not None:
             self._ask_ai_btn.set_visible(bool(enabled))
 
-    def run_search(self, query: str, *, language: str = "", broadcaster: str = "") -> None:
+    def run_search(
+        self,
+        query: str,
+        *,
+        language: str = "",
+        broadcaster: str = "",
+        planned: bool = False,
+    ) -> None:
         """Apply filters and trigger a real Topic Search (used by Ask AI action chips)."""
         clean_q = (query or "").strip()[:160]
         if not clean_q:
@@ -254,6 +293,7 @@ class TopicSearchView(Gtk.Box):
             self._debounce_id = 0
         self._language = language if language in self._lang_btns else ""
         self._broadcaster = broadcaster if broadcaster in self._bc_btns else ""
+        self._planned_mode = bool(planned)
         self._sync_filter_chips()
         self._suppress_change = True
         self._entry.set_text(clean_q)
@@ -320,6 +360,27 @@ class TopicSearchView(Gtk.Box):
 
         self._rebuild_results()
 
+    def set_planned_results(self, result: PlannedTopicSearchResult, query_text: str) -> None:
+        self._has_searched = bool(query_text.strip())
+        self._last_planned_result = result
+        self.set_loading(False)
+        warns: list[str] = []
+        if result.radio_incomplete:
+            warns.append(_("Some radio guides could not be loaded."))
+        if result.podcast_had_error:
+            warns.append(_("Some podcast feeds could not be reached."))
+        if warns:
+            self._error_lbl.set_text(" · ".join(warns))
+            self._error_banner.set_visible(True)
+        else:
+            self._error_banner.set_visible(False)
+        if self._has_searched:
+            total = len(result.radio_hits) + len(result.podcast_hits)
+            self._meta_lbl.set_text(_("{0} results").format(total))
+        else:
+            self._meta_lbl.set_text("")
+        self._rebuild_results()
+
     def set_queue_ids(self, queue_ids: set[str]) -> None:
         if queue_ids == self._queue_ids:
             return
@@ -370,11 +431,14 @@ class TopicSearchView(Gtk.Box):
         q = self.current_query()
         if not q.query:
             return
-        key = q.cache_key()
+        key = f"{'planned' if self._planned_mode else 'ondemand'}|{q.cache_key()}"
         if not bypass_cache and self._loading and key == self._last_submitted_key:
             return
         self._last_submitted_key = key
-        self._on_search(q, bypass_cache)
+        if self._planned_mode and self._on_planned_search is not None:
+            self._on_planned_search(q)
+        else:
+            self._on_search(q, bypass_cache)
 
     def _clear_all(self) -> None:
         if self._debounce_id:
@@ -418,6 +482,21 @@ class TopicSearchView(Gtk.Box):
             return
         self._sort_mode = mode
         self._sync_filter_chips()
+        if not self._planned_mode and self._entry.get_text().strip():
+            self._submit_search(bypass_cache=False)
+
+    def _set_planned_mode(self, planned: bool) -> None:
+        planned = bool(planned)
+        if planned == self._planned_mode:
+            return
+        self._planned_mode = planned
+        self._has_searched = False
+        self._last_submitted_key = ""
+        self._sync_filter_chips()
+        if self._entry.get_text().strip():
+            self._submit_search(bypass_cache=False)
+        else:
+            self._rebuild_results()
         if self._entry.get_text().strip():
             self._submit_search(bypass_cache=False)
 
@@ -432,6 +511,14 @@ class TopicSearchView(Gtk.Box):
                 btn.add_css_class("active")
             else:
                 btn.remove_css_class("active")
+        if self._planned_mode:
+            self._planned_btn.add_css_class("active")
+            self._ondemand_btn.remove_css_class("active")
+            self._sort_seg.set_visible(False)
+        else:
+            self._ondemand_btn.add_css_class("active")
+            self._planned_btn.remove_css_class("active")
+            self._sort_seg.set_visible(True)
         if self._sort_mode == "relevance":
             self._rel_btn.add_css_class("active")
             self._new_btn.remove_css_class("active")
@@ -458,6 +545,10 @@ class TopicSearchView(Gtk.Box):
             self._build_prompt_state()
             return
 
+        if self._planned_mode:
+            self._rebuild_planned_results()
+            return
+
         if not self._last_result.items:
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             empty.set_halign(Gtk.Align.CENTER)
@@ -476,6 +567,160 @@ class TopicSearchView(Gtk.Box):
 
         for item in self._last_result.items:
             self._results_box.append(self._build_card(item))
+
+    def _rebuild_planned_results(self) -> None:
+        res = self._last_planned_result
+        if res.is_empty:
+            empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            empty.set_halign(Gtk.Align.CENTER)
+            empty.set_margin_top(36)
+            lbl = Gtk.Label(label=_("No planned topics found."))
+            lbl.add_css_class("erm-title")
+            empty.append(lbl)
+            hint = Gtk.Label(
+                label=_(
+                    "Radio guides cover up to 7 days ahead; podcasts rarely publish upcoming episodes in advance."
+                )
+            )
+            hint.add_css_class("erm-station-meta")
+            hint.set_wrap(True)
+            empty.append(hint)
+            self._results_box.append(empty)
+            return
+
+        if res.radio_hits:
+            hdr = Gtk.Label(label=f"{_('Radio (upcoming)')} ({len(res.radio_hits)})")
+            hdr.add_css_class("erm-section-title")
+            hdr.set_xalign(0.0)
+            self._results_box.append(hdr)
+            for hit in res.radio_hits:
+                self._results_box.append(self._build_planned_radio_card(hit))
+
+        pod_hdr = Gtk.Label(label=f"{_('Podcasts (where available)')} ({len(res.podcast_hits)})")
+        pod_hdr.add_css_class("erm-section-title")
+        pod_hdr.set_xalign(0.0)
+        pod_hdr.set_margin_top(6)
+        self._results_box.append(pod_hdr)
+        if not res.podcast_hits:
+            note = Gtk.Label(
+                label=_(
+                    "Podcasts rarely publish upcoming episodes in advance — no live streams, scheduled items, or recent trailers matched this topic."
+                )
+            )
+            note.add_css_class("erm-station-meta")
+            note.set_xalign(0.0)
+            note.set_wrap(True)
+            self._results_box.append(note)
+        else:
+            for item in res.podcast_hits:
+                self._results_box.append(self._build_planned_podcast_card(item))
+
+    def _build_planned_radio_card(self, hit: ProgrammeHit) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.add_css_class("erm-topic-card")
+        start_dt = _dt.datetime.fromtimestamp(hit.item.start_utc).astimezone()
+        meta_txt = f"{start_dt.strftime('%Y-%m-%d %H:%M')} · {hit.station_name}"
+        meta = Gtk.Label(label="")
+        meta.set_use_markup(False)
+        meta.set_text(meta_txt)
+        meta.add_css_class("erm-station-meta")
+        meta.set_xalign(0.0)
+        card.append(meta)
+
+        title = Gtk.Label(label="")
+        title.set_use_markup(False)
+        title.set_text(hit.item.title)
+        title.add_css_class("erm-title")
+        title.set_xalign(0.0)
+        title.set_wrap(True)
+        card.append(title)
+
+        if hit.item.description:
+            desc = Gtk.Label(label="")
+            desc.set_use_markup(False)
+            desc.set_text(hit.item.description)
+            desc.add_css_class("erm-station-meta")
+            desc.set_xalign(0.0)
+            desc.set_wrap(True)
+            desc.set_lines(2)
+            desc.set_ellipsize(Pango.EllipsizeMode.END)
+            card.append(desc)
+
+        if self._on_schedule_hit is not None and hit.item.start_utc > int(_dt.datetime.now().timestamp()):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            btn = Gtk.Button(label=_("Schedule"))
+            btn.add_css_class("erm-btn")
+            btn.set_focus_on_click(False)
+            btn.connect("clicked", lambda _b, h=hit: self._on_schedule_hit(h))
+            row.append(btn)
+            card.append(row)
+        return card
+
+    def _build_planned_podcast_card(self, item: PlannedPodcastItem) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.add_css_class("erm-topic-card")
+        kind_labels = {
+            "live": _("Live now"),
+            "pending": _("Upcoming live"),
+            "scheduled": _("Scheduled"),
+            "trailer": _("Preview / trailer"),
+        }
+        kind_txt = kind_labels.get(item.kind, item.kind)
+        when_txt = format_short_date(item.scheduled_at)
+        meta_txt = f"[{kind_txt}] {item.show_title}" + (f" · {when_txt}" if when_txt else "")
+        meta = Gtk.Label(label="")
+        meta.set_use_markup(False)
+        meta.set_text(meta_txt)
+        meta.add_css_class("erm-station-meta")
+        meta.set_xalign(0.0)
+        card.append(meta)
+
+        title = Gtk.Label(label="")
+        title.set_use_markup(False)
+        title.set_text(item.title)
+        title.add_css_class("erm-title")
+        title.set_xalign(0.0)
+        title.set_wrap(True)
+        card.append(title)
+
+        if item.summary:
+            desc = Gtk.Label(label="")
+            desc.set_use_markup(False)
+            desc.set_text(item.summary)
+            desc.add_css_class("erm-station-meta")
+            desc.set_xalign(0.0)
+            desc.set_wrap(True)
+            desc.set_lines(2)
+            desc.set_ellipsize(Pango.EllipsizeMode.END)
+            card.append(desc)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        contrib = item.to_contribution()
+        if contrib is not None:
+            play_btn = Gtk.Button(label=_("Play"))
+            play_btn.add_css_class("erm-btn")
+            play_btn.add_css_class("accent")
+            play_btn.set_focus_on_click(False)
+            play_btn.connect("clicked", lambda _b, c=contrib: self._on_play(c))
+            row.append(play_btn)
+        if is_safe_https_url(item.web_url):
+            open_btn = Gtk.Button(label=_("Open"))
+            open_btn.add_css_class("erm-btn")
+            open_btn.set_focus_on_click(False)
+            open_btn.connect("clicked", lambda _b, u=item.web_url: self._on_open_website(u))
+            row.append(open_btn)
+        if self._on_subscribe_podcast is not None:
+            sub_btn = Gtk.Button(label=_("Subscribe"))
+            sub_btn.add_css_class("erm-btn")
+            sub_btn.set_focus_on_click(False)
+            sub_btn.connect(
+                "clicked",
+                lambda _b, u=item.feed_url, t=item.show_title: self._on_subscribe_podcast(u, t),
+            )
+            row.append(sub_btn)
+        if row.get_first_child() is not None:
+            card.append(row)
+        return card
 
     def _build_prompt_state(self) -> None:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)

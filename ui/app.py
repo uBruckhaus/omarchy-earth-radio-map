@@ -60,6 +60,7 @@ from radio.playlists import (
     PlaylistCommandResult,
     PlaylistUndoToken,
 )
+from radio.planned_topics import PlannedTopicSearchResult, search_planned_topics
 from radio.podcasts import (
     PodcastClient,
     PodcastShow,
@@ -1192,6 +1193,9 @@ class EarthRadioApp(Gtk.Application):
             on_open_website=self._open_safe_https_url,
             on_cancel=self._cancel_topic_search,
             on_ask_ai=self._open_ask_ai_from_topics,
+            on_planned_search=self._on_planned_topic_search,
+            on_schedule_hit=self._schedule_planned_radio_hit,
+            on_subscribe_podcast=self._subscribe_planned_podcast,
             on_add_to_playlist=lambda c: self._yield_overlay_for_dialog(
                 show_add_to_playlist_dialog(
                     None if self._overlay_mode else self._window,
@@ -3289,6 +3293,88 @@ class EarthRadioApp(Gtk.Application):
         if self._topic_view is not None:
             self._topic_view.set_results(result, query_text)
         return False
+
+    def _on_planned_topic_search(self, query: TopicSearchQuery) -> None:
+        self._topic_search_gen += 1
+        gen = self._topic_search_gen
+        if self._topic_view is not None:
+            self._topic_view.set_loading(True)
+
+        svc = self.programme_service
+        favs = list(self.favorites_store.items)
+        subs = list(self.podcast_store.subscriptions)
+        locale_cc = (os.environ.get("LC_ALL") or os.environ.get("LANG") or "").split(".")[0].split("_")[-1][:2].upper()
+        countries = {locale_cc} if len(locale_cc) == 2 and locale_cc.isalpha() else set()
+        for st in favs:
+            if st.country_code:
+                countries.add(st.country_code.upper())
+        keys: list[str] = []
+        seen_k: set[str] = set()
+        for st in favs:
+            src = svc.registry.match(st)
+            k = src.key if src is not None else ""
+            if k and k not in seen_k:
+                seen_k.add(k)
+                keys.append(k)
+        for _name, k in svc.registry.known_names(countries or None):
+            if k and k not in seen_k:
+                seen_k.add(k)
+                keys.append(k)
+
+        def worker() -> None:
+            try:
+                res = search_planned_topics(
+                    query.query,
+                    programme_service=svc,
+                    station_keys=keys,
+                    podcast_client=self.podcast_client,
+                    subscribed_shows=subs,
+                    language=query.language,
+                    broadcaster=query.broadcaster,
+                )
+            except Exception:
+                res = PlannedTopicSearchResult(radio_hits=[], podcast_hits=[])
+            GLib.idle_add(self._on_planned_topic_search_done, gen, query.query, res)
+
+        threading.Thread(target=worker, name="planned-topic-search", daemon=True).start()
+
+    def _on_planned_topic_search_done(
+        self, gen: int, query_text: str, result: PlannedTopicSearchResult
+    ) -> bool:
+        if gen != self._topic_search_gen:
+            return False
+        if self._topic_view is not None:
+            self._topic_view.set_planned_results(result, query_text)
+        return False
+
+    def _schedule_planned_radio_hit(self, hit: Any) -> None:
+        st = None
+        for cand in list(self.favorites_store.items) + list(self._all_stations):
+            src = self.programme_service.registry.match(cand)
+            if src is not None and src.key == hit.station_key:
+                st = cand
+                break
+        if st is None:
+            self._show_toast(_("This station cannot be scheduled."))
+            return
+        dur_min = max(1, (hit.item.end_utc - hit.item.start_utc) // 60) if hit.item.end_utc > hit.item.start_utc else 60
+        self._open_schedule_editor(
+            st,
+            start_at=hit.item.start_utc,
+            duration_min=dur_min,
+        )
+
+    def _subscribe_planned_podcast(self, feed_url: str, show_title: str) -> None:
+        if not feed_url:
+            return
+        show = PodcastShow(
+            id=PodcastShow.id_for_feed(feed_url),
+            title=show_title or "Podcast",
+            feed_url=feed_url,
+        )
+        if not self.podcast_store.is_subscribed(show.id):
+            self.podcast_store.subscribe(show)
+            self._show_toast(_("Subscribed to {0}").format(show.title[:40]))
 
     def _toggle_queue_item(self, item: AudioContribution) -> None:
         if self.topic_queue_store.contains(item.id):
@@ -5639,6 +5725,8 @@ class EarthRadioApp(Gtk.Application):
                 station_key_of=resolver.key_of, favorites_keys=fav_keys, countries=countries,
                 known_names=names, language=current_language(),
                 runner=self._ask_runner if helper_id else None, helper_id=helper_id or None,
+                podcast_client=self.podcast_client,
+                subscribed_shows=tuple(self.podcast_store.subscriptions),
                 progress=progress, cancel=cancel,
                 typed_only=typed_only, include_favorites=share_favorites,
                 locale_countries=locale_countries,
@@ -5805,6 +5893,7 @@ class EarthRadioApp(Gtk.Application):
                 action.query,
                 language=action.language,
                 broadcaster=action.broadcaster,
+                planned=action.planned,
             )
 
     def _apply_ai_station_filter(self, action: StationFilterAction) -> None:

@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from .ask_ai import NOT_APPROVED_ERROR, AskError, AskRunner, _contains_url, _escape_delimiters
+from .podcasts import PlannedPodcastItem, PodcastClient, PodcastShow
 from .i18n import LANGUAGE_NAMES
 from .programme import (
     MAX_FILES_PER_ASK, GuideSource, ProgrammeItem, ProgrammeService, Registry, fold, load_registry, normalize_name,
@@ -700,6 +701,7 @@ class ProgrammeAnswer:
     action: str = ""                     # confirm: create | modify | delete
     after: ScheduleEntry | None = None   # confirm/modify: the start as it would be
     applied: bool = False                # a proposal is confirmed at most once
+    podcast_hits: tuple[PlannedPodcastItem, ...] = ()
 
     @property
     def resolved(self) -> Resolved:
@@ -731,6 +733,8 @@ class AskContext:
     include_favorites: bool = False
     locale_countries: list[str] = field(default_factory=list)
     approved: tuple[str, ...] | None = None     # helper ids the user approved for saved favorites
+    podcast_client: PodcastClient | None = None
+    subscribed_shows: tuple[PodcastShow, ...] = ()
 
 
 def _station_label(key: str, index: StationIndex, registry: Registry, *, country: bool = False) -> str:
@@ -777,13 +781,53 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
         picked = replace(res, station_keys=keys) if pick_key else res
         scope = search_scope(picked, favorites_keys=ctx.favorites_keys, countries=ctx.countries,
                              registry=registry)
-        if not scope:
+        pod_hits: list[PlannedPodcastItem] = []
+        keywords = list(picked.fields.get("keywords") or [])
+        wants_podcasts = (
+            ctx.podcast_client is not None
+            and not picked.fields.get("stations")
+            and "podcast" in question.lower()
+        )
+        if wants_podcasts and ctx.podcast_client is not None:
+            try:
+                from .planned_topics import search_planned_podcasts
+                pod_q = " ".join(keywords) if keywords else question
+                raw_pod_hits, _, _ = search_planned_podcasts(
+                    pod_q,
+                    ctx.podcast_client,
+                    subscribed_shows=ctx.subscribed_shows,
+                    language=ctx.language,
+                    cancel=ctx.cancel,
+                    now=ctx.now.timestamp(),
+                )
+                d_from_s = picked.fields.get("day_from")
+                d_to_s = picked.fields.get("day_to") or d_from_s
+                if d_from_s:
+                    d_from = _dt.date.fromisoformat(d_from_s)
+                    d_to = _dt.date.fromisoformat(d_to_s) if d_to_s else d_from
+                    for ph in raw_pod_hits:
+                        if ph.kind in ("live", "trailer"):
+                            pod_hits.append(ph)
+                        elif ph.scheduled_at:
+                            try:
+                                pd = _dt.datetime.fromisoformat(ph.scheduled_at.replace("Z", "+00:00")).astimezone(tz).date()
+                                if d_from <= pd <= d_to:
+                                    pod_hits.append(ph)
+                            except ValueError:
+                                pass
+                else:
+                    pod_hits = raw_pod_hits
+            except Exception:
+                pod_hits = []
+        if not scope and not pod_hits:
             ans.kind = "no_guide"
             ans.message = ", ".join(names.get(k, k) for k in keys) if keys else ""
             return ans
-        ans.search = search_programmes(picked, ctx.service, scope, ctx.now, progress=ctx.progress,
-                                       cancel=ctx.cancel)
-        if ctx.runner is not None and ctx.helper_id and not interp.used_rules and not ctx.typed_only:
+        ans.podcast_hits = tuple(pod_hits)
+        if scope:
+            ans.search = search_programmes(picked, ctx.service, scope, ctx.now, progress=ctx.progress,
+                                           cancel=ctx.cancel)
+        if ans.search is not None and ctx.runner is not None and ctx.helper_id and not interp.used_rules and not ctx.typed_only:
             if ctx.include_favorites or bool(keys):
                 rank_pool = ans.search.hits
             else:

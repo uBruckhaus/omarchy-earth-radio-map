@@ -53,6 +53,77 @@ _APPLE_PODCAST_COUNTRY_RE = re.compile(r"^/([a-zA-Z]{2})/podcast/")
 _APPLE_EPISODE_ID_RE = re.compile(r"^\d{4,18}$")
 
 
+MAX_PLANNED_PODCAST_ITEMS = 40
+
+
+def _children_local(parent: Any, local_name: str) -> list[Any]:
+    suffix = f"}}{local_name}"
+    return [
+        child
+        for child in parent
+        if isinstance(child.tag, str) and (child.tag == local_name or child.tag.endswith(suffix))
+    ]
+
+
+def _child_local_text(parent: Any, *local_names: str) -> str:
+    for name in local_names:
+        for child in _children_local(parent, name):
+            text = (child.text or "").strip()
+            if text:
+                return text
+    return ""
+
+
+def _parse_iso_utc(raw: str) -> _dt.datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = _dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return dt.astimezone(_dt.timezone.utc)
+    except ValueError:
+        return None
+
+
+def _extract_audio_url(node: Any) -> str:
+    for enc in _children_local(node, "enclosure"):
+        url = (enc.attrib.get("url") or "").strip()
+        mime = (enc.attrib.get("type") or "").strip().lower()
+        if is_safe_https_url(url) and (
+            not mime
+            or mime.startswith("audio/")
+            or "mpeg" in mime
+            or "mp4" in mime
+            or "ogg" in mime
+        ):
+            return url
+    for alt in _children_local(node, "alternateEnclosure"):
+        mime = (alt.attrib.get("type") or "").strip().lower()
+        if mime and not (
+            mime.startswith("audio/")
+            or "mpeg" in mime
+            or "mp4" in mime
+            or "ogg" in mime
+            or "mpegurl" in mime
+        ):
+            continue
+        for src in _children_local(alt, "source"):
+            uri = (src.attrib.get("uri") or "").strip()
+            if is_safe_https_url(uri):
+                return uri
+    return ""
+
+
+def _extract_content_link(node: Any) -> str:
+    for cl in _children_local(node, "contentLink"):
+        href = (cl.attrib.get("href") or "").strip()
+        if is_safe_https_url(href):
+            return href
+    link_raw = _child_local_text(node, "link")
+    return link_raw if is_safe_https_url(link_raw) else ""
+
+
 def _short_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:16]
 
@@ -251,9 +322,53 @@ class PodcastProgress:
 
 
 @dataclass(frozen=True)
+class PlannedPodcastItem:
+    """Live, upcoming, scheduled, or trailer podcast item parsed from RSS.
+
+    Kept separate from playable ``episodes`` so unreleased or browser-only items
+    never enter normal playback queues or resume history.
+    """
+
+    id: str
+    kind: str  # "live" | "pending" | "scheduled" | "trailer"
+    title: str
+    show_title: str
+    feed_url: str
+    summary: str = ""
+    scheduled_at: str = ""
+    end_at: str = ""
+    audio_url: str = ""
+    web_url: str = ""
+    language: str = ""
+    duration_sec: int = 0
+
+    @property
+    def has_playable_audio(self) -> bool:
+        return self.kind in ("live", "trailer") and is_safe_https_url(self.audio_url)
+
+    def to_contribution(self) -> AudioContribution | None:
+        if not self.has_playable_audio:
+            return None
+        return AudioContribution(
+            id=self.id,
+            title=self.title,
+            broadcaster=self.show_title,
+            show_title=self.show_title,
+            summary=self.summary,
+            published_at=self.scheduled_at,
+            duration_sec=self.duration_sec,
+            language=self.language,
+            audio_url=self.audio_url,
+            web_url=self.web_url,
+            provider_id="podcast_rss",
+        )
+
+
+@dataclass(frozen=True)
 class PodcastFeedResult:
     show: PodcastShow
     episodes: list[AudioContribution]
+    planned_items: tuple[PlannedPodcastItem, ...] = ()
     from_cache: bool = False
 
 
@@ -670,10 +785,11 @@ class PodcastClient:
                     return PodcastFeedResult(
                         show=cached[1].show,
                         episodes=cached[1].episodes,
+                        planned_items=cached[1].planned_items,
                         from_cache=True,
                     )
         raw = self._fetch(url, max_bytes=MAX_RESPONSE_BYTES, timeout=12.0, allow_truncate=True)
-        result = self.parse_feed(raw, url, fallback_show=fallback_show)
+        result = self.parse_feed(raw, url, fallback_show=fallback_show, now=time.time())
         with self._cache_lock:
             if len(self._cache) >= MAX_PODCAST_FEED_CACHE:
                 oldest_key = min(self._cache, key=lambda k: self._cache[k][0])
@@ -687,7 +803,9 @@ class PodcastClient:
         feed_url: str,
         *,
         fallback_show: PodcastShow | None = None,
+        now: float | None = None,
     ) -> PodcastFeedResult:
+        now_dt = _dt.datetime.fromtimestamp(now if now is not None else time.time(), tz=_dt.timezone.utc)
         bounded_raw = raw_bytes[:MAX_RESPONSE_BYTES]
         cleaned = _close_truncated_rss(bounded_raw)
         root = parse_safe_xml(cleaned, max_bytes=MAX_RESPONSE_BYTES + 64)
@@ -698,7 +816,7 @@ class PodcastClient:
                 title="Podcast",
                 feed_url=feed_url,
             )
-            return PodcastFeedResult(show=show.bounded(), episodes=[])
+            return PodcastFeedResult(show=show.bounded(), episodes=[], planned_items=())
 
         ch_title = sanitize_text(_child_text(channel, "title"), 200) or (fallback_show.title if fallback_show else "Podcast")
         ch_author = sanitize_text(
@@ -709,15 +827,60 @@ class PodcastClient:
             _child_text(channel, f"{{{_ITUNES_NS}}}summary", "description"),
             400,
         ) or (fallback_show.description if fallback_show else "")
+        ch_link_raw = _child_local_text(channel, "link")
+        ch_link = ch_link_raw if is_safe_https_url(ch_link_raw) else ""
+        ch_lang = sanitize_text(_child_local_text(channel, "language"), 16).lower()[:2]
 
         episodes: list[AudioContribution] = []
-        for node in channel.findall("item"):
-            if len(episodes) >= MAX_PODCAST_FEED_EPISODES:
+        planned_items: list[PlannedPodcastItem] = []
+        seen_planned: set[str] = set()
+
+        # Podcasting 2.0 <podcast:liveItem status="pending|live" start="..." end="...">
+        for live_node in _children_local(channel, "liveItem"):
+            if len(planned_items) >= MAX_PLANNED_PODCAST_ITEMS:
                 break
-            enclosure = node.find("enclosure")
-            audio_url = (enclosure.attrib.get("url") or "").strip() if enclosure is not None else ""
-            if not is_safe_https_url(audio_url):
+            status = (live_node.attrib.get("status") or "").strip().lower()
+            if status not in ("live", "pending"):
                 continue
+            start_iso = parse_date_to_iso(live_node.attrib.get("start") or "")
+            end_iso = parse_date_to_iso(live_node.attrib.get("end") or "")
+            start_dt = _parse_iso_utc(start_iso)
+            end_dt = _parse_iso_utc(end_iso)
+            if end_dt is not None and end_dt < (now_dt - _dt.timedelta(hours=2)):
+                continue
+            if end_dt is None and start_dt is not None and start_dt < (now_dt - _dt.timedelta(hours=24)):
+                continue
+            title = sanitize_text(_child_local_text(live_node, "title"), 200)
+            if not title:
+                continue
+            guid = _child_local_text(live_node, "guid") or f"{title}|{start_iso or status}"
+            pid = f"pod-plan-{_short_hash(feed_url + '|live|' + guid)}"
+            if pid in seen_planned:
+                continue
+            seen_planned.add(pid)
+            summary = strip_html(_child_local_text(live_node, "description", "summary"), 360)
+            audio_url = _extract_audio_url(live_node)
+            web_url = _extract_content_link(live_node) or ch_link
+            planned_items.append(
+                PlannedPodcastItem(
+                    id=pid,
+                    kind=status,
+                    title=title,
+                    show_title=ch_title,
+                    feed_url=feed_url,
+                    summary=summary,
+                    scheduled_at=start_iso,
+                    end_at=end_iso,
+                    audio_url=audio_url,
+                    web_url=web_url,
+                    language=ch_lang,
+                )
+            )
+
+        for node in channel.findall("item"):
+            if len(episodes) >= MAX_PODCAST_FEED_EPISODES and len(planned_items) >= MAX_PLANNED_PODCAST_ITEMS:
+                break
+            audio_url = _extract_audio_url(node)
             title = sanitize_text(_child_text(node, "title"), 200)
             if not title:
                 continue
@@ -726,10 +889,58 @@ class PodcastClient:
                 360,
             )
             pub_iso = parse_date_to_iso(_child_text(node, "pubDate"))
+            pub_dt = _parse_iso_utc(pub_iso)
             dur_sec = parse_duration_seconds(_child_text(node, f"{{{_ITUNES_NS}}}duration"))
             link_raw = _child_text(node, "link")
-            web_url = link_raw if is_safe_https_url(link_raw) else ""
+            web_url = link_raw if is_safe_https_url(link_raw) else ch_link
             guid = _child_text(node, "guid")
+            ep_type = (_child_local_text(node, "episodeType") or "").strip().lower()
+            is_future = pub_dt is not None and pub_dt > (now_dt + _dt.timedelta(minutes=5))
+
+            if is_future:
+                if len(planned_items) < MAX_PLANNED_PODCAST_ITEMS:
+                    pid = f"pod-plan-{_short_hash(feed_url + '|sched|' + (guid or audio_url or title))}"
+                    if pid not in seen_planned:
+                        seen_planned.add(pid)
+                        planned_items.append(
+                            PlannedPodcastItem(
+                                id=pid,
+                                kind="scheduled",
+                                title=title,
+                                show_title=ch_title,
+                                feed_url=feed_url,
+                                summary=summary,
+                                scheduled_at=pub_iso,
+                                audio_url=audio_url,
+                                web_url=web_url,
+                                language=ch_lang,
+                                duration_sec=dur_sec,
+                            )
+                        )
+                continue
+
+            if ep_type == "trailer" and len(planned_items) < MAX_PLANNED_PODCAST_ITEMS:
+                pid = f"pod-plan-{_short_hash(feed_url + '|trailer|' + (guid or audio_url or title))}"
+                if pid not in seen_planned:
+                    seen_planned.add(pid)
+                    planned_items.append(
+                        PlannedPodcastItem(
+                            id=pid,
+                            kind="trailer",
+                            title=title,
+                            show_title=ch_title,
+                            feed_url=feed_url,
+                            summary=summary,
+                            scheduled_at=pub_iso,
+                            audio_url=audio_url,
+                            web_url=web_url,
+                            language=ch_lang,
+                            duration_sec=dur_sec,
+                        )
+                    )
+
+            if not audio_url or len(episodes) >= MAX_PODCAST_FEED_EPISODES:
+                continue
             ep_id = f"pod-{_short_hash((guid or audio_url) + '|' + title)}"
             episodes.append(
                 AudioContribution(
@@ -753,4 +964,4 @@ class PodcastClient:
             description=ch_desc,
             episode_count=len(episodes) or (fallback_show.episode_count if fallback_show else 0),
         ).bounded()
-        return PodcastFeedResult(show=show, episodes=episodes)
+        return PodcastFeedResult(show=show, episodes=episodes, planned_items=tuple(planned_items))

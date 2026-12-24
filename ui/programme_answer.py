@@ -338,6 +338,21 @@ def _search(box: Gtk.Box, ans: ProgrammeAnswer, tz: _dt.tzinfo, actions: Program
         box.append(more)
     if res and res.sources:
         box.append(_label(source_line(", ".join(res.sources)), "erm-attribution"))
+    if ans.podcast_hits:
+        box.append(_label(_("Podcasts (where available)"), "erm-section-title", wrap=False))
+        kind_labels = {
+            "live": _("Live now"),
+            "pending": _("Upcoming live"),
+            "scheduled": _("Scheduled"),
+            "trailer": _("Preview / trailer"),
+        }
+        for p in ans.podcast_hits[:15]:
+            kind_txt = kind_labels.get(p.kind, p.kind)
+            when_txt = f" · {p.scheduled_at[:10]}" if p.scheduled_at else ""
+            box.append(_label(f"[{kind_txt}] {p.show_title}{when_txt}", "erm-station-meta"))
+            box.append(_label(p.title, "erm-title"))
+            if p.summary:
+                box.append(_label(p.summary, "erm-station-meta", lines=2))
 
 
 def _hit_row(h: ProgrammeHit, tz: _dt.tzinfo, actions: ProgrammeCardActions, now: Callable[[], float], *,

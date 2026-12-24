@@ -193,6 +193,7 @@ class TopicSearchAction:
     query: str
     language: str = ""
     broadcaster: str = ""
+    planned: bool = False
 
 
 @dataclass(frozen=True)
@@ -1099,7 +1100,7 @@ def build_prompt(
             "```",
             "Strict JSON constraints:",
             f"- topic_searches: 0 to {MAX_TOPIC_SEARCHES} items. Allowed language: \"\", \"de\", \"en\", \"fr\". "
-            f"Allowed broadcaster: \"\", {valid_bcs_str}.",
+            f"Allowed broadcaster: \"\", {valid_bcs_str}. Optional boolean \"planned\": true when asking for upcoming/planned radio or podcast topics.",
             f"- station_filters: 0 to {MAX_STATION_FILTERS} items. Allowed category: {valid_cats_str}. "
             "hd_only: boolean.",
             "- playlist_actions: 0 to 6 items. Allowed action: create, add_items, rename, duplicate, delete, clear, remove_items, reorder, play, send_to_spotify_queue, undo. "
@@ -1121,7 +1122,7 @@ def _parse_topic_searches(raw_list: Any) -> tuple[TopicSearchAction, ...]:
     if not isinstance(raw_list, list):
         return ()
     out: list[TopicSearchAction] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, bool]] = set()
     for item in raw_list:
         if len(out) >= MAX_TOPIC_SEARCHES:
             break
@@ -1139,7 +1140,9 @@ def _parse_topic_searches(raw_list: Any) -> tuple[TopicSearchAction, ...]:
         raw_bc = sanitize_text(item.get("broadcaster"), 40).lower()
         broadcaster = VALID_BROADCASTERS_BY_LOWER.get(raw_bc, "")
 
-        dedup_key = (query.lower(), language, broadcaster)
+        planned = item.get("planned") is True
+
+        dedup_key = (query.lower(), language, broadcaster, planned)
         if dedup_key in seen:
             continue
         seen.add(dedup_key)
@@ -1149,6 +1152,7 @@ def _parse_topic_searches(raw_list: Any) -> tuple[TopicSearchAction, ...]:
                 query=query,
                 language=language,
                 broadcaster=broadcaster,
+                planned=planned,
             )
         )
     return tuple(out)
