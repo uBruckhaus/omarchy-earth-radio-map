@@ -416,7 +416,7 @@ class TopicSearchView(Gtk.Box):
             self.set_loading(False)
             self._rebuild_results()
             return
-        if len(text) >= 2:
+        if not self._planned_mode and len(text) >= 2:
             self._debounce_id = GLib.timeout_add(DEBOUNCE_MS, self._on_debounce_fire)
 
     def _on_debounce_fire(self) -> bool:

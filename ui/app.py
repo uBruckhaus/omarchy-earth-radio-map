@@ -3271,6 +3271,9 @@ class EarthRadioApp(Gtk.Application):
 
     def _cancel_topic_search(self) -> None:
         self._topic_search_gen += 1
+        ev = getattr(self, "_planned_cancel_ev", None)
+        if ev is not None:
+            ev.set()
 
     def _on_topic_search(self, query: TopicSearchQuery, bypass_cache: bool) -> None:
         self._topic_search_gen += 1
@@ -3295,8 +3298,10 @@ class EarthRadioApp(Gtk.Application):
         return False
 
     def _on_planned_topic_search(self, query: TopicSearchQuery) -> None:
-        self._topic_search_gen += 1
+        self._cancel_topic_search()
         gen = self._topic_search_gen
+        cancel_ev = threading.Event()
+        self._planned_cancel_ev = cancel_ev
         if self._topic_view is not None:
             self._topic_view.set_loading(True)
 
@@ -3331,6 +3336,7 @@ class EarthRadioApp(Gtk.Application):
                     subscribed_shows=subs,
                     language=query.language,
                     broadcaster=query.broadcaster,
+                    cancel=cancel_ev,
                 )
             except Exception:
                 res = PlannedTopicSearchResult(radio_hits=[], podcast_hits=[])
@@ -3352,8 +3358,14 @@ class EarthRadioApp(Gtk.Application):
         for cand in list(self.favorites_store.items) + list(self._all_stations):
             src = self.programme_service.registry.match(cand)
             if src is not None and src.key == hit.station_key:
-                st = cand
-                break
+                # Prefer verified stream-host matches or explicit user favorites.
+                if (
+                    cand in self.favorites_store.items
+                    or not src.stream_hosts
+                    or any(h in cand.stream_url.lower() for h in src.stream_hosts)
+                ):
+                    st = cand
+                    break
         if st is None:
             self._show_toast(_("This station cannot be scheduled."))
             return
@@ -3372,9 +3384,12 @@ class EarthRadioApp(Gtk.Application):
             title=show_title or "Podcast",
             feed_url=feed_url,
         )
-        if not self.podcast_store.is_subscribed(show.id):
-            self.podcast_store.subscribe(show)
+        if self.podcast_store.is_subscribed(show.id):
+            return
+        if self.podcast_store.subscribe(show):
             self._show_toast(_("Subscribed to {0}").format(show.title[:40]))
+        else:
+            self._show_toast(_("Could not subscribe (limit reached)."))
 
     def _toggle_queue_item(self, item: AudioContribution) -> None:
         if self.topic_queue_store.contains(item.id):

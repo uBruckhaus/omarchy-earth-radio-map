@@ -147,6 +147,7 @@ def search_planned_podcasts(
     *,
     subscribed_shows: list[PodcastShow] | tuple[PodcastShow, ...] = (),
     language: str = "",
+    allow_discovery: bool = True,
     cancel: threading.Event | None = None,
     now: float | None = None,
 ) -> tuple[list[PlannedPodcastItem], int, bool]:
@@ -163,7 +164,7 @@ def search_planned_podcasts(
             feeds_to_check.append(show)
 
     had_error = False
-    if cancel is None or not cancel.is_set():
+    if allow_discovery and (cancel is None or not cancel.is_set()):
         try:
             discovered = podcast_client.search_shows(
                 query.strip(),
@@ -260,7 +261,7 @@ def search_planned_topics(
         if not want_radio or programme_service is None:
             return
         pool_keys = (
-            [src.key for src in programme_service.registry.sources]
+            [k for _n, k in programme_service.registry.known_names()]
             if bc
             else station_keys
         )

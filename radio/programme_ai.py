@@ -785,18 +785,21 @@ def run_programme_ask(question: str, ctx: AskContext, *, interp: Interpretation 
         keywords = list(picked.fields.get("keywords") or [])
         wants_podcasts = (
             ctx.podcast_client is not None
+            and bool(ctx.subscribed_shows)
             and not picked.fields.get("stations")
+            and bool(keywords)
             and "podcast" in question.lower()
         )
         if wants_podcasts and ctx.podcast_client is not None:
             try:
                 from .planned_topics import search_planned_podcasts
-                pod_q = " ".join(keywords) if keywords else question
+                pod_q = " ".join(keywords)
                 raw_pod_hits, _, _ = search_planned_podcasts(
                     pod_q,
                     ctx.podcast_client,
                     subscribed_shows=ctx.subscribed_shows,
                     language=ctx.language,
+                    allow_discovery=False,
                     cancel=ctx.cancel,
                     now=ctx.now.timestamp(),
                 )
