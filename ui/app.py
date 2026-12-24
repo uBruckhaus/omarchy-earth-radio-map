@@ -3356,15 +3356,14 @@ class EarthRadioApp(Gtk.Application):
     def _schedule_planned_radio_hit(self, hit: Any) -> None:
         st = None
         reg = self.programme_service.registry
-        reg_st = reg.by_key(hit.station_key)
-        stream_hosts = reg_st.stream_hosts if reg_st is not None else ()
-        for cand in list(self.favorites_store.items) + list(self._all_stations):
+        for cand in self.favorites_store.items:
             src = reg.match(cand)
             if src is not None and src.key == hit.station_key:
-                if (
-                    cand in self.favorites_store.items
-                    or (stream_hosts and any(h in cand.stream_url.lower() for h in stream_hosts))
-                ):
+                st = cand
+                break
+        if st is None:
+            for cand in self._all_stations:
+                if reg.match_stream([cand.stream_url]) == hit.station_key:
                     st = cand
                     break
         if st is None:

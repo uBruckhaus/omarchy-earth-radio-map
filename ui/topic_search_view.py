@@ -404,6 +404,7 @@ class TopicSearchView(Gtk.Box):
         if self._debounce_id:
             GLib.source_remove(self._debounce_id)
             self._debounce_id = 0
+        self._has_searched = False
         text = self._entry.get_text().strip()
         if not text:
             self._last_submitted_key = ""
@@ -466,7 +467,7 @@ class TopicSearchView(Gtk.Box):
             return
         self._language = lang
         self._sync_filter_chips()
-        if self._entry.get_text().strip() and (not self._planned_mode or self._has_searched):
+        if not self._planned_mode and self._entry.get_text().strip():
             self._submit_search(bypass_cache=False)
 
     def _set_broadcaster(self, bc: str) -> None:
@@ -474,7 +475,7 @@ class TopicSearchView(Gtk.Box):
             return
         self._broadcaster = bc
         self._sync_filter_chips()
-        if self._entry.get_text().strip() and (not self._planned_mode or self._has_searched):
+        if not self._planned_mode and self._entry.get_text().strip():
             self._submit_search(bypass_cache=False)
 
     def _set_sort(self, mode: str) -> None:
@@ -489,6 +490,9 @@ class TopicSearchView(Gtk.Box):
         planned = bool(planned)
         if planned == self._planned_mode:
             return
+        if self._debounce_id:
+            GLib.source_remove(self._debounce_id)
+            self._debounce_id = 0
         self._planned_mode = planned
         self._has_searched = False
         self._last_submitted_key = ""
