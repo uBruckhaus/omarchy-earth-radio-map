@@ -498,7 +498,7 @@ class TopicSearchView(Gtk.Box):
         self._last_submitted_key = ""
         self._sync_filter_chips()
         self._rebuild_results()
-        if self._entry.get_text().strip():
+        if not self._planned_mode and self._entry.get_text().strip():
             self._submit_search(bypass_cache=False)
 
     def _sync_filter_chips(self) -> None:
